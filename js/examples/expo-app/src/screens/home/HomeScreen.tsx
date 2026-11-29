@@ -65,13 +65,14 @@ export function HomeScreen({
   const recovering =
     state.federationStatus?.tag === FederationStatus_Tags.Recovering
 
-  // Once per attach, which empties the list (even reattaching the same federation), and again
-  // on coming back to a list still empty. Otherwise later loads are a pull or a tap, so a redraw
-  // never goes back to the SDK behind the user.
+  // Empty (an attach empties it): load it. Otherwise refresh in the background on return, since an
+  // invoice made or expired elsewhere moves no balance.
   useFocusEffect(
     useCallback(() => {
       const now = model.getState()
-      if (now.hasFederation && now.activityItems.length === 0) model.activity()
+      if (!now.hasFederation) return
+      if (now.activityItems.length === 0) model.activity()
+      else model.refreshActivity()
     }, [state.attachments]),
   )
 
@@ -79,6 +80,14 @@ export function HomeScreen({
     state.failures.activity,
     state.working.has('activity'),
   )
+  // Home shows only the newest rows, so a failed pull or a failed refresh both mean they may be
+  // stale. Load more's failure is not Home's: it shows none of the older pages.
+  const refreshFailure = state.latestActivityFailed
+  const emptyFailure = historyFailure ?? refreshFailure
+  const staleFailure =
+    historyFailure !== undefined && !state.olderActivityFailed
+      ? historyFailure
+      : refreshFailure
 
   const rails = state.capabilities
     ? [
@@ -280,12 +289,12 @@ export function HomeScreen({
                 <Card padding={20}>
                   {/* Not "No activity yet." when the history did not load: nothing is known
                       about it then. A pull, as on Activity, loads it again. */}
-                  {historyFailure !== undefined ? (
+                  {emptyFailure !== undefined ? (
                     <Text
                       selectable
                       style={[Typeface.callout, { color: Palette.danger }]}
                     >
-                      Couldn't load the history: {historyFailure}. Pull down to
+                      Couldn't load the history: {emptyFailure}. Pull down to
                       try again.
                     </Text>
                   ) : (
@@ -307,15 +316,12 @@ export function HomeScreen({
                   ))}
                 </CardList>
               )}
-              {/* A reload that failed under rows loaded before it, which may be out of date. Not
-                  Load more's: Home shows none of the older pages. */}
-              {state.activityItems.length > 0 &&
-                historyFailure !== undefined &&
-                !state.olderActivityFailed && (
-                  <FailureText
-                    text={`Couldn't load the history: ${historyFailure}. Pull down to try again.`}
-                  />
-                )}
+              {/* Under the rows it leaves possibly out of date. */}
+              {state.activityItems.length > 0 && staleFailure !== undefined && (
+                <FailureText
+                  text={`Couldn't load the history: ${staleFailure}. Pull down to try again.`}
+                />
+              )}
             </View>
           </>
         ) : (
