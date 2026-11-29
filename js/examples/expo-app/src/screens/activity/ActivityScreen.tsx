@@ -43,12 +43,14 @@ export function ActivityScreen({
   const state = useDemo()
   const [filter, setFilter] = useState<Filter>('All')
 
-  // On every appearance: a list still empty, after a load that failed, is tried again on coming
-  // back.
+  // Empty: load it. Otherwise refresh in the background, since an invoice made or expired
+  // elsewhere moves no balance and so fires no refresh of its own.
   useFocusEffect(
     useCallback(() => {
       const now = model.getState()
-      if (now.hasFederation && now.activityItems.length === 0) model.activity()
+      if (!now.hasFederation) return
+      if (now.activityItems.length === 0) model.activity()
+      else model.refreshActivity()
     }, []),
   )
 
@@ -78,6 +80,9 @@ export function ActivityScreen({
 
   const loading = state.working.has('activity')
   const loadFailure = useHistoryFailure(state.failures.activity, loading)
+  // On its own channel, so a refresh failure and a Load more failure never hide each other.
+  const refreshFailure = state.latestActivityFailed
+  const emptyFailure = loadFailure ?? refreshFailure
 
   const failedLoad = (reason: string) => (
     <Card padding={20} style={{ gap: Metrics.gap }}>
@@ -135,9 +140,9 @@ export function ActivityScreen({
 
       {!state.hasFederation
         ? empty('Join a federation to see its history.')
-        : loadFailure !== undefined && state.activityItems.length === 0
+        : emptyFailure !== undefined && state.activityItems.length === 0
           ? // Not "No activity yet.": nothing loaded, so nothing is known about the history.
-            failedLoad(loadFailure)
+            failedLoad(emptyFailure)
           : days.length === 0
             ? empty(
                 filter === 'All'
@@ -161,19 +166,26 @@ export function ActivityScreen({
                 </View>
               ))}
 
-      {/* A refresh or a further page that failed, under the rows already loaded, which may
-          then be out of date. */}
-      {state.hasFederation &&
-        state.activityItems.length > 0 &&
-        loadFailure !== undefined && (
-          <FailureText
-            text={
-              state.olderActivityFailed
-                ? `Couldn't load older activity: ${loadFailure}. Tap Load more to try again.`
-                : `Couldn't load the history: ${loadFailure}. Pull down to try again.`
-            }
-          />
-        )}
+      {/* A failed refresh or Load more, under the rows it leaves possibly out of date. Both can
+          show, as they are independent. */}
+      {state.hasFederation && state.activityItems.length > 0 && (
+        <>
+          {loadFailure !== undefined && (
+            <FailureText
+              text={
+                state.olderActivityFailed
+                  ? `Couldn't load older activity: ${loadFailure}. Tap Load more to try again.`
+                  : `Couldn't load the history: ${loadFailure}. Pull down to try again.`
+              }
+            />
+          )}
+          {refreshFailure !== undefined && (
+            <FailureText
+              text={`Couldn't refresh the latest activity: ${refreshFailure}. Pull down to try again.`}
+            />
+          )}
+        </>
+      )}
 
       {state.activityNext !== undefined && (
         <Button
