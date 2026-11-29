@@ -19,16 +19,37 @@ export const dataDir = `${root}/fedimint`
 const createdMarker = `${root}/fedimint-created`
 const lastFederationFile = `${root}/fedimint-last-federation`
 
+/** How `dataDir` reads now: an unreadable wallet must not be taken for an empty one. */
+type DataDirState = 'absent' | 'empty' | 'wallet' | 'unreadable'
+
+async function dataDirState(): Promise<DataDirState> {
+  if (!(await RNFS.exists(dataDir))) return 'absent'
+  try {
+    return (await RNFS.readDir(dataDir)).length > 0 ? 'wallet' : 'empty'
+  } catch {
+    return 'unreadable'
+  }
+}
+
 /**
  * Moves a wallet the earlier example left in Documents on iOS to `dataDir`, once, before anything
  * looks for one: otherwise the new location reads as empty, Welcome offers a fresh wallet, and the
  * old seed stays in the iCloud-backed folder. Android's location has not changed.
+ *
+ * A wallet already in `dataDir` wins. An empty or absent one is filled from the legacy wallet. One
+ * that cannot be read is left untouched and the launch stops with its reason: it may be a wallet,
+ * locked or damaged, that a move would destroy, so the launch screen offers Try again instead.
  */
 export async function moveLegacyWallet(): Promise<void> {
   if (Platform.OS !== 'ios') return
   const legacy = `${RNFS.DocumentDirectoryPath}/fedimint`
-  if (!(await RNFS.exists(legacy)) || (await RNFS.exists(dataDir))) return
+  if (!(await RNFS.exists(legacy))) return
+  const dest = await dataDirState()
+  if (dest === 'wallet') return
+  if (dest === 'unreadable')
+    throw new Error('the wallet storage already in place could not be read')
   await RNFS.mkdir(root)
+  if (dest === 'empty') await RNFS.unlink(dataDir)
   await RNFS.moveFile(legacy, dataDir)
 }
 

@@ -154,6 +154,8 @@ interface DemoState {
    * next page is missing, which Load more fetches and a pull does not.
    */
   olderActivityFailed: boolean
+  /** Why the background refresh of the newest page last failed, apart from a Load more's failure. */
+  latestActivityFailed?: string
 
   // Inputs.
   restoreWords: string
@@ -458,7 +460,7 @@ export class DemoModel {
       await moveLegacyWallet()
     } catch (error) {
       throw new Error(
-        `Couldn't move the wallet out of Documents: ${reason(error)}`,
+        `Couldn't set up your wallet from the previous version: ${reason(error)}`,
       )
     }
     return hasStoredWallet()
@@ -1262,6 +1264,7 @@ export class DemoModel {
         activityItems: page.items,
         activityNext: page.next,
         olderActivityFailed: false,
+        latestActivityFailed: undefined,
       })
       return page.items.length
         ? `loaded ${page.items.length}`
@@ -1293,12 +1296,15 @@ export class DemoModel {
     })
   }
 
+  /** Refreshes the newest page in the background, on returning to a screen that shows history. */
+  refreshActivity() {
+    this.refreshRecentActivity()
+  }
+
   /**
-   * Reloads the newest page when the balance moves, since the SDK has no activity stream. Merged
-   * where it joins the rows already loaded; otherwise it replaces them with its own cursor. A
-   * reload that fails is the history's failure, so the rows kept are not taken as current; one
-   * that works clears it, unless it is Load more's and the rows were only merged, which leaves
-   * that page still missing. Both only for the federation still attached: `attach` clears it.
+   * Reloads the newest page when the balance moves or a screen reopens, since the SDK has no
+   * activity stream. It merges with the rows already loaded, or replaces them. Its failure stays
+   * apart from a user load's, so the two never hide each other.
    */
   private refreshRecentActivity() {
     const federation = this.federation
@@ -1315,13 +1321,12 @@ export class DemoModel {
         const merged =
           page.next !== undefined &&
           items.some((item) => fresh.has(item.operationId))
-        // A load the user started reports its own outcome.
-        if (
-          !this.state.working.has('activity') &&
-          !(merged && this.state.olderActivityFailed)
-        ) {
-          this.clearFailure('activity')
-          this.set({ olderActivityFailed: false })
+        this.set({ latestActivityFailed: undefined })
+        // Leave a user load's own failure alone; otherwise a fresh page clears a stale one, and a
+        // whole-history page clears the Load more flag too.
+        if (!this.state.working.has('activity')) {
+          if (page.next === undefined) this.set({ olderActivityFailed: false })
+          if (!this.state.olderActivityFailed) this.clearFailure('activity')
         }
         if (page.next === undefined) {
           this.set({ activityItems: page.items, activityNext: undefined })
@@ -1340,12 +1345,10 @@ export class DemoModel {
         if (
           controller.signal.aborted ||
           isAbort(error) ||
-          this.federation !== federation ||
-          this.state.working.has('activity')
+          this.federation !== federation
         )
           return
-        this.set({ olderActivityFailed: false })
-        this.fail('activity', describe(error))
+        this.set({ latestActivityFailed: describe(error) })
       })
   }
 
@@ -1403,6 +1406,7 @@ export class DemoModel {
       activityItems: [],
       activityNext: undefined,
       olderActivityFailed: false,
+      latestActivityFailed: undefined,
       // All of this names values from the federation being replaced. `lastNotes` matters most:
       // ecash is a bearer token, and those notes are drawn on a different mint.
       lastInvoice: undefined,
