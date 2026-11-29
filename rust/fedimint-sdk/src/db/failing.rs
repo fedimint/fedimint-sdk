@@ -26,11 +26,12 @@ impl CommitFailures {
     }
 }
 
-/// A raw database over in-memory storage whose commits fail while [`CommitFailures`] is on.
+/// A raw database over in-memory storage whose commits or reads fail while their switch is on.
 #[derive(Debug)]
 struct FailingCommitsDb {
     inner: MemDatabase,
-    failures: CommitFailures,
+    commits: CommitFailures,
+    reads: CommitFailures,
 }
 
 #[apply(async_trait_maybe_send!)]
@@ -40,7 +41,8 @@ impl IRawDatabase for FailingCommitsDb {
     async fn begin_transaction<'a>(&'a self) -> Self::Transaction<'a> {
         FailingCommitsTransaction {
             inner: self.inner.begin_transaction().await,
-            failures: self.failures.clone(),
+            commits: self.commits.clone(),
+            reads: self.reads.clone(),
         }
     }
 
@@ -49,12 +51,13 @@ impl IRawDatabase for FailingCommitsDb {
     }
 }
 
-/// The transaction type of [`FailingCommitsDb`]. Every op but `commit_tx` delegates to the
-/// wrapped in-memory transaction verbatim.
+/// The transaction type of [`FailingCommitsDb`]. Every op delegates to the wrapped in-memory
+/// transaction unless its failure switch is active.
 #[derive(Debug)]
 struct FailingCommitsTransaction<'a> {
     inner: MemTransaction<'a>,
-    failures: CommitFailures,
+    commits: CommitFailures,
+    reads: CommitFailures,
 }
 
 #[apply(async_trait_maybe_send!)]
@@ -68,6 +71,11 @@ impl IDatabaseTransactionOpsCore for FailingCommitsTransaction<'_> {
     }
 
     async fn raw_get_bytes(&mut self, key: &[u8]) -> DatabaseResult<Option<Vec<u8>>> {
+        if self.reads.is_on() {
+            return Err(DatabaseError::backend(std::io::Error::other(
+                "read failures are switched on for this test",
+            )));
+        }
         self.inner.raw_get_bytes(key).await
     }
 
@@ -102,7 +110,7 @@ impl IDatabaseTransactionOps for FailingCommitsTransaction<'_> {}
 #[apply(async_trait_maybe_send!)]
 impl IRawDatabaseTransaction for FailingCommitsTransaction<'_> {
     async fn commit_tx(self) -> DatabaseResult<()> {
-        if self.failures.is_on() {
+        if self.commits.is_on() {
             return Err(DatabaseError::backend(std::io::Error::other(
                 "commit failures are switched on for this test",
             )));
@@ -116,15 +124,28 @@ impl IRawDatabaseTransaction for FailingCommitsTransaction<'_> {
 /// Commits succeed until [`CommitFailures::fail`] turns the switch on, and succeed again
 /// once it is turned back off.
 pub(crate) fn failing_commits_db() -> (Database, CommitFailures) {
-    let failures = CommitFailures::default();
+    let commits = CommitFailures::default();
     let raw = FailingCommitsDb {
         inner: MemDatabase::new(),
-        failures: failures.clone(),
+        commits: commits.clone(),
+        reads: CommitFailures::default(),
     };
     (
         Database::new(raw, ModuleDecoderRegistry::default()),
-        failures,
+        commits,
     )
+}
+
+/// A fresh in-memory [`Database`] plus the handle that can make its point reads fail.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn failing_reads_db() -> (Database, CommitFailures) {
+    let reads = CommitFailures::default();
+    let raw = FailingCommitsDb {
+        inner: MemDatabase::new(),
+        commits: CommitFailures::default(),
+        reads: reads.clone(),
+    };
+    (Database::new(raw, ModuleDecoderRegistry::default()), reads)
 }
 
 mod tests;
