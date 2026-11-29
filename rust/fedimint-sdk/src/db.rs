@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 
 use fedimint_core::config::FederationId;
 use fedimint_core::db::{
-    Committable, Database, DatabaseKey, DatabaseKeyPrefix, DatabaseRecord, DatabaseTransaction,
-    DatabaseValue, IDatabaseTransactionOpsCore,
+    Committable, Database, DatabaseKey, DatabaseKeyPrefix, DatabaseLookup, DatabaseRecord,
+    DatabaseTransaction, DatabaseValue, IDatabaseTransactionOpsCore,
 };
 use fedimint_core::encoding::{Decodable, DecodeError, Encodable};
 use fedimint_core::invite_code::InviteCode;
@@ -348,6 +348,39 @@ impl_db_record!(
 );
 impl_db_lookup!(key = ConfigMetaKey, query_prefix = ConfigMetaKeyPrefix);
 
+/// Outcome of reading and decoding one record when callers must distinguish a backend storage
+/// failure (`Err`) from a present record whose bytes cannot be decoded.
+pub(crate) enum RawRecord<T> {
+    Absent,
+    Decoded(T),
+    Unreadable(Error),
+}
+
+/// Reads raw bytes for one record and decodes them, preserving the distinction between a
+/// storage backend error (`Err`) and present-but-undecodable bytes (`RawRecord::Unreadable`).
+pub(crate) async fn read_raw_record<K, Cap>(
+    dbtx: &mut DatabaseTransaction<'_, Cap>,
+    key: &K,
+) -> Result<RawRecord<K::Value>>
+where
+    K: DatabaseRecord,
+    Cap: Send,
+{
+    let key_bytes = key.to_bytes();
+    let Some(value_bytes) = read_raw(dbtx, &key_bytes).await? else {
+        return Ok(RawRecord::Absent);
+    };
+    Ok(
+        match K::Value::from_bytes(&value_bytes, &ModuleDecoderRegistry::default()) {
+            Ok(value) => RawRecord::Decoded(value),
+            Err(err) => RawRecord::Unreadable(Error::new(
+                ErrorCode::Storage,
+                format!("unreadable record: {}", err.fmt_compact()),
+            )),
+        },
+    )
+}
+
 /// Reads one record, reporting a backend or decode failure instead of panicking.
 ///
 /// `Cap: Send` on all four helpers is upstream's bound, not a choice: the raw transaction ops are
@@ -360,18 +393,11 @@ where
     K: DatabaseRecord,
     Cap: Send,
 {
-    let key_bytes = key.to_bytes();
-    let Some(value_bytes) = read_raw(dbtx, &key_bytes).await? else {
-        return Ok(None);
-    };
-    K::Value::from_bytes(&value_bytes, &ModuleDecoderRegistry::default())
-        .map(Some)
-        .map_err(|err| {
-            Error::new(
-                ErrorCode::Storage,
-                format!("unreadable record: {}", err.fmt_compact()),
-            )
-        })
+    match read_raw_record(dbtx, key).await? {
+        RawRecord::Absent => Ok(None),
+        RawRecord::Decoded(value) => Ok(Some(value)),
+        RawRecord::Unreadable(err) => Err(err),
+    }
 }
 
 /// Reads raw bytes, so a caller that has to tell "absent" from "unusable" can.
@@ -383,6 +409,36 @@ where
     Cap: Send,
 {
     dbtx.raw_get_bytes(key_bytes).await.map_err(backend_error)
+}
+
+/// Reads every key matching `prefix`, reporting a backend or decode failure instead of panicking.
+pub(crate) async fn read_keys_by_prefix<P, Cap>(
+    dbtx: &mut DatabaseTransaction<'_, Cap>,
+    prefix: &P,
+    decoders: &ModuleDecoderRegistry,
+) -> Result<Vec<<P::Record as DatabaseRecord>::Key>>
+where
+    P: DatabaseLookup,
+    Cap: Send,
+{
+    let prefix_bytes = DatabaseKeyPrefix::to_bytes(prefix);
+    let mut stream = dbtx
+        .raw_find_by_prefix(&prefix_bytes)
+        .await
+        .map_err(backend_error)?;
+    let mut keys = Vec::new();
+    while let Some((key_bytes, _)) = stream.next().await {
+        let key = <P::Record as DatabaseRecord>::Key::from_bytes(&key_bytes, decoders).map_err(
+            |err| {
+                Error::new(
+                    ErrorCode::Storage,
+                    format!("unreadable key: {}", err.fmt_compact()),
+                )
+            },
+        )?;
+        keys.push(key);
+    }
+    Ok(keys)
 }
 
 /// Writes one record.
@@ -456,9 +512,22 @@ pub(crate) async fn read_recovery(
     db: &Database,
     id: &FederationId,
 ) -> Result<Option<RecoveryRecord>> {
+    match read_recovery_record(db, id).await? {
+        RawRecord::Absent => Ok(None),
+        RawRecord::Decoded(record) => Ok(Some(record)),
+        RawRecord::Unreadable(err) => Err(err),
+    }
+}
+
+/// Reads the recovery record for `id`, preserving the distinction between a backend failure and
+/// undecodable bytes.
+pub(crate) async fn read_recovery_record(
+    db: &Database,
+    id: &FederationId,
+) -> Result<RawRecord<RecoveryRecord>> {
     let sdk_db = db.with_prefix(sdk_prefix().to_vec());
     let mut dbtx = sdk_db.begin_transaction_nc().await;
-    read(&mut dbtx, &RecoveryKey(*id)).await
+    read_raw_record(&mut dbtx, &RecoveryKey(*id)).await
 }
 
 /// Writes the recovery record for `id`.

@@ -60,6 +60,25 @@ pub(crate) fn plan_pre_open(on_file: &AttemptOnFile) -> PreOpen {
     }
 }
 
+fn decode_attempt_state(op_record: Option<OperationRecord>) -> AttemptOnFile {
+    let Some(op_record) = op_record else {
+        return AttemptOnFile::None;
+    };
+    let Some(encoded) = op_record.final_state else {
+        return AttemptOnFile::Running;
+    };
+    match wire::decode_state(&encoded) {
+        Ok(RecoveryState::Running { .. }) => AttemptOnFile::Running,
+        Ok(RecoveryState::Done) => AttemptOnFile::Done,
+        Ok(RecoveryState::Failed { reason }) => AttemptOnFile::Failed { reason },
+        // A fresh attempt is the safe reading of a record this build cannot interpret:
+        // minting one beats trusting an ending nothing here can understand.
+        Err(err) => AttemptOnFile::Failed {
+            reason: err.message,
+        },
+    }
+}
+
 /// The attempt's state on file, from the root record and the attempt's operation record.
 pub(crate) async fn attempt_on_file(
     sdk: &SdkInner,
@@ -68,23 +87,39 @@ pub(crate) async fn attempt_on_file(
     let Some(record) = crate::db::read_recovery(&sdk.db, &federation.id).await? else {
         return Ok(None);
     };
-    let on_file = match read_attempt_record(federation, record.attempt).await {
-        None => AttemptOnFile::None,
-        Some(op_record) => match op_record.final_state {
-            None => AttemptOnFile::Running,
-            Some(encoded) => match wire::decode_state(&encoded) {
-                Ok(RecoveryState::Running { .. }) => AttemptOnFile::Running,
-                Ok(RecoveryState::Done) => AttemptOnFile::Done,
-                Ok(RecoveryState::Failed { reason }) => AttemptOnFile::Failed { reason },
-                // A fresh attempt is the safe reading of a record this build cannot interpret:
-                // minting one beats trusting an ending nothing here can understand.
-                Err(err) => AttemptOnFile::Failed {
-                    reason: err.message,
-                },
-            },
-        },
-    };
+    let on_file = decode_attempt_state(read_attempt_record(federation, record.attempt).await);
     Ok(Some((record, on_file)))
+}
+
+/// Whether `federation` still has a known-unfinished recovery on file.
+///
+/// Storage backend errors are propagated so a transient read failure never bypasses erase guards.
+/// Undecodable recovery or attempt records, or an undecodable `final_state`, return `Ok(false)` so
+/// phase-2 erase guards stay enforced rather than risking erasure of a wallet whose recovery may
+/// already have finished.
+pub(crate) async fn has_unfinished_recovery(
+    sdk: &SdkInner,
+    federation: &FederationInner,
+) -> Result<bool> {
+    let record = match crate::db::read_recovery_record(&sdk.db, &federation.id).await? {
+        crate::db::RawRecord::Absent | crate::db::RawRecord::Unreadable(_) => return Ok(false),
+        crate::db::RawRecord::Decoded(record) => record,
+    };
+    let db = federation.db();
+    let mut dbtx = db.begin_transaction_nc().await;
+    let op_record =
+        match crate::db::read_raw_record(&mut dbtx, &OperationRecordKey(record.attempt)).await? {
+            crate::db::RawRecord::Absent => return Ok(true),
+            crate::db::RawRecord::Unreadable(_) => return Ok(false),
+            crate::db::RawRecord::Decoded(op_record) => op_record,
+        };
+    let Some(encoded) = op_record.final_state else {
+        return Ok(true);
+    };
+    Ok(matches!(
+        wire::decode_state(&encoded),
+        Ok(RecoveryState::Running { .. } | RecoveryState::Failed { .. })
+    ))
 }
 
 /// Applies the pre-open rule, durably, before the underlying open is invoked. Returns the
