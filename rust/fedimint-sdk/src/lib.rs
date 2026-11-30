@@ -414,7 +414,7 @@ pub use extension::Extension;
 pub use federation::{BalanceUpdates, Capabilities, Federation};
 pub use lightning::{
     Lightning, LightningRoute, LnFeeBreakdown, LnQuote, LnReceive, LnReceiveDetails,
-    LnReceiveState, LnSendDetails, LnSendState,
+    LnReceiveState, LnSendDetails, LnSendState, LnurlPay,
 };
 pub use meta::{ConsensusMetadata, Meta};
 #[cfg(all(feature = "extension-api", feature = "multisig"))]
@@ -443,8 +443,8 @@ pub use ffi::{create_fedimint_sdk, default_discovery_relays};
 pub use storage::Storage;
 pub use types::{
     Address, Amount, Bolt11Invoice, Cursor, DiscoveredFederation, DiscoverySource, FederationId,
-    FederationPreview, GatewayId, InviteCode, Mnemonic, Network, Notes, OperationId, Preimage,
-    Sats, Timestamp, Txid,
+    FederationPreview, GatewayId, InviteCode, Lnurl, Mnemonic, Network, Notes, OperationId,
+    Preimage, Sats, Timestamp, Txid,
 };
 
 // The `async-compat` dependency in Cargo.toml is never named in the source: it is there only to

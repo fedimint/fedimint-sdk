@@ -11,16 +11,18 @@ use fedimint_core::util::{FmtCompact, SafeUrl};
 use fedimint_lnv2_common::gateway_api::PaymentFee;
 
 use crate::{
-    Amount, Bolt11Invoice, Error, ErrorCode, ErrorDetails, GatewayId, Network, Operation,
+    Amount, Bolt11Invoice, Error, ErrorCode, ErrorDetails, GatewayId, Lnurl, Network, Operation,
     OperationState, Preimage, Result, Timestamp,
 };
 
 mod driver;
+mod lnurl;
 mod v1;
 mod v2;
 mod wire;
 
 pub(crate) use driver::{LnBackfiller, LnReceiveDriver, LnSendDriver};
+pub use lnurl::LnurlPay;
 
 /// The lightning facade for one federation.
 ///
@@ -37,8 +39,9 @@ pub struct Lightning {
     inner: Arc<LightningInner>,
 }
 
-// `quote` is exported under its own name, unchanged: `LnQuote` is a UniFFI
-// object (see below), and a bare object returned through `Result<T>`
+// `quote`, `resolve_lnurl` and `quote_lnurl` are exported under their own
+// names, unchanged: `LnQuote` and `LnurlPay` are UniFFI objects (see below),
+// and a bare object returned through `Result<T>` or borrowed as a parameter
 // crosses the boundary with no adapter needed. `send` and `receive` still
 // need one, in `ffi/lightning.rs`: `send`'s real parameter is an owned
 // `LnQuote`, which an object can never cross as (only `Arc<LnQuote>` can),
@@ -132,6 +135,55 @@ impl Lightning {
             plan,
             expires_at,
         }))
+    }
+
+    /// Asks the LNURL-pay service a Lightning Address or a bech32 `lnurl` names for its
+    /// terms: the amounts it accepts and what it says the payment is for.
+    ///
+    /// This is the check that a Lightning Address is real and payable, before the user picks
+    /// an amount. Nothing is paid and the federation is not contacted. Pass the result and the
+    /// chosen amount to [`Lightning::quote_lnurl`].
+    ///
+    /// The request goes straight from this device to the service. In a browser that makes it
+    /// a cross-origin `fetch`, so a service that sends no CORS headers cannot be reached from
+    /// a web app and fails with [`LnurlService`](crate::ErrorCode::LnurlService).
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidInput`](crate::ErrorCode::InvalidInput) when the `lnurl` names an LNURL
+    /// service of another kind, such as a withdraw link,
+    /// [`LnurlService`](crate::ErrorCode::LnurlService) when the service cannot be reached,
+    /// refuses, or answers with something LUD-06 does not allow, and
+    /// [`Timeout`](crate::ErrorCode::Timeout) when it does not answer in time.
+    pub async fn resolve_lnurl(&self, lnurl: &Lnurl) -> Result<LnurlPay> {
+        lnurl::resolve(lnurl.url()).await
+    }
+
+    /// Asks an LNURL-pay service for an invoice of `amount`, checks it, and quotes paying it.
+    ///
+    /// The returned [`LnQuote`] is exactly what [`Lightning::quote`] returns for the invoice
+    /// the service issued, and is executed the same way, with [`Lightning::send`]. Before it is
+    /// quoted the invoice is held to what LUD-06 has a wallet verify: it is for exactly
+    /// `amount`, and it commits, through its description hash, to the metadata `pay` was
+    /// resolved with. An invoice that breaks either is never quoted.
+    ///
+    /// Asking for the invoice is the step that can be repeated: a service issues a fresh
+    /// invoice for every request, so quoting again after a
+    /// [`QuoteExpired`](crate::ErrorCode::QuoteExpired) or
+    /// [`QuoteChanged`](crate::ErrorCode::QuoteChanged) is calling this again with the same
+    /// `pay`.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidInput`](crate::ErrorCode::InvalidInput) for an amount of zero or outside
+    /// [`LnurlPay::min_sendable`] to [`LnurlPay::max_sendable`], checked before the service is
+    /// asked, [`LnurlService`](crate::ErrorCode::LnurlService) when the service cannot be
+    /// reached, refuses, or issues an invoice that fails the checks above,
+    /// [`Timeout`](crate::ErrorCode::Timeout) when it does not answer in time, and every
+    /// error [`Lightning::quote`] returns for the invoice it issued.
+    pub async fn quote_lnurl(&self, pay: &LnurlPay, amount: Amount) -> Result<LnQuote> {
+        let invoice = lnurl::invoice(pay, amount).await?;
+        self.quote(&invoice).await
     }
 }
 

@@ -337,6 +337,11 @@ void uniffi_fedimint_sdk_fn_free_lightning(
     /*handle*/ uint64_t quote);
 /*handle*/ uint64_t uniffi_fedimint_sdk_fn_method_lightning_quote(
     /*handle*/ uint64_t ptr, RustBuffer invoice);
+/*handle*/ uint64_t uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl(
+    /*handle*/ uint64_t ptr,
+    /*handle*/ uint64_t pay, uint64_t amount);
+/*handle*/ uint64_t uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl(
+    /*handle*/ uint64_t ptr, RustBuffer lnurl);
 /*handle*/ uint64_t uniffi_fedimint_sdk_fn_clone_lnquote(
     /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
 void uniffi_fedimint_sdk_fn_free_lnquote(
@@ -352,6 +357,16 @@ uint64_t uniffi_fedimint_sdk_fn_method_lnquote_invoice_amount(
 RustBuffer uniffi_fedimint_sdk_fn_method_lnquote_route(
     /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
 uint64_t uniffi_fedimint_sdk_fn_method_lnquote_total(
+    /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
+/*handle*/ uint64_t uniffi_fedimint_sdk_fn_clone_lnurlpay(
+    /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
+void uniffi_fedimint_sdk_fn_free_lnurlpay(
+    /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
+RustBuffer uniffi_fedimint_sdk_fn_method_lnurlpay_description(
+    /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
+uint64_t uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable(
+    /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
+uint64_t uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable(
     /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
 /*handle*/ uint64_t uniffi_fedimint_sdk_fn_clone_meta(
     /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
@@ -703,12 +718,17 @@ uint16_t uniffi_fedimint_sdk_checksum_method_recoveryoperationupdates_next();
 uint16_t uniffi_fedimint_sdk_checksum_method_lightning_receive();
 uint16_t uniffi_fedimint_sdk_checksum_method_lightning_send();
 uint16_t uniffi_fedimint_sdk_checksum_method_lightning_quote();
+uint16_t uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl();
+uint16_t uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl();
 uint16_t uniffi_fedimint_sdk_checksum_method_lnquote_expires_at();
 uint16_t uniffi_fedimint_sdk_checksum_method_lnquote_fee();
 uint16_t uniffi_fedimint_sdk_checksum_method_lnquote_fee_breakdown();
 uint16_t uniffi_fedimint_sdk_checksum_method_lnquote_invoice_amount();
 uint16_t uniffi_fedimint_sdk_checksum_method_lnquote_route();
 uint16_t uniffi_fedimint_sdk_checksum_method_lnquote_total();
+uint16_t uniffi_fedimint_sdk_checksum_method_lnurlpay_description();
+uint16_t uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable();
+uint16_t uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable();
 uint16_t uniffi_fedimint_sdk_checksum_method_meta_all();
 uint16_t uniffi_fedimint_sdk_checksum_method_meta_config_metadata();
 uint16_t uniffi_fedimint_sdk_checksum_method_meta_consensus_metadata();
@@ -3492,6 +3512,30 @@ NativeFedimintSdk::NativeFedimintSdk(
             return this->cpp_uniffi_fedimint_sdk_fn_method_lightning_quote(
                 rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl"),
+          3,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl(
+                    rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl"),
+          2,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl(
+                    rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_fedimint_sdk_fn_clone_lnquote"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -3581,6 +3625,63 @@ NativeFedimintSdk::NativeFedimintSdk(
                  const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_fedimint_sdk_fn_method_lnquote_total(
                 rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_clone_lnurlpay"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_clone_lnurlpay"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_fedimint_sdk_fn_clone_lnurlpay(rt, thisVal,
+                                                                   args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_free_lnurlpay"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_free_lnurlpay"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_fedimint_sdk_fn_free_lnurlpay(rt, thisVal,
+                                                                  args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_description"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_description"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_fedimint_sdk_fn_method_lnurlpay_description(
+                rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable(
+                    rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable(
+                    rt, thisVal, args, count);
           });
   props["ubrn_uniffi_fedimint_sdk_fn_clone_meta"] =
       jsi::Function::createFromHostFunction(
@@ -5839,6 +5940,31 @@ NativeFedimintSdk::NativeFedimintSdk(
                 ->cpp_uniffi_fedimint_sdk_checksum_method_lightning_quote(
                     rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl(
+                    rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(rt, "ubrn_uniffi_fedimint_sdk_checksum_"
+                                        "method_lightning_resolve_lnurl"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl(
+                    rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_fedimint_sdk_checksum_method_lnquote_expires_at"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -5909,6 +6035,45 @@ NativeFedimintSdk::NativeFedimintSdk(
                  const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_fedimint_sdk_checksum_method_lnquote_total(
                 rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_description"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_description"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_method_lnurlpay_description(
+                    rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable(
+                    rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable(
+                    rt, thisVal, args, count);
           });
   props["ubrn_uniffi_fedimint_sdk_checksum_method_meta_all"] =
       jsi::Function::createFromHostFunction(
@@ -6809,6 +6974,18 @@ NativeFedimintSdk::NativeFedimintSdk(
                 ->cpp_uniffi_internal_fn_method_lnquote_ffi__bless_pointer(
                     rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_internal_fn_method_lnurlpay_ffi__bless_pointer"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_internal_fn_method_lnurlpay_ffi__bless_pointer"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_internal_fn_method_lnurlpay_ffi__bless_pointer(
+                    rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_internal_fn_method_meta_ffi__bless_pointer"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -7409,6 +7586,21 @@ NativeFedimintSdk::cpp_uniffi_internal_fn_method_lnquote_ffi__bless_pointer(
   auto static destructor = [](uint64_t p) {
     RustCallStatus status = {0};
     uniffi_fedimint_sdk_fn_free_lnquote(p, &status);
+  };
+  auto ptrObj =
+      std::make_shared<uniffi_jsi::DestructibleObject>(pointer, destructor);
+  auto obj = jsi::Object::createFromHostObject(rt, ptrObj);
+  return jsi::Value(rt, obj);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_internal_fn_method_lnurlpay_ffi__bless_pointer(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  auto pointer =
+      uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[0]);
+  auto static destructor = [](uint64_t p) {
+    RustCallStatus status = {0};
+    uniffi_fedimint_sdk_fn_free_lnurlpay(p, &status);
   };
   auto ptrObj =
       std::make_shared<uniffi_jsi::DestructibleObject>(pointer, destructor);
@@ -9152,6 +9344,33 @@ jsi::Value NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_lightning_quote(
   return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
                                                          value);
 }
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  auto value = uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[1]),
+      uniffi_jsi::Bridging<uint64_t>::fromJs(rt, callInvoker, args[2]));
+
+  return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
+                                                         value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  auto value = uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      uniffi::fedimint_sdk::Bridging<RustBuffer>::fromJs(rt, callInvoker,
+                                                         args[1]));
+
+  return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
+                                                         value);
+}
 jsi::Value NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_clone_lnquote(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
@@ -9262,6 +9481,81 @@ jsi::Value NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_lnquote_total(
   RustCallStatus status =
       uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
   auto value = uniffi_fedimint_sdk_fn_method_lnquote_total(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi_jsi::Bridging<uint64_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_clone_lnurlpay(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_clone_lnurlpay(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
+                                                         value);
+}
+jsi::Value NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_free_lnurlpay(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  uniffi_fedimint_sdk_fn_free_lnurlpay(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return jsi::Value::undefined();
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_lnurlpay_description(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_method_lnurlpay_description(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi::fedimint_sdk::Bridging<RustBuffer>::toJs(rt, callInvoker,
+                                                          value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi_jsi::Bridging<uint64_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable(
       uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
                                                         args[0]),
       &status);
@@ -11494,6 +11788,22 @@ NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_lightning_quote(
 
   return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeFedimintSdk::
+    cpp_uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeFedimintSdk::
+    cpp_uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
 jsi::Value
 NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_lnquote_expires_at(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
@@ -11539,6 +11849,30 @@ NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_lnquote_total(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
   auto value = uniffi_fedimint_sdk_checksum_method_lnquote_total();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_lnurlpay_description(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_method_lnurlpay_description();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeFedimintSdk::
+    cpp_uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeFedimintSdk::
+    cpp_uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable();
 
   return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }

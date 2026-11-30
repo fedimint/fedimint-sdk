@@ -1164,6 +1164,18 @@ export enum ErrorCode {
    */
   GatewayUnavailable,
   /**
+   * The LNURL-pay service behind a Lightning Address or a bech32 `lnurl` failed: it could
+   * not be reached, it answered with an LNURL error, or it answered with something the
+   * LNURL-pay protocol does not allow, such as an invoice for another amount or one that
+   * does not commit to the service's own metadata.
+   *
+   * The fault is the payee's service, not the federation, its gateways or the input:
+   * nothing was paid, and the same Lightning Address may work later. A service that did
+   * not answer in time is [`Timeout`](ErrorCode::Timeout) instead, and an identifier that
+   * is malformed or names no pay service is [`InvalidInput`](ErrorCode::InvalidInput).
+   */
+  LnurlService,
+  /**
    * The requested action is unavailable because this federation's
    * recovery is incomplete.
    *
@@ -1350,34 +1362,36 @@ const FfiConverterTypeErrorCode = (() => {
         case 8:
           return ErrorCode.GatewayUnavailable
         case 9:
-          return ErrorCode.Recovering
+          return ErrorCode.LnurlService
         case 10:
-          return ErrorCode.NotSupported
+          return ErrorCode.Recovering
         case 11:
-          return ErrorCode.UnsupportedOperation
+          return ErrorCode.NotSupported
         case 12:
-          return ErrorCode.SeedMismatch
+          return ErrorCode.UnsupportedOperation
         case 13:
-          return ErrorCode.StorageInUse
+          return ErrorCode.SeedMismatch
         case 14:
-          return ErrorCode.StorageOrphaned
+          return ErrorCode.StorageInUse
         case 15:
-          return ErrorCode.QuoteExpired
+          return ErrorCode.StorageOrphaned
         case 16:
-          return ErrorCode.QuoteChanged
+          return ErrorCode.QuoteExpired
         case 17:
-          return ErrorCode.AmountlessInvoice
+          return ErrorCode.QuoteChanged
         case 18:
-          return ErrorCode.NetworkMismatch
+          return ErrorCode.AmountlessInvoice
         case 19:
-          return ErrorCode.FederationClosed
+          return ErrorCode.NetworkMismatch
         case 20:
-          return ErrorCode.Timeout
+          return ErrorCode.FederationClosed
         case 21:
-          return ErrorCode.Entropy
+          return ErrorCode.Timeout
         case 22:
-          return ErrorCode.Storage
+          return ErrorCode.Entropy
         case 23:
+          return ErrorCode.Storage
+        case 24:
           return ErrorCode.Internal
         default:
           throw new UniffiInternalError.UnexpectedEnumCase()
@@ -1401,36 +1415,38 @@ const FfiConverterTypeErrorCode = (() => {
           return c.writeI32(7)
         case ErrorCode.GatewayUnavailable:
           return c.writeI32(8)
-        case ErrorCode.Recovering:
+        case ErrorCode.LnurlService:
           return c.writeI32(9)
-        case ErrorCode.NotSupported:
+        case ErrorCode.Recovering:
           return c.writeI32(10)
-        case ErrorCode.UnsupportedOperation:
+        case ErrorCode.NotSupported:
           return c.writeI32(11)
-        case ErrorCode.SeedMismatch:
+        case ErrorCode.UnsupportedOperation:
           return c.writeI32(12)
-        case ErrorCode.StorageInUse:
+        case ErrorCode.SeedMismatch:
           return c.writeI32(13)
-        case ErrorCode.StorageOrphaned:
+        case ErrorCode.StorageInUse:
           return c.writeI32(14)
-        case ErrorCode.QuoteExpired:
+        case ErrorCode.StorageOrphaned:
           return c.writeI32(15)
-        case ErrorCode.QuoteChanged:
+        case ErrorCode.QuoteExpired:
           return c.writeI32(16)
-        case ErrorCode.AmountlessInvoice:
+        case ErrorCode.QuoteChanged:
           return c.writeI32(17)
-        case ErrorCode.NetworkMismatch:
+        case ErrorCode.AmountlessInvoice:
           return c.writeI32(18)
-        case ErrorCode.FederationClosed:
+        case ErrorCode.NetworkMismatch:
           return c.writeI32(19)
-        case ErrorCode.Timeout:
+        case ErrorCode.FederationClosed:
           return c.writeI32(20)
-        case ErrorCode.Entropy:
+        case ErrorCode.Timeout:
           return c.writeI32(21)
-        case ErrorCode.Storage:
+        case ErrorCode.Entropy:
           return c.writeI32(22)
-        case ErrorCode.Internal:
+        case ErrorCode.Storage:
           return c.writeI32(23)
+        case ErrorCode.Internal:
+          return c.writeI32(24)
       }
     }
     allocationSize(value: TypeName): number {
@@ -8226,6 +8242,211 @@ const FfiConverterTypeLnQuote = new FfiConverterObject(
 )
 
 /**
+ * The terms an LNURL-pay service offers: what it accepts and what it says the payment is for.
+ *
+ * Produced by [`Lightning::resolve_lnurl`](crate::Lightning::resolve_lnurl). Show
+ * [`description`](LnurlPay::description) and let the user pick an amount between
+ * [`min_sendable`](LnurlPay::min_sendable) and [`max_sendable`](LnurlPay::max_sendable), then
+ * pass both to [`Lightning::quote_lnurl`](crate::Lightning::quote_lnurl).
+ *
+ * It also holds what the quote needs and a caller has no reason to read: where to ask for the
+ * invoice, and the exact metadata the invoice has to commit to.
+ */
+export interface LnurlPayLike {
+  /**
+   * What the service says the payment is for: the `text/plain` entry of its metadata.
+   *
+   * The payee's own text. Control characters are replaced with U+FFFD, as
+   * [`Bolt11Invoice::description`] does, but show it as the payee's words, not the app's.
+   */
+  description(): string
+  /**
+   * The largest amount the service accepts. Equal to
+   * [`min_sendable`](LnurlPay::min_sendable) for a service that asks for one fixed amount.
+   */
+  maxSendable(): Amount
+  /**
+   * The smallest amount the service accepts.
+   */
+  minSendable(): Amount
+}
+/**
+ * @deprecated Use `LnurlPayLike` instead.
+ */
+export type LnurlPayInterface = LnurlPayLike
+
+/**
+ * The terms an LNURL-pay service offers: what it accepts and what it says the payment is for.
+ *
+ * Produced by [`Lightning::resolve_lnurl`](crate::Lightning::resolve_lnurl). Show
+ * [`description`](LnurlPay::description) and let the user pick an amount between
+ * [`min_sendable`](LnurlPay::min_sendable) and [`max_sendable`](LnurlPay::max_sendable), then
+ * pass both to [`Lightning::quote_lnurl`](crate::Lightning::quote_lnurl).
+ *
+ * It also holds what the quote needs and a caller has no reason to read: where to ask for the
+ * invoice, and the exact metadata the invoice has to commit to.
+ */
+export class LnurlPay extends UniffiAbstractObject implements LnurlPayLike {
+  readonly [uniffiTypeNameSymbol] = 'LnurlPay'
+  readonly [destructorGuardSymbol]: UniffiGcObject
+  readonly [pointerLiteralSymbol]: UniffiHandle
+  // No primary constructor declared for this class.
+  private constructor(pointer: UniffiHandle) {
+    super()
+    this[pointerLiteralSymbol] = pointer
+    this[destructorGuardSymbol] = uniffiTypeLnurlPayObjectFactory.bless(pointer)
+  }
+
+  /**
+   * What the service says the payment is for: the `text/plain` entry of its metadata.
+   *
+   * The payee's own text. Control characters are replaced with U+FFFD, as
+   * [`Bolt11Invoice::description`] does, but show it as the payee's words, not the app's.
+   */
+  description(): string {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_description(
+          uniffiTypeLnurlPayObjectFactory.clonePointer(this),
+          callStatus,
+        )
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    )
+    try {
+      return FfiConverterString.lift(__rb)
+    } finally {
+      nativeModule().rustbuffer_free(__rb)
+    }
+  }
+
+  /**
+   * The largest amount the service accepts. Equal to
+   * [`min_sendable`](LnurlPay::min_sendable) for a service that asks for one fixed amount.
+   */
+  maxSendable(): Amount {
+    return FfiConverterTypeAmount.lift(
+      uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable(
+            uniffiTypeLnurlPayObjectFactory.clonePointer(this),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      ),
+    )
+  }
+
+  /**
+   * The smallest amount the service accepts.
+   */
+  minSendable(): Amount {
+    return FfiConverterTypeAmount.lift(
+      uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable(
+            uniffiTypeLnurlPayObjectFactory.clonePointer(this),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      ),
+    )
+  }
+
+  uniffiDestroy(): void {
+    const ptr = (this as any)[destructorGuardSymbol]
+    if (ptr !== undefined) {
+      const pointer = uniffiTypeLnurlPayObjectFactory.pointer(this)
+      uniffiTypeLnurlPayObjectFactory.freePointer(pointer)
+      uniffiTypeLnurlPayObjectFactory.unbless(ptr)
+      delete (this as any)[destructorGuardSymbol]
+    }
+  }
+
+  static instanceOf(obj_: any): obj_ is LnurlPay {
+    return uniffiTypeLnurlPayObjectFactory.isConcreteType(obj_)
+  }
+}
+
+const uniffiTypeLnurlPayObjectFactory: UniffiObjectFactory<LnurlPayLike> =
+  (() => {
+    return {
+      create(pointer: UniffiHandle): LnurlPayLike {
+        const instance = Object.create(LnurlPay.prototype)
+        instance[pointerLiteralSymbol] = pointer
+        instance[destructorGuardSymbol] = this.bless(pointer)
+        instance[uniffiTypeNameSymbol] = 'LnurlPay'
+        return instance
+      },
+
+      bless(p: UniffiHandle): UniffiGcObject {
+        return uniffiCaller.rustCall(
+          /*caller:*/ (status) =>
+            nativeModule().ubrn_uniffi_internal_fn_method_lnurlpay_ffi__bless_pointer(
+              p,
+              status,
+            ),
+          /*liftString:*/ FfiConverterString.lift,
+        )
+      },
+
+      unbless(ptr_: UniffiGcObject) {
+        ptr_.markDestroyed()
+      },
+
+      pointer(obj_: LnurlPayLike): UniffiHandle {
+        if ((obj_ as any)[destructorGuardSymbol] === undefined) {
+          throw new UniffiInternalError.UnexpectedNullPointer()
+        }
+        return (obj_ as any)[pointerLiteralSymbol]
+      },
+
+      clonePointer(obj_: LnurlPayLike): UniffiHandle {
+        const pointer = this.pointer(obj_)
+        return uniffiCaller.rustCall(
+          /*caller:*/ (callStatus) =>
+            nativeModule().ubrn_uniffi_fedimint_sdk_fn_clone_lnurlpay(
+              pointer,
+              callStatus,
+            ),
+          /*liftString:*/ FfiConverterString.lift,
+        )
+      },
+
+      freePointer(pointer: UniffiHandle): void {
+        uniffiCaller.rustCall(
+          /*caller:*/ (callStatus) =>
+            nativeModule().ubrn_uniffi_fedimint_sdk_fn_free_lnurlpay(
+              pointer,
+              callStatus,
+            ),
+          /*liftString:*/ FfiConverterString.lift,
+        )
+      },
+
+      isConcreteType(obj_: any): obj_ is LnurlPayLike {
+        return (
+          obj_[destructorGuardSymbol] &&
+          obj_[uniffiTypeNameSymbol] === 'LnurlPay'
+        )
+      },
+    }
+  })()
+const FfiConverterTypeLnurlPay = new FfiConverterObject(
+  uniffiTypeLnurlPayObjectFactory,
+)
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type Lnurl = string
+// FfiConverter for Lnurl, a type alias for string.
+const FfiConverterTypeLnurl = FfiConverterString
+
+/**
  * Typealias from the type name used in the UDL file to the builtin type.  This
  * is needed because the UDL type name is used in function/method signatures.
  */
@@ -9137,6 +9358,35 @@ export interface LightningLike {
     asyncOpts_?: { signal: AbortSignal },
   ) /*throws*/ : Promise<LnQuoteLike>
   /**
+   * Asks an LNURL-pay service for an invoice of `amount`, checks it, and quotes paying it.
+   *
+   * The returned [`LnQuote`] is exactly what [`Lightning::quote`] returns for the invoice
+   * the service issued, and is executed the same way, with [`Lightning::send`]. Before it is
+   * quoted the invoice is held to what LUD-06 has a wallet verify: it is for exactly
+   * `amount`, and it commits, through its description hash, to the metadata `pay` was
+   * resolved with. An invoice that breaks either is never quoted.
+   *
+   * Asking for the invoice is the step that can be repeated: a service issues a fresh
+   * invoice for every request, so quoting again after a
+   * [`QuoteExpired`](crate::ErrorCode::QuoteExpired) or
+   * [`QuoteChanged`](crate::ErrorCode::QuoteChanged) is calling this again with the same
+   * `pay`.
+   *
+   * # Errors
+   *
+   * [`InvalidInput`](crate::ErrorCode::InvalidInput) for an amount of zero or outside
+   * [`LnurlPay::min_sendable`] to [`LnurlPay::max_sendable`], checked before the service is
+   * asked, [`LnurlService`](crate::ErrorCode::LnurlService) when the service cannot be
+   * reached, refuses, or issues an invoice that fails the checks above,
+   * [`Timeout`](crate::ErrorCode::Timeout) when it does not answer in time, and every
+   * error [`Lightning::quote`] returns for the invoice it issued.
+   */
+  quoteLnurl(
+    pay: LnurlPayLike,
+    amount: Amount,
+    asyncOpts_?: { signal: AbortSignal },
+  ) /*throws*/ : Promise<LnQuoteLike>
+  /**
    * See [`Lightning::receive`].
    */
   receive(
@@ -9144,6 +9394,30 @@ export interface LightningLike {
     description: string,
     asyncOpts_?: { signal: AbortSignal },
   ) /*throws*/ : Promise<LnReceiveHandle>
+  /**
+   * Asks the LNURL-pay service a Lightning Address or a bech32 `lnurl` names for its
+   * terms: the amounts it accepts and what it says the payment is for.
+   *
+   * This is the check that a Lightning Address is real and payable, before the user picks
+   * an amount. Nothing is paid and the federation is not contacted. Pass the result and the
+   * chosen amount to [`Lightning::quote_lnurl`].
+   *
+   * The request goes straight from this device to the service. In a browser that makes it
+   * a cross-origin `fetch`, so a service that sends no CORS headers cannot be reached from
+   * a web app and fails with [`LnurlService`](crate::ErrorCode::LnurlService).
+   *
+   * # Errors
+   *
+   * [`InvalidInput`](crate::ErrorCode::InvalidInput) when the `lnurl` names an LNURL
+   * service of another kind, such as a withdraw link,
+   * [`LnurlService`](crate::ErrorCode::LnurlService) when the service cannot be reached,
+   * refuses, or answers with something LUD-06 does not allow, and
+   * [`Timeout`](crate::ErrorCode::Timeout) when it does not answer in time.
+   */
+  resolveLnurl(
+    lnurl: Lnurl,
+    asyncOpts_?: { signal: AbortSignal },
+  ) /*throws*/ : Promise<LnurlPayLike>
   /**
    * See [`Lightning::send`]. Fails with
    * [`ErrorCode::QuoteExpired`](crate::ErrorCode::QuoteExpired) if `quote` was already sent.
@@ -9275,6 +9549,80 @@ export class Lightning extends UniffiAbstractObject implements LightningLike {
   }
 
   /**
+   * Asks an LNURL-pay service for an invoice of `amount`, checks it, and quotes paying it.
+   *
+   * The returned [`LnQuote`] is exactly what [`Lightning::quote`] returns for the invoice
+   * the service issued, and is executed the same way, with [`Lightning::send`]. Before it is
+   * quoted the invoice is held to what LUD-06 has a wallet verify: it is for exactly
+   * `amount`, and it commits, through its description hash, to the metadata `pay` was
+   * resolved with. An invoice that breaks either is never quoted.
+   *
+   * Asking for the invoice is the step that can be repeated: a service issues a fresh
+   * invoice for every request, so quoting again after a
+   * [`QuoteExpired`](crate::ErrorCode::QuoteExpired) or
+   * [`QuoteChanged`](crate::ErrorCode::QuoteChanged) is calling this again with the same
+   * `pay`.
+   *
+   * # Errors
+   *
+   * [`InvalidInput`](crate::ErrorCode::InvalidInput) for an amount of zero or outside
+   * [`LnurlPay::min_sendable`] to [`LnurlPay::max_sendable`], checked before the service is
+   * asked, [`LnurlService`](crate::ErrorCode::LnurlService) when the service cannot be
+   * reached, refuses, or issues an invoice that fails the checks above,
+   * [`Timeout`](crate::ErrorCode::Timeout) when it does not answer in time, and every
+   * error [`Lightning::quote`] returns for the invoice it issued.
+   */
+  async quoteLnurl(
+    pay: LnurlPayLike,
+    amount: Amount,
+    asyncOpts_?: { signal: AbortSignal },
+  ): Promise<LnQuoteLike> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined
+    try {
+      return await uniffiRustCallAsync(
+        /*rustCaller:*/ uniffiCaller,
+        /*rustFutureFunc:*/ () => {
+          return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl(
+            uniffiTypeLightningObjectFactory.clonePointer(this),
+            FfiConverterTypeLnurlPay.lower(
+              pay,
+              nativeModule().rustbuffer_alloc,
+            ),
+            FfiConverterTypeAmount.lower(
+              amount,
+              nativeModule().rustbuffer_alloc,
+            ),
+          )
+        },
+        /*pollFunc:*/ nativeModule().ubrn_ffi_fedimint_sdk_rust_future_poll_u64,
+        /*cancelFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_cancel_u64,
+        /*completeFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_complete_u64,
+        /*freeFunc:*/ nativeModule().ubrn_ffi_fedimint_sdk_rust_future_free_u64,
+        // Async returns always go through the JS-side converter: the
+        // FFI symbol returns the future handle (u64), and the user-level
+        // RustBuffer comes back via the shared `rust_future_complete_*`
+        // export. The bytes the runtime hands back must be deserialized
+        // here using the per-callable return-type converter.
+        /*liftFunc:*/ FfiConverterTypeLnQuote.lift.bind(
+          FfiConverterTypeLnQuote,
+        ),
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+        /*asyncOpts:*/ asyncOpts_,
+        /*errorHandler:*/ FfiConverterTypeError__as_error.lift.bind(
+          FfiConverterTypeError__as_error,
+        ),
+      )
+    } catch (__error: any) {
+      if (uniffiIsDebug && __error instanceof Error) {
+        __error.stack = __stack
+      }
+      throw __error
+    }
+  }
+
+  /**
    * See [`Lightning::receive`].
    */
   async receive(
@@ -9322,6 +9670,68 @@ export class Lightning extends UniffiAbstractObject implements LightningLike {
             nativeModule().rustbuffer_free(__rb)
           }
         },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+        /*asyncOpts:*/ asyncOpts_,
+        /*errorHandler:*/ FfiConverterTypeError__as_error.lift.bind(
+          FfiConverterTypeError__as_error,
+        ),
+      )
+    } catch (__error: any) {
+      if (uniffiIsDebug && __error instanceof Error) {
+        __error.stack = __stack
+      }
+      throw __error
+    }
+  }
+
+  /**
+   * Asks the LNURL-pay service a Lightning Address or a bech32 `lnurl` names for its
+   * terms: the amounts it accepts and what it says the payment is for.
+   *
+   * This is the check that a Lightning Address is real and payable, before the user picks
+   * an amount. Nothing is paid and the federation is not contacted. Pass the result and the
+   * chosen amount to [`Lightning::quote_lnurl`].
+   *
+   * The request goes straight from this device to the service. In a browser that makes it
+   * a cross-origin `fetch`, so a service that sends no CORS headers cannot be reached from
+   * a web app and fails with [`LnurlService`](crate::ErrorCode::LnurlService).
+   *
+   * # Errors
+   *
+   * [`InvalidInput`](crate::ErrorCode::InvalidInput) when the `lnurl` names an LNURL
+   * service of another kind, such as a withdraw link,
+   * [`LnurlService`](crate::ErrorCode::LnurlService) when the service cannot be reached,
+   * refuses, or answers with something LUD-06 does not allow, and
+   * [`Timeout`](crate::ErrorCode::Timeout) when it does not answer in time.
+   */
+  async resolveLnurl(
+    lnurl: Lnurl,
+    asyncOpts_?: { signal: AbortSignal },
+  ): Promise<LnurlPayLike> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined
+    try {
+      return await uniffiRustCallAsync(
+        /*rustCaller:*/ uniffiCaller,
+        /*rustFutureFunc:*/ () => {
+          return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl(
+            uniffiTypeLightningObjectFactory.clonePointer(this),
+            FfiConverterTypeLnurl.lower(lnurl, nativeModule().rustbuffer_alloc),
+          )
+        },
+        /*pollFunc:*/ nativeModule().ubrn_ffi_fedimint_sdk_rust_future_poll_u64,
+        /*cancelFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_cancel_u64,
+        /*completeFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_complete_u64,
+        /*freeFunc:*/ nativeModule().ubrn_ffi_fedimint_sdk_rust_future_free_u64,
+        // Async returns always go through the JS-side converter: the
+        // FFI symbol returns the future handle (u64), and the user-level
+        // RustBuffer comes back via the shared `rust_future_complete_*`
+        // export. The bytes the runtime hands back must be deserialized
+        // here using the per-callable return-type converter.
+        /*liftFunc:*/ FfiConverterTypeLnurlPay.lift.bind(
+          FfiConverterTypeLnurlPay,
+        ),
         /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
         /*asyncOpts:*/ asyncOpts_,
         /*errorHandler:*/ FfiConverterTypeError__as_error.lift.bind(
@@ -18494,11 +18904,27 @@ function uniffiEnsureInitialized() {
     )
   }
   if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl() !==
+    17030
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl',
+    )
+  }
+  if (
     nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_lightning_receive() !==
     32079
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_lightning_receive',
+    )
+  }
+  if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl() !==
+    12562
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl',
     )
   }
   if (
@@ -18651,6 +19077,30 @@ function uniffiEnsureInitialized() {
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_lnsendoperationupdates_next',
+    )
+  }
+  if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_description() !==
+    49019
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_lnurlpay_description',
+    )
+  }
+  if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable() !==
+    9232
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable',
+    )
+  }
+  if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable() !==
+    64233
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable',
     )
   }
   if (
@@ -19130,6 +19580,8 @@ export default Object.freeze({
     FfiConverterTypeLnSendOperation,
     FfiConverterTypeLnSendOperationUpdates,
     FfiConverterTypeLnSendState,
+    FfiConverterTypeLnurl,
+    FfiConverterTypeLnurlPay,
     FfiConverterTypeMeta,
     FfiConverterTypeMetaMap,
     FfiConverterTypeMnemonic,

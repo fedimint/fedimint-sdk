@@ -92,6 +92,10 @@ fedimint-core = "=0.13.0"
 fedimint-eventlog = "=0.13.0"
 fedimint-ln-client = "=0.13.0"
 fedimint-ln-common = "=0.13.0"
+# Lightning Address and bech32 `lnurl` parsing, and the LNURL-pay response shapes, for
+# `Lightning::resolve_lnurl` and `Lightning::quote_lnurl`. Already resolved at the identical
+# version as a dependency of `fedimint-lnv2-client`.
+fedimint-lnurl = "=0.13.0"
 fedimint-lnv2-client = "=0.13.0"
 fedimint-lnv2-common = "=0.13.0"
 fedimint-meta-client = "=0.13.0"
@@ -125,6 +129,11 @@ fedimint-walletv2-common = "=0.13.0"
 bip39 = { version = "2.2.2", default-features = false, features = ["zeroize"] }
 zeroize = "1"
 futures = "0.3.32"
+# The HTTP client for LNURL-pay requests (src/lightning/lnurl.rs). The copy `fedimint-lnurl`
+# already brings, with the TLS backend it chooses; named here for a per-request timeout and
+# typed errors, which `fedimint-lnurl`'s own fetch helpers do not give. On wasm it is the
+# browser's `fetch`.
+reqwest = { version = "0.12.28", default-features = false }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["arbitrary_precision"] }
 tracing = "0.1.44"

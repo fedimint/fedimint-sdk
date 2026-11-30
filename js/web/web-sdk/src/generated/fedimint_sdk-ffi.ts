@@ -320,7 +320,17 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
+    uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
     uniffi_fedimint_sdk_checksum_method_lightning_receive: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
@@ -416,6 +426,21 @@ const DEFINITIONS = {
       hasRustCallStatus: false,
     },
     uniffi_fedimint_sdk_checksum_method_lnsendoperationupdates_next: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_fedimint_sdk_checksum_method_lnurlpay_description: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
@@ -985,8 +1010,18 @@ const DEFINITIONS = {
       ret: FfiType.Handle,
       hasRustCallStatus: false,
     },
+    uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl: {
+      args: [FfiType.Handle, FfiType.Handle, FfiType.UInt64],
+      ret: FfiType.Handle,
+      hasRustCallStatus: false,
+    },
     uniffi_fedimint_sdk_fn_method_lightning_receive: {
       args: [FfiType.Handle, FfiType.UInt64, FfiType.RustBuffer],
+      ret: FfiType.Handle,
+      hasRustCallStatus: false,
+    },
+    uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl: {
+      args: [FfiType.Handle, FfiType.RustBuffer],
       ret: FfiType.Handle,
       hasRustCallStatus: false,
     },
@@ -1084,6 +1119,21 @@ const DEFINITIONS = {
       args: [FfiType.Handle],
       ret: FfiType.Handle,
       hasRustCallStatus: false,
+    },
+    uniffi_fedimint_sdk_fn_method_lnurlpay_description: {
+      args: [FfiType.Handle],
+      ret: FfiType.RustBuffer,
+      hasRustCallStatus: true,
+    },
+    uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable: {
+      args: [FfiType.Handle],
+      ret: FfiType.UInt64,
+      hasRustCallStatus: true,
+    },
+    uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable: {
+      args: [FfiType.Handle],
+      ret: FfiType.UInt64,
+      hasRustCallStatus: true,
     },
     uniffi_fedimint_sdk_fn_method_meta_all: {
       args: [FfiType.Handle],
@@ -1526,6 +1576,16 @@ const DEFINITIONS = {
       hasRustCallStatus: true,
     },
     uniffi_fedimint_sdk_fn_free_lnsendoperationupdates: {
+      args: [FfiType.Handle],
+      ret: FfiType.Void,
+      hasRustCallStatus: true,
+    },
+    uniffi_fedimint_sdk_fn_clone_lnurlpay: {
+      args: [FfiType.Handle],
+      ret: FfiType.Handle,
+      hasRustCallStatus: true,
+    },
+    uniffi_fedimint_sdk_fn_free_lnurlpay: {
       args: [FfiType.Handle],
       ret: FfiType.Void,
       hasRustCallStatus: true,
@@ -2019,7 +2079,9 @@ interface NativeModuleInterface {
   uniffi_fedimint_sdk_checksum_method_invitecode_federation_id(): number
   uniffi_fedimint_sdk_checksum_constructor_invitecode_parse(): number
   uniffi_fedimint_sdk_checksum_method_lightning_quote(): number
+  uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl(): number
   uniffi_fedimint_sdk_checksum_method_lightning_receive(): number
+  uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl(): number
   uniffi_fedimint_sdk_checksum_method_lightning_send(): number
   uniffi_fedimint_sdk_checksum_method_lnquote_expires_at(): number
   uniffi_fedimint_sdk_checksum_method_lnquote_fee(): number
@@ -2039,6 +2101,9 @@ interface NativeModuleInterface {
   uniffi_fedimint_sdk_checksum_method_lnsendoperation_state(): number
   uniffi_fedimint_sdk_checksum_method_lnsendoperation_updates(): number
   uniffi_fedimint_sdk_checksum_method_lnsendoperationupdates_next(): number
+  uniffi_fedimint_sdk_checksum_method_lnurlpay_description(): number
+  uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable(): number
+  uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable(): number
   uniffi_fedimint_sdk_checksum_method_meta_all(): number
   uniffi_fedimint_sdk_checksum_method_meta_config_metadata(): number
   uniffi_fedimint_sdk_checksum_method_meta_consensus_metadata(): number
@@ -2316,10 +2381,19 @@ interface NativeModuleInterface {
     uniffiSelf: bigint,
     invoice: Uint8Array,
   ): bigint
+  uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl(
+    uniffiSelf: bigint,
+    pay: bigint,
+    amount: bigint,
+  ): bigint
   uniffi_fedimint_sdk_fn_method_lightning_receive(
     uniffiSelf: bigint,
     amount: bigint,
     description: Uint8Array,
+  ): bigint
+  uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl(
+    uniffiSelf: bigint,
+    lnurl: Uint8Array,
   ): bigint
   uniffi_fedimint_sdk_fn_method_lightning_send(
     uniffiSelf: bigint,
@@ -2388,6 +2462,18 @@ interface NativeModuleInterface {
   ): bigint
   uniffi_fedimint_sdk_fn_method_lnsendoperationupdates_next(
     uniffiSelf: bigint,
+  ): bigint
+  uniffi_fedimint_sdk_fn_method_lnurlpay_description(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): Uint8Array
+  uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): bigint
+  uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
   ): bigint
   uniffi_fedimint_sdk_fn_method_meta_all(uniffiSelf: bigint): bigint
   uniffi_fedimint_sdk_fn_method_meta_config_metadata(
@@ -2717,6 +2803,14 @@ interface NativeModuleInterface {
     uniffi_out_err: UniffiRustCallStatus,
   ): bigint
   uniffi_fedimint_sdk_fn_free_lnsendoperationupdates(
+    ptr: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): void
+  uniffi_fedimint_sdk_fn_clone_lnurlpay(
+    ptr: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): bigint
+  uniffi_fedimint_sdk_fn_free_lnurlpay(
     ptr: bigint,
     uniffi_out_err: UniffiRustCallStatus,
   ): void

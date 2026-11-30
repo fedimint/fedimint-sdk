@@ -91,7 +91,9 @@ interface NativeModuleInterface {
   ubrn_uniffi_fedimint_sdk_checksum_method_invitecode_federation_id(): number
   ubrn_uniffi_fedimint_sdk_checksum_constructor_invitecode_parse(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_lightning_quote(): number
+  ubrn_uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_lightning_receive(): number
+  ubrn_uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_lightning_send(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_lnquote_expires_at(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_lnquote_fee(): number
@@ -111,6 +113,9 @@ interface NativeModuleInterface {
   ubrn_uniffi_fedimint_sdk_checksum_method_lnsendoperation_state(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_lnsendoperation_updates(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_lnsendoperationupdates_next(): number
+  ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_description(): number
+  ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable(): number
+  ubrn_uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_meta_all(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_meta_config_metadata(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_meta_consensus_metadata(): number
@@ -392,10 +397,19 @@ interface NativeModuleInterface {
     uniffiSelf: bigint,
     invoice: Uint8Array,
   ): bigint
+  ubrn_uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl(
+    uniffiSelf: bigint,
+    pay: bigint,
+    amount: bigint,
+  ): bigint
   ubrn_uniffi_fedimint_sdk_fn_method_lightning_receive(
     uniffiSelf: bigint,
     amount: bigint,
     description: Uint8Array,
+  ): bigint
+  ubrn_uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl(
+    uniffiSelf: bigint,
+    lnurl: Uint8Array,
   ): bigint
   ubrn_uniffi_fedimint_sdk_fn_method_lightning_send(
     uniffiSelf: bigint,
@@ -464,6 +478,18 @@ interface NativeModuleInterface {
   ): bigint
   ubrn_uniffi_fedimint_sdk_fn_method_lnsendoperationupdates_next(
     uniffiSelf: bigint,
+  ): bigint
+  ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_description(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): Uint8Array
+  ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): bigint
+  ubrn_uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable(
+    uniffiSelf: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
   ): bigint
   ubrn_uniffi_fedimint_sdk_fn_method_meta_all(uniffiSelf: bigint): bigint
   ubrn_uniffi_fedimint_sdk_fn_method_meta_config_metadata(
@@ -800,6 +826,14 @@ interface NativeModuleInterface {
     ptr: bigint,
     uniffi_out_err: UniffiRustCallStatus,
   ): void
+  ubrn_uniffi_fedimint_sdk_fn_clone_lnurlpay(
+    ptr: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): bigint
+  ubrn_uniffi_fedimint_sdk_fn_free_lnurlpay(
+    ptr: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): void
   ubrn_uniffi_fedimint_sdk_fn_clone_meta(
     ptr: bigint,
     uniffi_out_err: UniffiRustCallStatus,
@@ -1085,6 +1119,10 @@ interface NativeModuleInterface {
     uniffi_out_err: UniffiRustCallStatus,
   ): UniffiGcObject
   ubrn_uniffi_internal_fn_method_lnquote_ffi__bless_pointer(
+    pointer: bigint,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): UniffiGcObject
+  ubrn_uniffi_internal_fn_method_lnurlpay_ffi__bless_pointer(
     pointer: bigint,
     uniffi_out_err: UniffiRustCallStatus,
   ): UniffiGcObject
