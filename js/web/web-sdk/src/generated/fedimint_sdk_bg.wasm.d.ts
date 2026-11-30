@@ -191,7 +191,9 @@ export const uniffi_fedimint_sdk_checksum_method_federationstatusupdates_next: (
 export const uniffi_fedimint_sdk_checksum_method_invitecode_display: () => number
 export const uniffi_fedimint_sdk_checksum_method_invitecode_federation_id: () => number
 export const uniffi_fedimint_sdk_checksum_method_lightning_quote: () => number
+export const uniffi_fedimint_sdk_checksum_method_lightning_quote_lnurl: () => number
 export const uniffi_fedimint_sdk_checksum_method_lightning_receive: () => number
+export const uniffi_fedimint_sdk_checksum_method_lightning_resolve_lnurl: () => number
 export const uniffi_fedimint_sdk_checksum_method_lightning_send: () => number
 export const uniffi_fedimint_sdk_checksum_method_lnquote_expires_at: () => number
 export const uniffi_fedimint_sdk_checksum_method_lnquote_fee: () => number
@@ -211,6 +213,9 @@ export const uniffi_fedimint_sdk_checksum_method_lnsendoperation_id: () => numbe
 export const uniffi_fedimint_sdk_checksum_method_lnsendoperation_state: () => number
 export const uniffi_fedimint_sdk_checksum_method_lnsendoperation_updates: () => number
 export const uniffi_fedimint_sdk_checksum_method_lnsendoperationupdates_next: () => number
+export const uniffi_fedimint_sdk_checksum_method_lnurlpay_description: () => number
+export const uniffi_fedimint_sdk_checksum_method_lnurlpay_max_sendable: () => number
+export const uniffi_fedimint_sdk_checksum_method_lnurlpay_min_sendable: () => number
 export const uniffi_fedimint_sdk_checksum_method_meta_all: () => number
 export const uniffi_fedimint_sdk_checksum_method_meta_config_metadata: () => number
 export const uniffi_fedimint_sdk_checksum_method_meta_consensus_metadata: () => number
@@ -324,6 +329,10 @@ export const uniffi_fedimint_sdk_fn_free_lnreceiveoperationupdates: (
   b: number,
 ) => void
 export const uniffi_fedimint_sdk_fn_free_lnsendoperationupdates: (
+  a: bigint,
+  b: number,
+) => void
+export const uniffi_fedimint_sdk_fn_free_lnurlpay: (
   a: bigint,
   b: number,
 ) => void
@@ -602,10 +611,19 @@ export const uniffi_fedimint_sdk_fn_method_lightning_quote: (
   a: bigint,
   b: number,
 ) => bigint
+export const uniffi_fedimint_sdk_fn_method_lightning_quote_lnurl: (
+  a: bigint,
+  b: bigint,
+  c: bigint,
+) => bigint
 export const uniffi_fedimint_sdk_fn_method_lightning_receive: (
   a: bigint,
   b: bigint,
   c: number,
+) => bigint
+export const uniffi_fedimint_sdk_fn_method_lightning_resolve_lnurl: (
+  a: bigint,
+  b: number,
 ) => bigint
 export const uniffi_fedimint_sdk_fn_method_lightning_send: (
   a: bigint,
@@ -664,6 +682,19 @@ export const uniffi_fedimint_sdk_fn_method_lnsendoperation_updates: (
 ) => bigint
 export const uniffi_fedimint_sdk_fn_method_lnsendoperationupdates_next: (
   a: bigint,
+) => bigint
+export const uniffi_fedimint_sdk_fn_method_lnurlpay_description: (
+  a: number,
+  b: bigint,
+  c: number,
+) => void
+export const uniffi_fedimint_sdk_fn_method_lnurlpay_max_sendable: (
+  a: bigint,
+  b: number,
+) => bigint
+export const uniffi_fedimint_sdk_fn_method_lnurlpay_min_sendable: (
+  a: bigint,
+  b: number,
 ) => bigint
 export const uniffi_fedimint_sdk_fn_method_meta_all: (a: bigint) => bigint
 export const uniffi_fedimint_sdk_fn_method_meta_config_metadata: (
@@ -911,6 +942,10 @@ export const uniffi_fedimint_sdk_fn_clone_lnsendoperationupdates: (
   a: bigint,
   b: number,
 ) => bigint
+export const uniffi_fedimint_sdk_fn_clone_lnurlpay: (
+  a: bigint,
+  b: number,
+) => bigint
 export const uniffi_fedimint_sdk_fn_clone_meta: (a: bigint, b: number) => bigint
 export const uniffi_fedimint_sdk_fn_clone_mnemonic: (
   a: bigint,
@@ -1082,11 +1117,11 @@ export const __ubrn_alloc: (a: number, b: number) => number
 export const __ubrn_free: (a: number, b: number, c: number) => void
 export const __ubrn_install_panic_hook: () => void
 export const __ubrn_set_panic_log: (a: number) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______4_: (
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______3_: (
   a: number,
   b: number,
 ) => void
-export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__Fn_____Output________1_: (
+export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut__web_sys_9b23d8fcab3f1d02___features__gen_CloseEvent__CloseEvent____Output________1_: (
   a: number,
   b: number,
 ) => void
@@ -1095,6 +1130,36 @@ export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke______:
   b: number,
 ) => void
 export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut_____Output_______: (
+  a: number,
+  b: number,
+) => void
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______5_: (
+  a: number,
+  b: number,
+) => void
+export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut_____Output________2_: (
+  a: number,
+  b: number,
+) => void
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke___web_sys_9b23d8fcab3f1d02___features__gen_CloseEvent__CloseEvent______1_: (
+  a: number,
+  b: number,
+  c: any,
+) => void
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke___web_sys_9b23d8fcab3f1d02___features__gen_CloseEvent__CloseEvent______2_: (
+  a: number,
+  b: number,
+  c: any,
+) => void
+export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut__web_sys_9b23d8fcab3f1d02___features__gen_CloseEvent__CloseEvent____Output________2_: (
+  a: number,
+  b: number,
+) => void
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______7_: (
+  a: number,
+  b: number,
+) => void
+export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut_____Output________4_: (
   a: number,
   b: number,
 ) => void
@@ -1107,16 +1172,20 @@ export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce
   a: number,
   b: number,
 ) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke___web_sys_9b23d8fcab3f1d02___features__gen_CloseEvent__CloseEvent______1_: (
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke___web_sys_9b23d8fcab3f1d02___features__gen_MessageEvent__MessageEvent_____: (
   a: number,
   b: number,
   c: any,
 ) => void
-export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut__web_sys_9b23d8fcab3f1d02___features__gen_CloseEvent__CloseEvent____Output________1_: (
+export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut__web_sys_9b23d8fcab3f1d02___features__gen_MessageEvent__MessageEvent____Output_______: (
   a: number,
   b: number,
 ) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______3_: (
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______6_: (
+  a: number,
+  b: number,
+) => void
+export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut_____Output________3_: (
   a: number,
   b: number,
 ) => void
@@ -1129,29 +1198,11 @@ export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce
   a: number,
   b: number,
 ) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______7_: (
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______1_: (
   a: number,
   b: number,
 ) => void
-export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut_____Output________4_: (
-  a: number,
-  b: number,
-) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke___web_sys_9b23d8fcab3f1d02___features__gen_CloseEvent__CloseEvent______2_: (
-  a: number,
-  b: number,
-  c: any,
-) => void
-export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut__web_sys_9b23d8fcab3f1d02___features__gen_CloseEvent__CloseEvent____Output________2_: (
-  a: number,
-  b: number,
-) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke___web_sys_9b23d8fcab3f1d02___features__gen_MessageEvent__MessageEvent_____: (
-  a: number,
-  b: number,
-  c: any,
-) => void
-export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut__web_sys_9b23d8fcab3f1d02___features__gen_MessageEvent__MessageEvent____Output_______: (
+export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__Fn_____Output_______: (
   a: number,
   b: number,
 ) => void
@@ -1163,27 +1214,11 @@ export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce
   a: number,
   b: number,
 ) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______5_: (
+export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______4_: (
   a: number,
   b: number,
 ) => void
-export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut_____Output________2_: (
-  a: number,
-  b: number,
-) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______6_: (
-  a: number,
-  b: number,
-) => void
-export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__FnMut_____Output________3_: (
-  a: number,
-  b: number,
-) => void
-export const wasm_bindgen_dbca670eb5e30824___convert__closures_____invoke_______1_: (
-  a: number,
-  b: number,
-) => void
-export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__Fn_____Output_______: (
+export const wasm_bindgen_dbca670eb5e30824___closure__destroy___dyn_core_37ee0ce0c4cd57d5___ops__function__Fn_____Output________1_: (
   a: number,
   b: number,
 ) => void

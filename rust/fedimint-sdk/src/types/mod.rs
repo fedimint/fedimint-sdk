@@ -3,7 +3,7 @@
 //! Most types here are either a small `Copy` value type (amounts,
 //! timestamps) or an opaque, string-shaped handle that round-trips through
 //! `Display` and `FromStr` (ids, invite codes, ecash notes, invoices,
-//! addresses, preimages). Three are deliberately neither:
+//! lnurls, addresses, preimages). Three are deliberately neither:
 //!
 //! - [`Mnemonic`] parses with `FromStr` but has **no `Display`**, and no
 //!   `Debug` either. That is a central safety contract of this crate rather
@@ -25,6 +25,7 @@ pub(crate) mod discovery;
 mod ids;
 mod invite;
 mod invoice;
+mod lnurl;
 mod mnemonic;
 mod network;
 mod notes;
@@ -37,6 +38,7 @@ pub use discovery::{DiscoveredFederation, DiscoverySource};
 pub use ids::{Cursor, FederationId, GatewayId, OperationId, Txid};
 pub use invite::{FederationPreview, InviteCode};
 pub use invoice::Bolt11Invoice;
+pub use lnurl::Lnurl;
 pub use mnemonic::Mnemonic;
 pub use network::Network;
 pub use notes::Notes;

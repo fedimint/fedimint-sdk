@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
-    Address, Amount, Bolt11Invoice, Cursor, FederationId, GatewayId, OperationId, Preimage, Sats,
-    Timestamp, Txid,
+    Address, Amount, Bolt11Invoice, Cursor, FederationId, GatewayId, Lnurl, OperationId, Preimage,
+    Sats, Timestamp, Txid,
 };
 
 uniffi::custom_type!(Address, String, {
@@ -55,6 +55,11 @@ uniffi::custom_type!(Cursor, String, {
 uniffi::custom_type!(Bolt11Invoice, String, {
     lower: |invoice| invoice.to_string(),
     try_lift: |s| s.parse::<Bolt11Invoice>().map_err(Into::into),
+});
+
+uniffi::custom_type!(Lnurl, String, {
+    lower: |lnurl| lnurl.to_string(),
+    try_lift: |s| s.parse::<Lnurl>().map_err(Into::into),
 });
 
 uniffi::custom_type!(Preimage, String, {

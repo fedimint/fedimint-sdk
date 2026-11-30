@@ -1310,6 +1310,16 @@ pub enum ErrorCode {
     PendingOperations,
     /// No usable lightning gateway is currently available.
     GatewayUnavailable,
+    /// The LNURL-pay service behind a Lightning Address or a bech32 `lnurl` failed: it could
+    /// not be reached, it answered with an LNURL error, or it answered with something the
+    /// LNURL-pay protocol does not allow, such as an invoice for another amount or one that
+    /// does not commit to the service's own metadata.
+    ///
+    /// The fault is the payee's service, not the federation, its gateways or the input:
+    /// nothing was paid, and the same Lightning Address may work later. A service that did
+    /// not answer in time is [`Timeout`](ErrorCode::Timeout) instead, and an identifier that
+    /// is malformed or names no pay service is [`InvalidInput`](ErrorCode::InvalidInput).
+    LnurlService,
     /// The requested action is unavailable because this federation's
     /// recovery is incomplete.
     ///
