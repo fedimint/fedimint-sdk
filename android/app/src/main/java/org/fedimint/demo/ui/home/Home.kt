@@ -88,6 +88,7 @@ import org.fedimint.demo.ui.theme.walletColors
 import org.fedimint.demo.wallet.History
 import org.fedimint.demo.wallet.WalletSession
 import org.fedimint.sdk.ActivityItem
+import org.fedimint.sdk.ActivityStatus
 import org.fedimint.sdk.Amount
 import org.fedimint.sdk.Capabilities
 import org.fedimint.sdk.FederationId
@@ -121,10 +122,12 @@ class HomeViewModel(private val source: Source) : ViewModel() {
         suspend fun recent(id: FederationId): List<ActivityItem>
 
         /**
-         * Emits once the operation changes state or settles, pushed by the SDK;
-         * throws if this build can't follow it.
+         * Emits once the operation's status is no longer [shown], its row's, or
+         * it settles, pushed by the SDK; an ecash send nobody asked to reclaim
+         * emits at its reclaim deadline instead. Throws if this build can't
+         * follow it. See [History.changes].
          */
-        fun changes(id: FederationId, operationId: OperationId): Flow<Unit>
+        fun changes(id: FederationId, operationId: OperationId, shown: ActivityStatus): Flow<Unit>
 
         fun select(id: FederationId)
     }
@@ -193,14 +196,17 @@ class HomeViewModel(private val source: Source) : ViewModel() {
      * independent cursor) and when Home comes back into view. A row still
      * pending can settle without the balance moving (an ecash send redeemed by
      * its receiver was debited long before), so Home also follows each pending
-     * row's operation and reloads when one changes state: the SDK pushes the
-     * change, nothing is read in between, and a row pending for days (ecash
-     * waiting for its automatic reclaim) costs one idle subscription.
+     * row's operation and reloads when its status changes: the SDK pushes the
+     * change and nothing is read in between. An ecash send waiting for its
+     * automatic reclaim isn't followed but timed: it can't change before its
+     * reclaim deadline, and Home reloads then (see [History.changes]).
      *
      * A row it can't follow (an operation from a newer SDK, or one whose
      * updates fail), or a failed read, falls back to reloading on a timer that
-     * backs off from 10 s to 5 min. All of it runs only while Home is collected,
-     * and stops once every row is final.
+     * backs off from 10 s to 5 min. So does a change the reload doesn't show
+     * (the SDK still can't read the row), or it would be followed and fire at
+     * once again. All of it runs only while Home is collected, and stops once
+     * every row is final.
      */
     private val recent = openActiveId.flatMapLatest { id ->
         if (id == null) {
@@ -209,21 +215,18 @@ class HomeViewModel(private val source: Source) : ViewModel() {
             merge(source.balance(id).map { }.catch { }, refreshes)
                 .transformLatest {
                     var wait = PENDING_REFRESH_MILLIS
+                    var shown: List<ActivityItem>? = null
+                    var woke: Wake? = null
                     while (true) {
                         val items = attempt { source.recent(id) }.getOrNull()
                         if (items != null) emit(For(id, items))
                         val pending = items?.filterNot { item -> item.isFinal }
                         if (pending != null && pending.isEmpty()) break
 
-                        var timed = false
-                        val timer = flow {
-                            timed = true
-                            delay(wait)
-                            emit(Unit)
-                        }
-                        val signals = pending?.map { row -> source.changes(id, row.operationId).catch { emitAll(timer) } }
-                        merge(*(signals ?: listOf(timer)).toTypedArray()).firstOrNull()
-                        if (timed) {
+                        val unseen = woke == Wake.CHANGE && items != null && items == shown
+                        if (items != null) shown = items
+                        woke = if (pending == null || unseen) timer(wait) else nextWake(id, pending, wait)
+                        if (woke == Wake.TIMER) {
                             wait = (wait * 2).coerceAtMost(PENDING_REFRESH_MAX_MILLIS)
                         } else {
                             // A floor between pushed reloads, so a stream that keeps ending at once can't spin.
@@ -233,6 +236,26 @@ class HomeViewModel(private val source: Source) : ViewModel() {
                 }
                 .onStart { emit(For(id, emptyList())) }
         }
+    }
+
+    /** What ended a wait between reloads: a pending row's change, or the fallback timer. */
+    private enum class Wake { CHANGE, TIMER }
+
+    private suspend fun timer(wait: Long): Wake {
+        delay(wait)
+        return Wake.TIMER
+    }
+
+    /**
+     * Waits for the first pending row to change, or, for a row that can't be
+     * followed, for the fallback timer, and says which it was.
+     */
+    private suspend fun nextWake(id: FederationId, pending: List<ActivityItem>, wait: Long): Wake {
+        val fallback = flow { emit(timer(wait)) }
+        val wakes = pending.map { row ->
+            source.changes(id, row.operationId, row.status).map { Wake.CHANGE }.catch { emitAll(fallback) }
+        }
+        return merge(*wakes.toTypedArray()).firstOrNull() ?: Wake.TIMER
     }
 
     /** Live while the screen is visible, and for 5 s after, so rotation doesn't restart the subscriptions. */
@@ -275,7 +298,8 @@ class HomeViewModel(private val source: Source) : ViewModel() {
 
                 override suspend fun recent(id: FederationId) = history.page(id, limit = RECENT_ROWS).items
 
-                override fun changes(id: FederationId, operationId: OperationId) = history.changes(id, operationId)
+                override fun changes(id: FederationId, operationId: OperationId, shown: ActivityStatus) =
+                    history.changes(id, operationId, shown)
 
                 override fun select(id: FederationId) = session.select(id)
             },

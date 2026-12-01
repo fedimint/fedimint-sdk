@@ -73,7 +73,8 @@ class HomeViewModelTest {
             return listOf(item("op-$id"))
         }
 
-        override fun changes(id: FederationId, operationId: OperationId): Flow<Unit> = flow { awaitCancellation() }
+        override fun changes(id: FederationId, operationId: OperationId, shown: ActivityStatus): Flow<Unit> =
+            flow { awaitCancellation() }
 
         override fun select(id: FederationId) {
             selectedId.value = id
@@ -83,14 +84,18 @@ class HomeViewModelTest {
     private fun fed(id: String) =
         FederationInfo(id = id, name = "Federation $id", network = Network.SIGNET, status = FederationStatus.Running)
 
-    private fun item(id: String, final: Boolean = true) = ActivityItem(
+    private fun item(
+        id: String,
+        final: Boolean = true,
+        status: ActivityStatus = if (final) ActivityStatus.SUCCESS else ActivityStatus.PENDING,
+    ) = ActivityItem(
         operationId = id,
         kind = OperationKind.ECASH_SEND,
         time = 1uL,
         amount = 1_000uL,
         fee = 0uL,
         direction = Direction.OUTGOING,
-        status = if (final) ActivityStatus.SUCCESS else ActivityStatus.PENDING,
+        status = status,
         isFinal = final,
     )
 
@@ -119,12 +124,22 @@ class HomeViewModelTest {
 
         /** False: this build can't follow the operations, as for one from a newer SDK. */
         var followable = true
+
+        /** Operations this build can't follow, while the others can be. */
+        var unfollowable = emptySet<OperationId>()
+
+        /** True: every followed operation reports a change at once, as a row shown UNKNOWN that now reads. */
+        var changedAtOnce = false
         var follows = 0
 
-        override fun changes(id: FederationId, operationId: OperationId): Flow<Unit> = flow {
+        /** The status Home said each followed row shows. */
+        val shown = mutableListOf<ActivityStatus>()
+
+        override fun changes(id: FederationId, operationId: OperationId, shown: ActivityStatus): Flow<Unit> = flow {
             follows++
-            if (!followable) throw IllegalStateException("can't be followed")
-            emit(pushes.first())
+            this@QuietSource.shown += shown
+            if (!followable || operationId in unfollowable) throw IllegalStateException("can't be followed")
+            if (changedAtOnce) emit(Unit) else emit(pushes.first())
         }
 
         override fun select(id: FederationId) = Unit
@@ -207,5 +222,53 @@ class HomeViewModelTest {
         vm.refresh() // what Home resuming does
         advanceUntilIdle()
         assertEquals(listOf("op-new"), vm.state.value.recent.map { it.operationId })
+    }
+
+    @Test fun `a change while another row's timer is asleep reloads paced, and doesn't back the timer off`() = runTest(dispatcher) {
+        // op-1 can't be followed, so it waits on the fallback timer; op-2 is followed.
+        val source = QuietSource(
+            listOf(item("op-1", final = false), item("op-2", final = false)),
+            listOf(item("op-1", final = false), item("op-2")),
+            listOf(item("op-1"), item("op-2")),
+        )
+        source.unfollowable = setOf("op-1")
+        val vm = HomeViewModel(source)
+        backgroundScope.launch { vm.state.collect {} }
+        advanceTimeBy(3_000)
+        assertEquals(1, source.reads)
+
+        source.pushes.emit(Unit) // op-2 settles while op-1's timer is still asleep
+        advanceTimeBy(HomeViewModel.MIN_RELOAD_GAP_MILLIS - 1)
+        assertEquals("a pushed reload keeps its pacing", 1, source.reads)
+        advanceTimeBy(2)
+        assertEquals(2, source.reads)
+
+        // op-1's timer never fired, so its next wait is still the first one, not double.
+        advanceTimeBy(HomeViewModel.PENDING_REFRESH_MILLIS - 2)
+        assertEquals(2, source.reads)
+        advanceTimeBy(2)
+        assertEquals(3, source.reads)
+        assertTrue(vm.state.value.recent.all { it.isFinal })
+    }
+
+    @Test fun `each followed row is compared with the status it shows`() = runTest(dispatcher) {
+        val source = QuietSource(listOf(item("op-1", final = false, status = ActivityStatus.UNKNOWN)))
+        val vm = HomeViewModel(source)
+        backgroundScope.launch { vm.state.collect {} }
+        advanceTimeBy(1)
+        assertEquals(listOf(ActivityStatus.UNKNOWN), source.shown)
+    }
+
+    @Test fun `a change the reload doesn't show waits for the timer instead of firing again`() = runTest(dispatcher) {
+        // The row reads as UNKNOWN on every reload, while following it reads a state at once.
+        val source = QuietSource(listOf(item("op-1", final = false, status = ActivityStatus.UNKNOWN)))
+        source.changedAtOnce = true
+        val vm = HomeViewModel(source)
+        backgroundScope.launch { vm.state.collect {} }
+
+        // Reads at 0 and 1 s (the change), then 11 s (the timer), 12 s (the change), 32 s (the
+        // doubled timer), 33 s: a reload a second only while a change shows something.
+        advanceTimeBy(60_000)
+        assertEquals(6, source.reads)
     }
 }
