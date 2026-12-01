@@ -128,10 +128,13 @@ its own data directory (`files/harness`), so it never touches the wallet's seed.
   back into view. A pending row can settle without the balance moving (an ecash
   send redeemed by its receiver), so Home also subscribes to each pending row's
   operation (`History.changes`, the same updates the detail screen follows) and
-  reloads when one changes: no reads in between, one idle subscription per
-  pending row, all cancelled when Home leaves view or every row is final. Only a
-  row it can't follow (an operation from a newer SDK, or failing updates) falls
-  back to a timer, 10 s doubling to 5 min.
+  reloads when a row's status changes: no reads in between, one subscription per
+  pending row, all cancelled when Home leaves view or every row is final. An
+  ecash send nobody asked to reclaim gets a timer for its reclaim deadline
+  instead: it can't change before then, and on mintv2 its subscription reads
+  the send's record every 5 s. A row it can't follow (an operation from a newer
+  SDK, or failing updates), or a change a reload doesn't show, falls back to a
+  timer, 10 s doubling to 5 min.
 - **An operation is narrowed only after `support()`:** one written by a newer SDK is
   shown as "Unrecognised operation", not as an error.
 - **Unredeemed ecash can be reclaimed** (`requestCancel()`), after a confirmation
