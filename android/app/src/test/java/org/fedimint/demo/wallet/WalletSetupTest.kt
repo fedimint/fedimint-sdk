@@ -37,6 +37,15 @@ class WalletSetupTest {
         var failNextDiscard = false
 
         /**
+         * When set, the next discard deletes the files and clears the marks, but the
+         * preferences commit fails: memory reads cleared, the disk still says pending.
+         */
+        var failNextDiscardCommit = false
+
+        /** Every call to discard, failed ones included. */
+        var discardAttempts = 0
+
+        /**
          * The "setup pending" mark as Android's preferences hold it: in memory and
          * on disk. A commit changes memory first and doesn't roll it back when the
          * disk write fails.
@@ -73,8 +82,16 @@ class WalletSetupTest {
             },
             isPending = { pending },
             discardFresh = {
+                discardAttempts++
                 if (failNextDiscard) {
                     failNextDiscard = false
+                    throw IllegalStateException("Couldn't clear an unfinished wallet setup.")
+                }
+                hasSeed = false
+                pending = false
+                origins.clear()
+                if (failNextDiscardCommit) {
+                    failNextDiscardCommit = false
                     throw IllegalStateException("Couldn't clear an unfinished wallet setup.")
                 }
                 discards++
@@ -186,8 +203,8 @@ class WalletSetupTest {
         setup.restore("words")
         assertFalse("the pending mark is cleared once open succeeds", fake.pending)
 
-        fake.open = false // a later launch, before opening
-        assertFalse(setup.settleAtLaunch())
+        fake.restart() // a later launch, before opening
+        assertFalse(fake.setup(this).settleAtLaunch())
         assertTrue(fake.hasSeed)
         assertEquals(listOf(SeedOrigin.RESTORED), fake.origins)
     }
@@ -205,7 +222,7 @@ class WalletSetupTest {
 
         // The next launch keeps the wallet whose phrase Backup is now showing.
         fake.restart()
-        assertFalse(setup.settleAtLaunch())
+        assertFalse(fake.setup(this).settleAtLaunch())
         assertTrue(fake.hasSeed)
         assertEquals(listOf(SeedOrigin.CREATED), fake.origins)
     }
@@ -221,7 +238,7 @@ class WalletSetupTest {
 
         // Without a successful step nothing was shown, so the next launch may discard it.
         fake.restart()
-        assertTrue(setup.settleAtLaunch())
+        assertTrue(fake.setup(this).settleAtLaunch())
         assertFalse(fake.hasSeed)
     }
 
@@ -245,7 +262,7 @@ class WalletSetupTest {
 
         // A process restart keeps the wallet whose phrase Backup goes on to show.
         fake.restart()
-        assertFalse(setup.settleAtLaunch())
+        assertFalse(fake.setup(this).settleAtLaunch())
         assertTrue(fake.hasSeed)
         assertEquals(listOf(SeedOrigin.CREATED), fake.origins)
     }
@@ -291,7 +308,56 @@ class WalletSetupTest {
 
         // A relaunch discards them too.
         fake.restart()
-        assertTrue(setup.settleAtLaunch())
+        assertTrue(fake.setup(this).settleAtLaunch())
         assertFalse(fake.hasSeed)
+    }
+
+    // The cases above fail a cleanup before it clears the pending mark, so the mark alone sends
+    // the next step back to it. These fail it after: the files are gone and memory reads cleared,
+    // but the commit didn't reach the disk, so only the debt WalletSetup keeps remembers it.
+
+    @Test fun `a cleanup whose commit failed is retried by the next step`() = runTest {
+        val fake = Fake().apply {
+            failNextOpen = true
+            failNextDiscardCommit = true
+        }
+        val setup = fake.setup(this)
+        assertTrue(runCatching { setup.create() }.isFailure)
+        assertFalse("the files are gone", fake.hasSeed)
+        assertFalse("memory reads cleared", fake.pending)
+        assertTrue("the disk still says pending", fake.pendingOnDisk)
+
+        setup.restore("imported words")
+        assertEquals("the restore retried the cleanup first", 2, fake.discardAttempts)
+        assertEquals(listOf(SeedOrigin.RESTORED), fake.origins)
+        assertTrue(fake.open)
+        assertFalse(fake.pendingOnDisk)
+    }
+
+    @Test fun `no step runs while a cleanup whose commit failed still fails`() = runTest {
+        val fake = Fake().apply {
+            failNextOpen = true
+            failNextDiscardCommit = true
+        }
+        val setup = fake.setup(this)
+        assertTrue(runCatching { setup.create() }.isFailure)
+
+        fake.failNextDiscardCommit = true
+        assertTrue("refused", runCatching { setup.restore("imported words") }.isFailure)
+        fake.failNextDiscardCommit = true
+        assertTrue("refused again", runCatching { setup.create() }.isFailure)
+        assertEquals("each step retried the cleanup", 3, fake.discardAttempts)
+        assertEquals("and opened nothing", listOf<String?>(null), fake.opens)
+        assertTrue(fake.pendingOnDisk)
+
+        // The activity is recreated in the same process: launch retries it too.
+        fake.failNextDiscardCommit = true
+        assertTrue(runCatching { setup.settleAtLaunch() }.isFailure)
+        assertEquals(4, fake.discardAttempts)
+
+        // A new process reads the mark back from disk, and its launch discards.
+        fake.restart()
+        assertTrue(fake.setup(this).settleAtLaunch())
+        assertFalse(fake.pendingOnDisk)
     }
 }
