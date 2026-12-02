@@ -1,6 +1,6 @@
 name: Rust SDK Continuous Integration
 
-# Continuous integration for the fedimint-sdk crate: build, test, clippy
+# Continuous integration for the fedimint-sdk crate: build, test, ast-grep, clippy
 # (default, `--features uniffi`, `--features extension-api`, `--features multisig`
 # and their combinations), rustfmt, doc, and the wasm-target check, with each
 # feature and all of them.
@@ -27,6 +27,10 @@ on:
       # The host-side generator that reads fedimint-sdk's `uniffi` metadata;
       # the check job builds it and lints the crate under `--features uniffi`.
       - 'rust/uniffi-bindgen/**'
+      # ast-grep checks Rust files throughout the repository and its own rules.
+      - '**/*.rs'
+      - 'sgconfig.yml'
+      - '.config/ast-grep/**'
       - '.github/workflows/rust-sdk-ci.yaml'
       # The crate requires the fedimint release the flake pins, so a flake
       # bump has to re-run this workflow: pins-agree below checks flake.nix
@@ -114,7 +118,8 @@ jobs:
             case "$path" in
               # The list under `on.push.paths`, whose comments say why each
               # entry is in it.
-              rust/fedimint-sdk/* | rust/uniffi-bindgen/* | \
+              rust/fedimint-sdk/* | rust/uniffi-bindgen/* | *.rs | \
+                sgconfig.yml | .config/ast-grep/* | \
                 .github/workflows/rust-sdk-ci.yaml | flake.nix | flake.lock)
                 rust=true
                 ;;
@@ -122,6 +127,30 @@ jobs:
           done < "$changed_files"
 
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
+  ast-grep:
+    name: 'Check ast-grep rules and Rust source'
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 'Install ast-grep'
+        run: npm install --prefix "$RUNNER_TEMP/ast-grep" --ignore-scripts --no-audit --no-fund @ast-grep/cli@0.51.2
+
+      - name: 'Test and run ast-grep rules'
+        shell: bash
+        run: |
+          ast_grep="$RUNNER_TEMP/ast-grep/node_modules/.bin/ast-grep"
+          "$ast_grep" test --config sgconfig.yml
+          # Scan checked-in Rust sources, not local dependencies or build output.
+          git ls-files -z -- '*.rs' | xargs -0 -r "$ast_grep" scan --config sgconfig.yml --
 
   pins-agree:
     name: 'Check the fedimint pins agree'
@@ -370,7 +399,7 @@ jobs:
   # a skip that would read as a pass.
   result:
     name: 'Rust SDK result'
-    needs: [changes, pins-agree, test, check]
+    needs: [changes, ast-grep, pins-agree, test, check]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
