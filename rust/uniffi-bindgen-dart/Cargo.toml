@@ -1,0 +1,30 @@
+[package]
+name = "fedimint-uniffi-bindgen-dart"
+version = "0.1.0-alpha.1"
+edition = "2024"
+license = "MIT"
+authors = ["The Fedimint Developers"]
+description = "Host-side uniffi-dart runner for fedimint-sdk"
+repository = "https://github.com/fedimint/fedimint-sdk"
+publish = false
+
+# A crate of its own for the reason rust/uniffi-bindgen/Cargo.toml gives: a bin
+# next to the fedimint-sdk lib would compile the whole fedimint tree for the
+# host just to run a code generator. The only dependency here is the generator.
+
+[[bin]]
+name = "uniffi-bindgen-dart"
+path = "src/main.rs"
+
+[dependencies.uniffi-dart]
+# Uniffi-Dart/uniffi-dart#149 (UniFFI 0.32 support), which is not merged yet:
+# rust/fedimint-sdk links uniffi 0.32.0 and every uniffi-dart release stops at
+# 0.31. Move to a release once one supports 0.32.
+#
+# #149 asks for uniffi "0.32", so Cargo.lock must keep the uniffi crates at the
+# 0.32.0 that rust/fedimint-sdk links: a mismatched reader walks the metadata
+# with the wrong layout. After any `cargo update` here, run
+# `cargo update -p uniffi --precise 0.32.0`.
+git = "https://github.com/DenisovAV/uniffi-dart"
+rev = "a9029a4d2f2f90a86813ec005a36b744078604c0"
+features = ["binary"]
