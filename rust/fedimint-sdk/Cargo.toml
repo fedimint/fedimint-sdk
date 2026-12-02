@@ -62,6 +62,11 @@ extension-api = []
 # so it is only of use to a build that also carries one, through `extension-api`. Off by
 # default, so the facade is in no build that cannot back it.
 multisig = []
+# Every optional feature the bindings can carry, for the `full` flavor of each binding release
+# (RELEASING.md, "Flavors"): the vanilla flavor is built with `uniffi` alone, the full one with
+# `uniffi,full`. A feature that adds to the API of the bindings goes in here. `extension-api`
+# does not: the bindings cannot pass a Rust trait in.
+full = ["multisig"]
 
 [dependencies]
 # Every fedimint crate below is required at one exact version, the same for

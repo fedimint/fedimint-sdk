@@ -2328,8 +2328,10 @@ export PATH="$WORK/bin:$PATH"
 export FAKE_NPM FAKE_CRATES
 
 BINDINGS_PACKAGE=@fedimint/react-native-bindings
+BINDINGS_FULL_PACKAGE=@fedimint/react-native-bindings-full
 WRAPPER_PACKAGE=@fedimint/react-native
 WEB_PACKAGE=@fedimint/web-sdk
+WEB_FULL_PACKAGE=@fedimint/web-sdk-full
 INDEX_URL=https://index.crates.io/fe/di/fedimint-sdk
 INDEX_AGENT='fedimint-sdk release check (https://github.com/fedimint/fedimint-sdk)'
 # Where static.crates.io serves the file of a version of the crate.
@@ -2713,33 +2715,38 @@ expect_contains "published rust tells crates.io who is asking" "$INDEX_AGENT" \
 expect_equal "published rust does not ask npm" "no" \
     "$([[ -e "$FAKE_NPM/calls" ]] && echo yes || echo no)"
 
-# The React Native packages: the versions of both. A version that both have is printed once, and
-# the order is that of the packages, the bindings first, and within a package that of npm.
+# The React Native packages: the versions of all three. A version that more than one has is
+# printed once, and the order is that of the packages, both flavors of the bindings first, and
+# within a package that of npm.
 fresh_registries
 npm_has "$BINDINGS_PACKAGE" '["0.0.0","0.1.0-beta.2"]'
+npm_has "$BINDINGS_FULL_PACKAGE" '["0.1.0-beta.2","0.1.0-beta.3"]'
 npm_has "$WRAPPER_PACKAGE" '["0.0.0","0.1.0-beta.1","0.1.0-beta.2"]'
-expect_ok "published react-native prints the versions of both packages, each once" \
-    "$(lines 0.0.0 0.1.0-beta.2 0.1.0-beta.1)" -- "$rel" published react-native
-expect_equal "published react-native asks npm for both packages" "$(lines \
-    "view $BINDINGS_PACKAGE versions --json" "view $WRAPPER_PACKAGE versions --json")" \
-    "$(<"$FAKE_NPM/calls")"
+expect_ok "published react-native prints the versions of all three packages, each once" \
+    "$(lines 0.0.0 0.1.0-beta.2 0.1.0-beta.3 0.1.0-beta.1)" -- "$rel" published react-native
+expect_equal "published react-native asks npm for all three packages" "$(lines \
+    "view $BINDINGS_PACKAGE versions --json" "view $BINDINGS_FULL_PACKAGE versions --json" \
+    "view $WRAPPER_PACKAGE versions --json")" "$(<"$FAKE_NPM/calls")"
 expect_equal "published react-native does not ask crates.io" "no" \
     "$([[ -e "$FAKE_CRATES/calls" ]] && echo yes || echo no)"
-npm_has "$WRAPPER_PACKAGE" '"0.1.0-beta.3"'
+npm_has "$WRAPPER_PACKAGE" '"0.1.0-beta.4"'
 expect_ok "published react-native reads a package with exactly one version" \
-    "$(lines 0.0.0 0.1.0-beta.2 0.1.0-beta.3)" -- "$rel" published react-native
+    "$(lines 0.0.0 0.1.0-beta.2 0.1.0-beta.3 0.1.0-beta.4)" -- "$rel" published react-native
 fresh_registries
 npm_has "$WRAPPER_PACKAGE" '["0.1.0-beta.1"]'
 expect_ok "published react-native prints the versions of the package that is on npm alone" \
     "0.1.0-beta.1" -- "$rel" published react-native
 
-# The web SDK: the versions of its one package, and only that package is asked.
+# The web SDK: the versions of its two packages, the vanilla flavor first, and only those
+# packages are asked.
 fresh_registries
 npm_has "$WEB_PACKAGE" '["0.0.0","0.1.0-beta.1","0.1.0-beta.2"]'
+npm_has "$WEB_FULL_PACKAGE" '["0.1.0-beta.2","0.1.0-beta.3"]'
 npm_has "$WRAPPER_PACKAGE" '["9.9.9"]'
-expect_ok "published web prints the versions of @fedimint/web-sdk" \
-    "$(lines 0.0.0 0.1.0-beta.1 0.1.0-beta.2)" -- "$rel" published web
-expect_equal "published web asks npm for its package only" "view $WEB_PACKAGE versions --json" \
+expect_ok "published web prints the versions of @fedimint/web-sdk and @fedimint/web-sdk-full" \
+    "$(lines 0.0.0 0.1.0-beta.1 0.1.0-beta.2 0.1.0-beta.3)" -- "$rel" published web
+expect_equal "published web asks npm for its two packages only" "$(lines \
+    "view $WEB_PACKAGE versions --json" "view $WEB_FULL_PACKAGE versions --json")" \
     "$(<"$FAKE_NPM/calls")"
 expect_equal "published web does not ask crates.io" "no" \
     "$([[ -e "$FAKE_CRATES/calls" ]] && echo yes || echo no)"
@@ -2821,9 +2828,11 @@ expect_ok "check-version passes when nothing is released anywhere" "$(lines \
     'android tags: 0.1.0-beta.1: nothing is released yet' \
     'react-native tags: 0.1.0-beta.1: nothing is released yet' \
     "$BINDINGS_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
+    "$BINDINGS_FULL_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
     "$WRAPPER_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
     'web tags: 0.1.0-beta.1: nothing is released yet' \
-    "$WEB_PACKAGE: 0.1.0-beta.1: nothing is released yet")" -- \
+    "$WEB_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
+    "$WEB_FULL_PACKAGE: 0.1.0-beta.1: nothing is released yet")" -- \
     "$rel" check-version 0.1.0-beta.1
 git -C "$r" branch android-sdk-v9.9.9
 expect_prints "check-version does not count a branch named like a release tag" \
@@ -2837,8 +2846,10 @@ for component in rust android react-native web; do
     release_tag "$r" "$component" 0.1.0-beta.1
 done
 npm_has "$BINDINGS_PACKAGE" '["0.0.0","0.1.0-beta.1"]'
+npm_has "$BINDINGS_FULL_PACKAGE" '["0.0.0","0.1.0-beta.1"]'
 npm_has "$WRAPPER_PACKAGE" '["0.0.0","0.1.0-beta.1"]'
 npm_has "$WEB_PACKAGE" '["0.0.0","0.1.0-beta.1"]'
+npm_has "$WEB_FULL_PACKAGE" '["0.0.0","0.1.0-beta.1"]'
 crates_has 0.1.0-beta.1
 newer="is newer than the latest release, 0.1.0-beta.1"
 expect_ok "check-version passes when newer than every tag and every registry" "$(lines \
@@ -2847,13 +2858,16 @@ expect_ok "check-version passes when newer than every tag and every registry" "$
     "android tags: 0.1.0-beta.2 $newer" \
     "react-native tags: 0.1.0-beta.2 $newer" \
     "$BINDINGS_PACKAGE: 0.1.0-beta.2 $newer" \
+    "$BINDINGS_FULL_PACKAGE: 0.1.0-beta.2 $newer" \
     "$WRAPPER_PACKAGE: 0.1.0-beta.2 $newer" \
     "web tags: 0.1.0-beta.2 $newer" \
-    "$WEB_PACKAGE: 0.1.0-beta.2 $newer")" -- \
+    "$WEB_PACKAGE: 0.1.0-beta.2 $newer" \
+    "$WEB_FULL_PACKAGE: 0.1.0-beta.2 $newer")" -- \
     "$rel" check-version 0.1.0-beta.2
 expect_equal "check-version asks npm for every package" "$(lines \
-    "view $BINDINGS_PACKAGE versions --json" "view $WRAPPER_PACKAGE versions --json" \
-    "view $WEB_PACKAGE versions --json")" "$(<"$FAKE_NPM/calls")"
+    "view $BINDINGS_PACKAGE versions --json" "view $BINDINGS_FULL_PACKAGE versions --json" \
+    "view $WRAPPER_PACKAGE versions --json" "view $WEB_PACKAGE versions --json" \
+    "view $WEB_FULL_PACKAGE versions --json")" "$(<"$FAKE_NPM/calls")"
 expect_contains "check-version asks crates.io for the crate at its page in the index" \
     "$INDEX_URL" "$(<"$FAKE_CRATES/calls")"
 expect_contains "check-version tells crates.io who is asking" "$INDEX_AGENT" \
@@ -2885,7 +2899,8 @@ for component in rust android react-native web; do
 done
 
 # A version on npm, of any package, is taken as well.
-for package in "$BINDINGS_PACKAGE" "$WRAPPER_PACKAGE" "$WEB_PACKAGE"; do
+for package in "$BINDINGS_PACKAGE" "$BINDINGS_FULL_PACKAGE" "$WRAPPER_PACKAGE" "$WEB_PACKAGE" \
+    "$WEB_FULL_PACKAGE"; do
     fresh_registries
     r="$(repo 0.1.0-beta.1 < <(finished_notes))"
     rel="$r/scripts/sdk-release.sh"
@@ -3089,21 +3104,24 @@ fresh_registries
 expect_ok "check react-native passes on a tree that can be released" "$(lines \
     'react-native tags: 0.1.0-beta.1: nothing is released yet' \
     "$BINDINGS_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
+    "$BINDINGS_FULL_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
     "$WRAPPER_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
     'js/react-native/CHANGELOG.md has notes for 0.1.0-beta.1' \
     'react-native 0.1.0-beta.1 can be released')" -- "$rel" check react-native
-expect_equal "check react-native asks npm for both packages" "$(lines \
-    "view $BINDINGS_PACKAGE versions --json" "view $WRAPPER_PACKAGE versions --json")" \
-    "$(<"$FAKE_NPM/calls")"
+expect_equal "check react-native asks npm for all three packages" "$(lines \
+    "view $BINDINGS_PACKAGE versions --json" "view $BINDINGS_FULL_PACKAGE versions --json" \
+    "view $WRAPPER_PACKAGE versions --json")" "$(<"$FAKE_NPM/calls")"
 expect_equal "check react-native does not ask crates.io" "no" \
     "$([[ -e "$FAKE_CRATES/calls" ]] && echo yes || echo no)"
 fresh_registries
 expect_ok "check web passes on a tree that can be released" "$(lines \
     'web tags: 0.1.0-beta.1: nothing is released yet' \
     "$WEB_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
+    "$WEB_FULL_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
     'js/web/web-sdk/CHANGELOG.md has notes for 0.1.0-beta.1' \
     'web 0.1.0-beta.1 can be released')" -- "$rel" check web
-expect_equal "check web asks npm for its package only" "view $WEB_PACKAGE versions --json" \
+expect_equal "check web asks npm for its two packages only" "$(lines \
+    "view $WEB_PACKAGE versions --json" "view $WEB_FULL_PACKAGE versions --json")" \
     "$(<"$FAKE_NPM/calls")"
 expect_equal "check web does not ask crates.io" "no" \
     "$([[ -e "$FAKE_CRATES/calls" ]] && echo yes || echo no)"
@@ -3222,9 +3240,13 @@ for component in rust android react-native web; do
         android) registries="" ;;
         react-native)
             registries="$BINDINGS_PACKAGE: 0.1.0-beta.2: nothing is released yet"
+            registries="$registries"$'\n'"$BINDINGS_FULL_PACKAGE: 0.1.0-beta.2: nothing is released yet"
             registries="$registries"$'\n'"$WRAPPER_PACKAGE: 0.1.0-beta.2: nothing is released yet"
             ;;
-        web) registries="$WEB_PACKAGE: 0.1.0-beta.2: nothing is released yet" ;;
+        web)
+            registries="$WEB_PACKAGE: 0.1.0-beta.2: nothing is released yet"
+            registries="$registries"$'\n'"$WEB_FULL_PACKAGE: 0.1.0-beta.2: nothing is released yet"
+            ;;
     esac
     passes="$(lines "$component tags: 0.1.0-beta.2 is newer than the latest release, 0.1.0-beta.1" \
         ${registries:+"$registries"} "$(changelog_of "$component") has notes for 0.1.0-beta.2" \
@@ -3465,7 +3487,7 @@ done
 # The registries of the component: the version in the tree must be newer than the versions they
 # list, and the component's own version is left out with --except-own, so that a release that
 # stopped half way, after the registry took the version, can be run again.
-for package in "$BINDINGS_PACKAGE" "$WRAPPER_PACKAGE"; do
+for package in "$BINDINGS_PACKAGE" "$BINDINGS_FULL_PACKAGE" "$WRAPPER_PACKAGE"; do
     fresh_registries
     r="$(repo 0.1.0-beta.1 < <(finished_notes))"
     rel="$r/scripts/sdk-release.sh"
@@ -3581,8 +3603,11 @@ for component in rust android react-native web; do
     case "$component" in
         rust) registries="crates.io: $nothing" ;;
         android) registries="" ;;
-        react-native) registries="$BINDINGS_PACKAGE: $nothing"$'\n'"$WRAPPER_PACKAGE: $nothing" ;;
-        web) registries="$WEB_PACKAGE: $nothing" ;;
+        react-native)
+            registries="$BINDINGS_PACKAGE: $nothing"$'\n'"$BINDINGS_FULL_PACKAGE: $nothing"
+            registries="$registries"$'\n'"$WRAPPER_PACKAGE: $nothing"
+            ;;
+        web) registries="$WEB_PACKAGE: $nothing"$'\n'"$WEB_FULL_PACKAGE: $nothing" ;;
     esac
     expect_ok "check $component --except-own says that its own tag is there" "$(lines \
         "$component tags: 0.1.0-beta.1 $own" \
@@ -3605,14 +3630,17 @@ for yanked in "" "!"; do
             'rust/fedimint-sdk/CHANGELOG.md has notes for 0.1.0-beta.1' \
             'rust 0.1.0-beta.1 can be released')" -- "$rel" check rust --except-own
 done
-for package in "$BINDINGS_PACKAGE" "$WRAPPER_PACKAGE"; do
+for package in "$BINDINGS_PACKAGE" "$BINDINGS_FULL_PACKAGE" "$WRAPPER_PACKAGE"; do
     fresh_registries
     npm_has "$package" '["0.1.0-beta.1"]'
-    if [[ "$package" == "$BINDINGS_PACKAGE" ]]; then
-        lists="$BINDINGS_PACKAGE: 0.1.0-beta.1 $own"$'\n'"$WRAPPER_PACKAGE: $nothing"
-    else
-        lists="$BINDINGS_PACKAGE: $nothing"$'\n'"$WRAPPER_PACKAGE: 0.1.0-beta.1 $own"
-    fi
+    lists=""
+    for listed in "$BINDINGS_PACKAGE" "$BINDINGS_FULL_PACKAGE" "$WRAPPER_PACKAGE"; do
+        if [[ "$listed" == "$package" ]]; then
+            lists="${lists:+$lists$'\n'}$listed: 0.1.0-beta.1 $own"
+        else
+            lists="${lists:+$lists$'\n'}$listed: $nothing"
+        fi
+    done
     expect_ok "check react-native --except-own says that $package has the version" \
         "$(lines "react-native tags: $nothing" "$lists" \
             'js/react-native/CHANGELOG.md has notes for 0.1.0-beta.1' \
@@ -3621,16 +3649,17 @@ done
 fresh_registries
 npm_has "$WEB_PACKAGE" '["0.1.0-beta.1"]'
 expect_ok "check web --except-own says that $WEB_PACKAGE has the version" "$(lines \
-    "web tags: $nothing" "$WEB_PACKAGE: 0.1.0-beta.1 $own" \
+    "web tags: $nothing" "$WEB_PACKAGE: 0.1.0-beta.1 $own" "$WEB_FULL_PACKAGE: $nothing" \
     'js/web/web-sdk/CHANGELOG.md has notes for 0.1.0-beta.1' \
     'web 0.1.0-beta.1 can be released')" -- "$rel" check web --except-own
 fresh_registries
 npm_has "$BINDINGS_PACKAGE" '["0.1.0-beta.1"]'
+npm_has "$BINDINGS_FULL_PACKAGE" '["0.1.0-beta.1"]'
 npm_has "$WRAPPER_PACKAGE" '["0.1.0-beta.1"]'
 release_tag "$r" react-native 0.1.0-beta.1
 expect_ok "check react-native --except-own says it of both tags and packages" "$(lines \
     "react-native tags: 0.1.0-beta.1 $own" "$BINDINGS_PACKAGE: 0.1.0-beta.1 $own" \
-    "$WRAPPER_PACKAGE: 0.1.0-beta.1 $own" \
+    "$BINDINGS_FULL_PACKAGE: 0.1.0-beta.1 $own" "$WRAPPER_PACKAGE: 0.1.0-beta.1 $own" \
     'js/react-native/CHANGELOG.md has notes for 0.1.0-beta.1' \
     'react-native 0.1.0-beta.1 can be released')" -- "$rel" check react-native --except-own
 
@@ -3683,6 +3712,7 @@ git -C "$r" tag react-native-sdk-v0.1.0-beta.1
 expect_ok "check-tag says that the tag of the React Native SDK is there" "$(lines \
     "react-native tags: 0.1.0-beta.1 $own" \
     "$BINDINGS_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
+    "$BINDINGS_FULL_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
     "$WRAPPER_PACKAGE: 0.1.0-beta.1: nothing is released yet" \
     'js/react-native/CHANGELOG.md has notes for 0.1.0-beta.1' \
     'react-native-sdk-v0.1.0-beta.1 can be released')" -- \
@@ -5125,10 +5155,12 @@ done
 # of the version to the job that publishes and to the release: a job that stops waiting for the
 # one before it would publish what was not checked, built or tested. `dry-run` of the React Native
 # workflow is not on that chain: it is the end of a dry run and reaches no environment. The Web
-# SDK's chain follows these.
+# SDK's chain follows these. The native builds and chains are there once per flavor, and those of
+# the full flavor ask for it: without `full: true` the full packages would be vanilla builds.
 android_code="$WORK/android-workflow-without-comments.yaml"
 without_comments "$ROOT/.github/workflows/$(sourced "component_workflow android")" >"$android_code"
-for row in "chain|    needs: version" "publish|    needs: chain" \
+for row in "chain|    needs: version" "chain-full|    needs: version" \
+    "chain-full|      full: true" "publish|    needs: [chain, chain-full]" \
     "github-release|    needs: publish"; do
     IFS='|' read -r job line <<<"$row"
     expect_equal "the Android workflow's $job job has '${line#    }'" 1 \
@@ -5138,7 +5170,10 @@ react_native_code="$WORK/react-native-workflow-without-comments.yaml"
 without_comments "$ROOT/.github/workflows/$(sourced "component_workflow react-native")" \
     >"$react_native_code"
 for row in "android-native|    needs: check" "ios-native|    needs: check" \
-    "xcframework|    needs: ios-native" "pack|    needs: [check, android-native, xcframework]" \
+    "android-native-full|    needs: check" "android-native-full|      full: true" \
+    "ios-native-full|    needs: check" "ios-native-full|      full: true" \
+    "xcframework|    needs: [ios-native, ios-native-full]" \
+    "pack|    needs: [check, android-native, android-native-full, xcframework]" \
     "test-android|    needs: pack" "test-ios|    needs: pack" \
     "publish|    needs: [pack, test-android, test-ios]" \
     "github-release|    needs: [check, publish]"; do

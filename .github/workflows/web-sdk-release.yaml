@@ -5,6 +5,12 @@ name: Web SDK Release
 # its first version (see below). RELEASING.md, at the repository root,
 # describes the whole process of a release.
 #
+# The package comes in two flavors (RELEASING.md, "Flavors"): @fedimint/web-sdk
+# and @fedimint/web-sdk-full, whose module is built with the crate's `full`
+# feature. Both go out at the same version from the same tag. Every job up to
+# the test runs once per flavor; the full flavor's bindings are generated from
+# its module at pack time and are not committed.
+#
 # To release, run sdk-version-bump.yaml (Actions → SDK Version Bump) for
 # `web`, or for `bindings` or `all` to release other components with it. It
 # opens a pull request that sets the version of the package and writes the
@@ -35,9 +41,10 @@ name: Web SDK Release
 #                   release tag of any component and every version of the
 #                   package on npm (scripts/sdk-release.sh)
 #   module          builds the SDK's WebAssembly module on a self-hosted runner
-#   pack            regenerates the bindings from that module and fails if they
-#                   differ from the committed ones, builds the package, then
-#                   packs it and refuses a tarball that is not fit to publish
+#   pack            regenerates the bindings from that module and, for the
+#                   vanilla flavor, fails if they differ from the committed
+#                   ones, builds the package, then packs it and refuses a
+#                   tarball that is not fit to publish
 #   test            installs the tarball into a fresh app, the way an app adds
 #                   it, builds the app with Vite and opens the SDK in a headless
 #                   browser
@@ -214,8 +221,11 @@ jobs:
   # Android libraries (see android-native.yaml). cachix-action's post step
   # pushes what this job built.
   module:
-    name: 'Build the WebAssembly module'
+    name: "Build the WebAssembly module${{ matrix.full && ', full flavor' || '' }}"
     needs: check
+    strategy:
+      matrix:
+        full: [false, true]
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 120
 
@@ -232,21 +242,26 @@ jobs:
 
       # The module is a store path behind a symlink; the artifact is a copy.
       - name: 'Build the module'
+        env:
+          ATTR: fedimint-sdk${{ matrix.full && '-full' || '' }}-wasm
         run: |
-          nix build -L --accept-flake-config .#fedimint-sdk-wasm -o sdk-wasm
+          nix build -L --accept-flake-config ".#$ATTR" -o sdk-wasm
           mkdir -p "$RUNNER_TEMP/module"
           cp --no-preserve=mode sdk-wasm/lib/fedimint_sdk.wasm "$RUNNER_TEMP/module/"
 
       - name: 'Upload the module'
         uses: actions/upload-artifact@v4
         with:
-          name: web-sdk-module
+          name: web-sdk-module${{ matrix.full && '-full' || '' }}
           path: ${{ runner.temp }}/module/fedimint_sdk.wasm
           if-no-files-found: error
 
   pack:
-    name: 'Pack the package'
+    name: "Pack the package${{ matrix.full && ', full flavor' || '' }}"
     needs: [check, module]
+    strategy:
+      matrix:
+        full: [false, true]
     # Hosted: the tarball that gets published is made on a machine nothing
     # else has run on.
     runs-on: ubuntu-24.04
@@ -271,18 +286,20 @@ jobs:
       - name: 'Download the module'
         uses: actions/download-artifact@v4
         with:
-          name: web-sdk-module
+          name: web-sdk-module${{ matrix.full && '-full' || '' }}
           path: ${{ runner.temp }}/module
 
       # The bindings and the wasm-bindgen glue are generated from the module
       # that gets packed, and the module is staged beside them. The committed
       # bindings must match it: if they described another version of the
       # library than the one beside them, UniFFI's checksum check would fail
-      # in every app at startup.
+      # in every app at startup. The full flavor's are not committed: what the
+      # action generates is what gets packed.
       - name: 'Generate the bindings and stage the module'
         uses: ./.github/actions/build-sdk-web
         with:
           wasm: ${{ runner.temp }}/module/fedimint_sdk.wasm
+          full: ${{ matrix.full }}
 
       - name: 'Build the package'
         run: |
@@ -295,9 +312,14 @@ jobs:
       - name: 'Pack and check the tarball'
         env:
           VERSION: ${{ needs.check.outputs.version }}
+          FULL: ${{ matrix.full }}
         run: |
+          flavor=()
+          if [[ "$FULL" == true ]]; then
+            flavor=(--full)
+          fi
           nix develop --accept-flake-config .#wasm --command \
-            scripts/web-sdk-pack.sh "$VERSION" "$RUNNER_TEMP/tarball"
+            scripts/web-sdk-pack.sh "${flavor[@]}" "$VERSION" "$RUNNER_TEMP/tarball"
           {
             echo '### Tarball'
             echo
@@ -309,7 +331,7 @@ jobs:
       - name: 'Upload the tarball'
         uses: actions/upload-artifact@v4
         with:
-          name: web-sdk-tarball
+          name: web-sdk-tarball${{ matrix.full && '-full' || '' }}
           path: ${{ runner.temp }}/tarball/*.tgz
           if-no-files-found: error
           # It is compressed already.
@@ -320,8 +342,11 @@ jobs:
   # SDK in headless Chromium, so that a file that is missing from the package,
   # or a module that does not load, stops the release here.
   test:
-    name: 'Build an app from the tarball and run it'
+    name: "Build an app from the tarball and run it${{ matrix.full && ', full flavor' || '' }}"
     needs: pack
+    strategy:
+      matrix:
+        full: [false, true]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -345,7 +370,7 @@ jobs:
       - name: 'Download the tarball'
         uses: actions/download-artifact@v4
         with:
-          name: web-sdk-tarball
+          name: web-sdk-tarball${{ matrix.full && '-full' || '' }}
           path: ${{ runner.temp }}/tarball
 
       - name: 'Build an app from the tarball and run it'
@@ -373,10 +398,12 @@ jobs:
         with:
           node-version: 24
 
-      - name: 'Download the tarball'
+      # The tarballs of both flavors, in one directory.
+      - name: 'Download the tarballs'
         uses: actions/download-artifact@v4
         with:
-          name: web-sdk-tarball
+          pattern: web-sdk-tarball*
+          merge-multiple: true
           path: ${{ runner.temp }}/tarball
 
       - name: 'npm publish --dry-run'
@@ -419,14 +446,16 @@ jobs:
       - name: 'Install npm'
         run: npm install --global npm@11.21.1
 
-      - name: 'Download the tarball'
+      # The tarballs of both flavors, in one directory.
+      - name: 'Download the tarballs'
         uses: actions/download-artifact@v4
         with:
-          name: web-sdk-tarball
+          pattern: web-sdk-tarball*
+          merge-multiple: true
           path: ${{ runner.temp }}/tarball
 
-      # A package whose version is already on npm as the same tarball is
-      # skipped: see scripts/sdk-npm-publish.sh.
+      # The vanilla flavor first. A package whose version is already on npm as
+      # the same tarball is skipped: see scripts/sdk-npm-publish.sh.
       - name: 'Publish'
         run: scripts/sdk-npm-publish.sh web "$RUNNER_TEMP/tarball"
 
@@ -480,6 +509,9 @@ jobs:
             # The backticks are a Markdown code fence, not an expansion.
             # shellcheck disable=SC2016
             printf '\n```sh\nnpm install %s\n```\n' "@fedimint/web-sdk@$VERSION"
+            printf '\nOr the full flavor, with every optional feature of the SDK:\n'
+            # shellcheck disable=SC2016
+            printf '\n```sh\nnpm install %s\n```\n' "@fedimint/web-sdk-full@$VERSION"
           } >"$notes"
           prerelease=()
           if [[ "$VERSION" == *-beta.* ]]; then

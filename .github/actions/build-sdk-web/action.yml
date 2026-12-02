@@ -13,6 +13,13 @@ inputs:
       module is built with Nix.
     required: false
     default: ''
+  full:
+    description:
+      'true for the full flavor (RELEASING.md, "Flavors"): the module is built with the crate''s
+      `full` feature, and the bindings generated from it are not compared with the committed
+      ones, which are the vanilla flavor''s.'
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -20,7 +27,9 @@ runs:
     - name: Build the SDK wasm module
       if: inputs.wasm == ''
       shell: bash
-      run: nix build -L .#fedimint-sdk-wasm -o sdk-wasm
+      env:
+        ATTR: fedimint-sdk${{ inputs.full == 'true' && '-full' || '' }}-wasm
+      run: nix build -L ".#$ATTR" -o sdk-wasm
 
     - name: Push the module to Cachix
       if: inputs.wasm == ''
@@ -45,6 +54,7 @@ runs:
           scripts/generate-sdk-web-bindings.sh "$WASM"
 
     - name: The committed bindings must match the crate
+      if: inputs.full != 'true'
       # Only the three files ubrn writes from the UniFFI metadata. The three wasm-bindgen glue
       # files (`_bg.js`, `_bg.d.ts`, `_bg.wasm.d.ts`) are regenerated here for the build and
       # test steps but not compared: wasm-bindgen 0.2.106 orders the closure exports in the

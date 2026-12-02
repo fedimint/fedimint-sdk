@@ -7,12 +7,19 @@
 # release notes and its own release tags, and is published by its own workflow:
 #
 #   rust          the `fedimint-sdk` crate, to crates.io
-#   android       the Android SDK, `org.fedimint:sdk`, to Maven Central
-#   react-native  `@fedimint/react-native` and `@fedimint/react-native-bindings`, to npm
-#   web           `@fedimint/web-sdk`, to npm
+#   android       the Android SDK, `org.fedimint:sdk` and `org.fedimint:sdk-full`, to Maven
+#                 Central
+#   react-native  `@fedimint/react-native`, `@fedimint/react-native-bindings` and
+#                 `@fedimint/react-native-bindings-full`, to npm
+#   web           `@fedimint/web-sdk` and `@fedimint/web-sdk-full`, to npm
 #
 # They share one line of versions: a release takes the next version of the line and gives it
 # to the components it publishes, which may be all of them or only some.
+#
+# Each binding goes out in two flavors at the same version, from the same tag: vanilla, built
+# with the crate's `uniffi` feature, and full, with its `full` feature as well. The names of the
+# full flavor end in `-full`. The React Native wrapper is the same for both, so only its
+# bindings have a full flavor.
 #
 # Sourcing this file defines names only. It runs nothing and reads no file.
 
@@ -88,14 +95,18 @@ component_workflow() {
     esac
 }
 
-# The npm packages of the component $1, one per line, in the order a release publishes them. The
-# bindings of the React Native packages come first: the wrapper names their exact version as a
-# peer, so it must never be on npm before them. The crate and the Android SDK have none.
+# The npm packages of the component $1, one per line, in the order a release publishes them. Both
+# flavors of the React Native bindings come first: the wrapper names their exact version as a
+# peer, and an app installs the full flavor under the name of the vanilla one, so the wrapper must
+# never be on npm before either. The crate and the Android SDK have none.
 component_npm_packages() {
     case "${1:-}" in
         rust | android) ;;
-        react-native) printf '%s\n' @fedimint/react-native-bindings @fedimint/react-native ;;
-        web) echo @fedimint/web-sdk ;;
+        react-native)
+            printf '%s\n' @fedimint/react-native-bindings @fedimint/react-native-bindings-full \
+                @fedimint/react-native
+            ;;
+        web) printf '%s\n' @fedimint/web-sdk @fedimint/web-sdk-full ;;
         *) not_a_component "${1:-}" ;;
     esac
 }

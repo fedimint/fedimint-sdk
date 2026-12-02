@@ -3,13 +3,19 @@
 # Packs `@fedimint/web-sdk` into the tarball a release publishes, and refuses tarballs that are
 # not fit to publish.
 #
-#   scripts/web-sdk-pack.sh <version> <out dir>
-#   scripts/web-sdk-pack.sh verify <version> <dir>
+#   scripts/web-sdk-pack.sh [--full] <version> <out dir>
+#   scripts/web-sdk-pack.sh verify [--full] <version> <dir>
 #
 # In the tree the package is private and at version 0.0.0, which keeps every other way of
 # publishing away from it. A pack writes <version> into the manifest, drops `private`, runs
 # `pnpm pack` into <out dir> and checks the result with `verify`. The manifest is restored to
 # its original state when the script exits, however it exits.
+#
+# `--full` packs the full flavor (RELEASING.md, "Flavors"): the package as it is on disk, which
+# for a release holds the module built with the crate's `full` feature and the bindings generated
+# from it, under the name `@fedimint/web-sdk-full`. Its tarball is
+# fedimint-web-sdk-full-<version>.tgz, and a pack of one flavor leaves the tarball of the other in
+# <out dir> alone.
 #
 # A pack builds nothing. Everything the tarball consists of must already be on disk, and the
 # script lists all that is missing, with the command that produces it. It needs `pnpm`, `node`
@@ -29,6 +35,8 @@ PACKAGE_NAME="@fedimint/web-sdk"
 PACKAGE_DIR="js/web/web-sdk"
 MANIFEST="$ROOT/$PACKAGE_DIR/package.json"
 TARBALL_BASE="fedimint-web-sdk"
+# What the description of the full flavor ends with.
+FULL_DESCRIPTION=" (the full flavor, with every optional feature of the SDK)"
 
 # What must be on disk before a pack, relative to the repository, each group with the command
 # that produces it.
@@ -345,7 +353,7 @@ pack() {
 
     mkdir -p "$out"
     out="$(cd "$out" && pwd)"
-    rm -f "$out"/$TARBALL_BASE-*.tgz
+    rm -f "$out"/$TARBALL_BASE-[0-9]*.tgz
 
     # Save original manifest before mutation
     cp "$MANIFEST" "$SCRATCH/manifest.json"
@@ -353,12 +361,16 @@ pack() {
 
     node -e '
         const fs = require("fs");
-        const [version, file] = process.argv.slice(1);
+        const [version, file, name, description] = process.argv.slice(1);
         const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
         manifest.version = version;
         delete manifest.private;
+        if (manifest.name !== name) {
+            manifest.name = name;
+            manifest.description += description;
+        }
         fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
-    ' "$version" "$MANIFEST"
+    ' "$version" "$MANIFEST" "$PACKAGE_NAME" "$FULL_DESCRIPTION"
 
     pnpm --dir "$ROOT/$PACKAGE_DIR" pack --pack-destination "$out"
 
@@ -373,14 +385,17 @@ pack() {
     report "$out/$TARBALL_BASE-$version.tgz"
 }
 
+mode=pack
 if [[ "${1:-}" == verify ]]; then
-    [[ $# -eq 3 ]] || usage
     mode=verify
-elif [[ $# -eq 2 ]]; then
-    mode=pack
-else
-    usage
+    shift
 fi
+if [[ "${1:-}" == --full ]]; then
+    PACKAGE_NAME="$PACKAGE_NAME-full"
+    TARBALL_BASE="$TARBALL_BASE-full"
+    shift
+fi
+[[ $# -eq 2 && "$1" != -* && "$2" != -* ]] || usage
 
 need node "it checks the manifest"
 need tar "it reads the tarball"
@@ -389,7 +404,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 if [[ "$mode" == verify ]]; then
-    verify "$2" "$3"
+    verify "$1" "$2"
 else
     pack "$1" "$2"
 fi

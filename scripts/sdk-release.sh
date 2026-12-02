@@ -18,8 +18,9 @@
 #
 # This repository releases four components, which are built from one Rust crate and defined in
 # sdk-components.sh: `rust`, the `fedimint-sdk` crate on crates.io, `android`, the Android SDK on
-# Maven Central, `react-native`, the packages `@fedimint/react-native-bindings` and
-# `@fedimint/react-native` on npm, and `web`, the package `@fedimint/web-sdk` on npm. Each has its
+# Maven Central, `react-native`, the packages `@fedimint/react-native-bindings`,
+# `@fedimint/react-native-bindings-full` and `@fedimint/react-native` on npm, and `web`, the
+# packages `@fedimint/web-sdk` and `@fedimint/web-sdk-full` on npm. Each has its
 # own version in the tree, its own CHANGELOG.md, its own release tags, named `<prefix><version>`,
 # and its own release workflow. A release starts when a pull request that changes the versions in
 # the tree is merged: a workflow then tags each component whose version changed, and the tag
@@ -47,9 +48,9 @@
 # notes are written from.
 #
 # `published` prints the versions that the registries of a component list, one per line: those of
-# the crate on crates.io for `rust`, the yanked ones included, those of both npm packages for
-# `react-native`, the bindings first and each version once, and those of `@fedimint/web-sdk` for
-# `web`. It prints nothing for `android`, which has no registry, and for a package that was never
+# the crate on crates.io for `rust`, the yanked ones included, and those of the npm packages of
+# `react-native` and `web`, in the order component_npm_packages names them and each version once.
+# It prints nothing for `android`, which has no registry, and for a package that was never
 # published. These are the versions that `check` and `check-version` compare with, for a script
 # that has to know whether one is taken, such as rust-sdk-publish.sh. A registry that cannot be
 # asked fails the command, and nothing is printed, so that a list which stops short is not taken

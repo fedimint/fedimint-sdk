@@ -57,13 +57,17 @@ on:
         description: 'Name of the debug APK artifact built by android-apk.yaml'
         required: true
         type: string
+      full:
+        description: 'The APK is of the full flavor; names the log artifacts for it'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   android-e2e:
-    name: Android E2E (${{ matrix.shape }})
+    name: Android E2E (${{ matrix.shape }}${{ inputs.full && ', full' || '' }})
     runs-on: [self-hosted, macOS, ARM64, device-tests]
     timeout-minutes: 120
     # One federation per module generation. The SDK refuses a federation that
@@ -155,7 +159,7 @@ jobs:
         if: ${{ always() }}
         continue-on-error: true
         with:
-          name: android-e2e-logs-${{ matrix.shape }}
+          name: android-e2e-logs-${{ matrix.shape }}${{ inputs.full && '-full' || '' }}
           include-hidden-files: true
           path: |
             js/android/integration-tests/.appium/*.log

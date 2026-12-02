@@ -244,6 +244,11 @@ Maven Central. For newer versions, check
 [Maven Central](https://central.sonatype.com/artifact/org.fedimint/sdk) for
 what exists.
 
+Each release also publishes `org.fedimint:sdk-full`, the full flavor: the
+same Kotlin package, built with every optional feature of the SDK. Depend on
+one of the two, not both. "Flavors" in [`RELEASING.md`](../RELEASING.md)
+says what each carries.
+
 ### Versioning
 
 The Android SDK shares one line of versions with the SDK's other released

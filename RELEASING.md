@@ -12,6 +12,33 @@ repository, all built from the Rust crate in `rust/fedimint-sdk`:
 
 The Swift SDK in `ios/` is not published yet.
 
+## Flavors
+
+Each binding is published in two flavors, at the same version and from the same tag:
+
+| Flavor  | Crate features | Android SDK             | React Native bindings                  | Web SDK                  |
+| ------- | -------------- | ----------------------- | -------------------------------------- | ------------------------ |
+| vanilla | `uniffi`       | `org.fedimint:sdk`      | `@fedimint/react-native-bindings`      | `@fedimint/web-sdk`      |
+| full    | `uniffi,full`  | `org.fedimint:sdk-full` | `@fedimint/react-native-bindings-full` | `@fedimint/web-sdk-full` |
+
+The vanilla flavor carries what fedimint itself provides. The full flavor carries every optional
+feature of the SDK as well, so that an app can use them without building the SDK itself: the
+crate's `full` feature turns all of them on, which today is the `Multisig` facade (`multisig`). A
+feature that the bindings can carry goes into `full`, and the next release of the full flavor
+has it, with nothing else to change. The crate itself has no flavors: a Rust app picks its
+features.
+
+The two flavors have the same API names, the same Kotlin package and the same JavaScript
+exports, and an app depends on one of them. The React Native wrapper, `@fedimint/react-native`,
+is the same for both. An app that wants the full flavor installs its bindings under the name of
+the vanilla ones, where the wrapper finds them:
+`"@fedimint/react-native-bindings": "npm:@fedimint/react-native-bindings-full@<version>"`.
+
+A flavor is not a component: it has no version, notes or tags of its own. A binding's release
+workflow builds and tests both flavors and publishes neither unless both passed. The bindings
+committed in the tree are the vanilla flavor's. The full flavor's are generated from its own
+libraries when the release packs it.
+
 ## Versions
 
 A version is `X.Y.Z-beta.N`, a beta for testing, or `X.Y.Z`, a release. Nothing else is
@@ -110,9 +137,9 @@ A beta is always either continued (`beta`) or released (`release`). There is no 
    | Component      | Workflow                 | It publishes                                                   |
    | -------------- | ------------------------ | -------------------------------------------------------------- |
    | `rust`         | Rust SDK Release         | the crate to crates.io, and the GitHub Release                 |
-   | `android`      | Android SDK Release      | the release to Maven Central, and the GitHub Release           |
-   | `react-native` | React Native SDK Release | both packages to npm, and the GitHub Release with the tarballs |
-   | `web`          | Web SDK Release          | the package to npm, and the GitHub Release with the tarball    |
+   | `android`      | Android SDK Release      | both flavors to Maven Central, and the GitHub Release          |
+   | `react-native` | React Native SDK Release | every package to npm, and the GitHub Release with the tarballs |
+   | `web`          | Web SDK Release          | both flavors to npm, and the GitHub Release with the tarballs  |
 
 Each workflow first checks its tag, then builds and tests the tagged commit, and publishes only
 if all of that passed. The header of each workflow file says what it does in detail.
@@ -215,6 +242,11 @@ it, so adding a component to the tree releases nothing. The bump gives it the ne
 line, and its notes say only `The first release of the <title>.` From there on its release is
 like any other: the merge tags it with the other components of the bump and starts its release
 workflow. What it publishes to may need setting up first, as for the web SDK.
+
+A new npm package of a component that is released already, such as the full flavors of the
+React Native bindings and of the web SDK, needs the same setup on npm before the first release
+that publishes it: the steps below, for that package. Its version on npm is the release's, so it
+starts at the version of the line, not at the first one.
 
 ### The first release of the web SDK
 
@@ -325,6 +357,9 @@ release would, and publishes nothing, tags nothing and creates no GitHub Release
 | React Native SDK Release | the version check, the native builds, the tarballs and their tests, then `npm publish --dry-run`                                                                      | no                       |
 | Web SDK Release          | the version check, the wasm module and the bindings, the tarball and its checks, an app built from it and opened in headless Chromium, then `npm publish --dry-run`   | no                       |
 
+Each dry run does this for both flavors. The Android one keeps the full flavor's repository as
+the `maven-central-dry-run-full` artifact.
+
 On a branch, a dry run takes the version from the tree and checks it as a release would, but a
 version that could not be released only gives a warning, and the run goes on. So on the branch of
 a version bump pull request, a dry run shows whether that release would go through: a warning
@@ -365,10 +400,10 @@ Settings outside this repository's files. All of them have to be in place before
   `0.1.0-beta.1`, was published by hand, and its tag and GitHub Release were made by hand as
   well, because the release rules refuse a version that another component tagged on another
   commit.
-- **npm trusted publishing.** Each of the two React Native packages names this repository, the
+- **npm trusted publishing.** Each of the three React Native packages names this repository, the
   workflow file `react-native-sdk-release.yaml` and the environment `npm` as a trusted publisher,
-  with `npm publish` and "Allow npm dist-tag" among the allowed actions, and `@fedimint/web-sdk`
-  names the workflow file `web-sdk-release.yaml` in the same way. The dist-tag permission is what
+  with `npm publish` and "Allow npm dist-tag" among the allowed actions, and both web SDK packages
+  name the workflow file `web-sdk-release.yaml` in the same way. The dist-tag permission is what
   lets a beta move `latest` while no `X.Y.Z` is out; without it, the publish job publishes the
   beta and then fails to move `latest`. npm only lets a package that exists set up trusted
   publishing; "The first release of the web SDK" says how the web SDK got there.

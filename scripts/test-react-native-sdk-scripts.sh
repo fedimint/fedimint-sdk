@@ -43,6 +43,8 @@ npm_dir() {
 }
 
 BINDINGS=@fedimint/react-native-bindings
+# The full flavor of the bindings.
+FULL=@fedimint/react-native-bindings-full
 WRAPPER=@fedimint/react-native
 
 # The fake npm answers from files in $FAKE_NPM and records every call in its `calls` file:
@@ -267,6 +269,7 @@ echo "react-native-sdk-pack.sh"
 # valid one and breaks one thing.
 VERSION=0.1.0-beta.1
 BINDINGS_TGZ="fedimint-react-native-bindings-$VERSION.tgz"
+FULL_TGZ="fedimint-react-native-bindings-full-$VERSION.tgz"
 WRAPPER_TGZ="fedimint-react-native-$VERSION.tgz"
 REPO_URL=git+https://github.com/fedimint/fedimint-sdk.git
 
@@ -304,12 +307,15 @@ WRAPPER_FILES=(
     lib/typescript/commonjs/index.d.ts
 )
 
-# manifest <bindings|wrapper> <version>: a manifest that passes every check of `verify`.
+# manifest <bindings|bindings-full|wrapper> <version>: a manifest that passes every check of
+# `verify`, or of `verify --full` for bindings-full.
 manifest() {
-    if [[ "$1" == bindings ]]; then
+    if [[ "$1" == bindings* ]]; then
+        local name="$BINDINGS"
+        [[ "$1" != bindings-full ]] || name="$FULL"
         cat <<EOF
 {
-  "name": "$BINDINGS",
+  "name": "$name",
   "version": "$2",
   "source": "./src/index.tsx",
   "main": "./lib/commonjs/index.js",
@@ -378,11 +384,12 @@ EOF
     fi
 }
 
-# fill <bindings|wrapper> <version> <directory>: writes the package's dummy files and manifest.
+# fill <bindings|bindings-full|wrapper> <version> <directory>: writes the package's dummy files and
+# manifest.
 fill() {
     local kind="$1" version="$2" dir="$3" file
     local -a files
-    if [[ "$kind" == bindings ]]; then
+    if [[ "$kind" == bindings* ]]; then
         files=("${BINDINGS_FILES[@]}")
     else
         files=("${WRAPPER_FILES[@]}")
@@ -394,7 +401,8 @@ fill() {
     manifest "$kind" "$version" >"$dir/package.json"
 }
 
-# tarballs <dir> <version>: a valid pair of tarballs for <version> in <dir>.
+# tarballs <dir> <version>: the valid tarballs of a release for <version> in <dir>: the pair of
+# the vanilla flavor, and the full flavor's bindings.
 tarballs() {
     local dir="$1" version="$2" stage
     mkdir -p "$dir"
@@ -402,6 +410,10 @@ tarballs() {
     mkdir "$stage/package"
     fill bindings "$version" "$stage/package"
     tar -czf "$dir/fedimint-react-native-bindings-$version.tgz" -C "$stage" package
+    rm -rf "${stage:?}/package"
+    mkdir "$stage/package"
+    fill bindings-full "$version" "$stage/package"
+    tar -czf "$dir/fedimint-react-native-bindings-full-$version.tgz" -C "$stage" package
     rm -rf "${stage:?}/package"
     mkdir "$stage/package"
     fill native "$version" "$stage/package"
@@ -481,6 +493,27 @@ echo "verify"
 
 d="$(valid_pair)"
 expect_ok "a valid pair is fit to publish" \
+    "$BINDINGS_TGZ: fit to publish"$'\n'"$WRAPPER_TGZ: fit to publish" -- \
+    "$pack" verify "$VERSION" "$d"
+
+# The full flavor: its bindings alone, under their own name, held to the rules of the bindings.
+d="$(valid_pair)"
+expect_ok "verify --full checks the full bindings alone" "$FULL_TGZ: fit to publish" -- \
+    "$pack" verify --full "$VERSION" "$d"
+d="$(valid_pair)"
+rewrite "$d/$FULL_TGZ" edit_manifest "m.name = \"$BINDINGS\""
+expect_fail "verify --full refuses full bindings under the vanilla name" \
+    "$FULL_TGZ: name is \"$BINDINGS\", expected \"$FULL\"" -- "$pack" verify --full "$VERSION" "$d"
+d="$(valid_pair)"
+rewrite "$d/$FULL_TGZ" drop android/src/main/jniLibs/x86_64/libfedimint_sdk.so
+expect_fail "verify --full holds the full bindings to the rules of the bindings" \
+    "$FULL_TGZ: missing entry package/android/src/main/jniLibs/x86_64/libfedimint_sdk.so" -- \
+    "$pack" verify --full "$VERSION" "$d"
+d="$(valid_pair)"
+rm "${d:?}/$FULL_TGZ"
+expect_fail "verify --full refuses a directory without the full bindings" \
+    "$FULL_TGZ: not found" -- "$pack" verify --full "$VERSION" "$d"
+expect_ok "verify without --full does not need the full bindings" \
     "$BINDINGS_TGZ: fit to publish"$'\n'"$WRAPPER_TGZ: fit to publish" -- \
     "$pack" verify "$VERSION" "$d"
 
@@ -647,6 +680,10 @@ expect_usage "a version without an output directory" -- "$pack" 0.1.0-beta.1
 expect_usage "three arguments" -- "$pack" 0.1.0-beta.1 "$WORK/out" extra
 expect_usage "verify without a directory" -- "$pack" verify 0.1.0-beta.1
 expect_usage "verify with four arguments" -- "$pack" verify 0.1.0-beta.1 "$WORK/out" extra
+expect_usage "--full after the version" -- "$pack" 0.1.0-beta.1 --full
+expect_usage "--full before verify" -- "$pack" --full verify 0.1.0-beta.1 "$WORK/out"
+expect_usage "--full without an output directory" -- "$pack" --full 0.1.0-beta.1
+expect_usage "an option other than --full" -- "$pack" --vanilla 0.1.0-beta.1 "$WORK/out"
 
 # A throwaway tree laid out like this repository, holding a copy of the pack script, everything
 # a pack needs on disk, and manifests like the ones in the tree: private, at the version of their
@@ -705,6 +742,7 @@ mkdir -p "$out"
 echo old >"$out/fedimint-react-native-0.0.9.tgz"
 echo old >"$out/fedimint-react-native-bindings-0.0.9.tgz"
 echo keep >"$out/notes.txt"
+echo keep >"$out/fedimint-react-native-bindings-full-$VERSION.tgz"
 run env PATH="$WORK/pnpm-bin:$PATH" "$tree_pack" "$VERSION" "$out"
 expect_equal "a pack of a complete tree succeeds" 0 "$STATUS"
 expect_contains "the pack runs the checks on its tarballs" \
@@ -722,6 +760,8 @@ expect_equal "earlier tarballs are removed from the output directory" "" \
     "$(ls "$out/fedimint-react-native-0.0.9.tgz" "$out/fedimint-react-native-bindings-0.0.9.tgz" \
         2>/dev/null || true)"
 expect_equal "other files in the output directory are kept" keep "$(cat "$out/notes.txt")"
+expect_equal "the full flavor's tarball in the output directory is kept" keep \
+    "$(cat "$out/fedimint-react-native-bindings-full-$VERSION.tgz")"
 expect_equal "the bindings manifest is restored" same \
     "$(same "$tree_bindings/package.json" "$WORK/bindings-package.json")"
 expect_equal "the wrapper manifest is restored" same \
@@ -745,6 +785,42 @@ expect_equal "the bindings manifest is restored after a failed pnpm" same \
     "$(same "$tree_bindings/package.json" "$WORK/bindings-package.json")"
 expect_equal "the wrapper manifest is restored after a failed pnpm" same \
     "$(same "$tree_native/package.json" "$WORK/native-package.json")"
+
+# The full flavor: the bindings alone, renamed, beside the vanilla tarballs of the same release.
+# The wrapper does not have to be built for it.
+tree="$(pack_tree)"
+tree_bindings="$tree/js/react-native/react-native-bindings"
+tree_native="$tree/js/react-native/react-native"
+tree_pack="$tree/scripts/react-native-sdk-pack.sh"
+cp "$tree_bindings/package.json" "$WORK/bindings-package.json"
+cp "$tree_native/package.json" "$WORK/native-package.json"
+rm "${tree_native:?}/lib/module/index.js"
+out="$WORK/packed/full"
+mkdir -p "$out"
+cp "$WORK/packed/tarballs/$BINDINGS_TGZ" "$WORK/packed/tarballs/$WRAPPER_TGZ" "$out/"
+echo old >"$out/fedimint-react-native-bindings-full-0.0.9.tgz"
+run env PATH="$WORK/pnpm-bin:$PATH" "$tree_pack" --full "$VERSION" "$out"
+expect_equal "a pack of the full flavor succeeds without the wrapper built" 0 "$STATUS"
+expect_contains "the full pack checks the full bindings" "$FULL_TGZ: fit to publish" "$OUT"
+expect_equal "the full pack neither packs nor checks the wrapper" no \
+    "$([[ "$OUT" == *"$WRAPPER_TGZ"* ]] && echo yes || echo no)"
+expect_contains "the full pack reports on its tarball" "$(sha256 "$out/$FULL_TGZ")" "$OUT"
+expect_equal "the full bindings carry the name of the full flavor" "$FULL" \
+    "$(tar -xzOf "$out/$FULL_TGZ" package/package.json | node -e '
+        console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).name)')"
+expect_equal "the full bindings are not private" undefined \
+    "$(tar -xzOf "$out/$FULL_TGZ" package/package.json | node -e '
+        console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).private)')"
+expect_equal "the vanilla tarballs in the output directory are kept" same \
+    "$(same "$out/$BINDINGS_TGZ" "$WORK/packed/tarballs/$BINDINGS_TGZ")"
+expect_equal "an earlier full tarball is removed from the output directory" absent \
+    "$([[ -e "$out/fedimint-react-native-bindings-full-0.0.9.tgz" ]] && echo present || echo absent)"
+expect_equal "the bindings manifest is restored after a full pack" same \
+    "$(same "$tree_bindings/package.json" "$WORK/bindings-package.json")"
+expect_equal "the wrapper manifest is not touched by a full pack" same \
+    "$(same "$tree_native/package.json" "$WORK/native-package.json")"
+expect_ok "the tarball of the full pack passes verify --full" "$FULL_TGZ: fit to publish" -- \
+    "$pack" verify --full "$VERSION" "$out"
 
 tree="$(pack_tree)"
 tree_bindings="$tree/js/react-native/react-native-bindings"
@@ -830,8 +906,9 @@ registry_tag() {
     ' "$file" "$2"
 }
 
-# LATEST_MOVES: the `npm dist-tag` calls that move `latest` of both packages to $VERSION.
-LATEST_MOVES="dist-tag add $BINDINGS@$VERSION latest"$'\n'"dist-tag add $WRAPPER@$VERSION latest"
+# LATEST_MOVES: the `npm dist-tag` calls that move `latest` of the three packages to $VERSION.
+LATEST_MOVES="dist-tag add $BINDINGS@$VERSION latest"$'\n'"dist-tag add $FULL@$VERSION latest"
+LATEST_MOVES="$LATEST_MOVES"$'\n'"dist-tag add $WRAPPER@$VERSION latest"
 
 # check_sums <dir>: whether the system's own checker accepts <dir>/SHA256SUMS.
 check_sums() {
@@ -842,8 +919,8 @@ check_sums() {
     fi
 }
 
-# fresh <version>: an empty fake registry and a directory with a valid pair of tarballs for the
-# version, in $d.
+# fresh <version>: an empty fake registry and a directory with the valid tarballs of a release of
+# the version, in $d.
 fresh() {
     FAKE_NPM="$(npm_dir)"
     d="$(mktemp -d "$WORK/pub.XXXX")"
@@ -851,53 +928,72 @@ fresh() {
 }
 
 BT="fedimint-react-native-bindings-$VERSION.tgz"
+FT="fedimint-react-native-bindings-full-$VERSION.tgz"
 NT="fedimint-react-native-$VERSION.tgz"
+# publishes <tag> <tarball>...: the `npm publish` calls for the tarballs under the dist-tag.
+publishes() {
+    local tag="$1" tarball out=""
+    shift
+    for tarball in "$@"; do
+        out="${out:+$out$'\n'}publish $tarball --tag $tag --access public"
+    done
+    echo "$out"
+}
+# The publish calls of a whole release of $VERSION under beta: the bindings, vanilla then full,
+# then the wrapper.
+ALL_BETA="$(publishes beta "$BT" "$FT" "$NT")"
 
 fresh "$VERSION"
 run "$publish" react-native "$d"
 expect_equal "a release of a beta that is nowhere on npm succeeds" 0 "$STATUS"
-expect_contains "the bindings are published first, under beta" \
-    "published $BINDINGS@$VERSION under beta"$'\n'"published $WRAPPER@$VERSION under beta" "$OUT"
-expect_equal "npm publish is called for the bindings first, then the wrapper" \
-    "publish $BT --tag beta --access public"$'\n'"publish $NT --tag beta --access public" \
-    "$(publish_log "$d")"
-expect_equal "SHA256SUMS lists both tarballs, bindings first, with their digests" \
-    "$(sha256 "$d/$BT")  $BT"$'\n'"$(sha256 "$d/$NT")  $NT" "$(cat "$d/SHA256SUMS")"
+expect_contains "both flavors of the bindings are published first, under beta" \
+    "published $BINDINGS@$VERSION under beta"$'\n'"published $FULL@$VERSION under beta"$'\n'\
+"published $WRAPPER@$VERSION under beta" "$OUT"
+expect_equal "npm publish is called for the bindings first, vanilla then full, then the wrapper" \
+    "$ALL_BETA" "$(publish_log "$d")"
+expect_equal "SHA256SUMS lists the three tarballs, in the order of the packages, with digests" \
+    "$(sha256 "$d/$BT")  $BT"$'\n'"$(sha256 "$d/$FT")  $FT"$'\n'"$(sha256 "$d/$NT")  $NT" \
+    "$(cat "$d/SHA256SUMS")"
 expect_equal "SHA256SUMS is accepted by the checker" ok "$(check_sums "$d")"
-expect_equal "latest of both packages is moved to the beta, bindings first" "$LATEST_MOVES" \
+expect_equal "latest of the three packages is moved to the beta, bindings first" "$LATEST_MOVES" \
     "$(tags_log)"
-expect_contains "the moves are reported after both packages are published" \
+expect_contains "the moves are reported after the three packages are published" \
     "published $WRAPPER@$VERSION under beta"$'\n'"moved latest of $BINDINGS to $VERSION"$'\n'\
-"moved latest of $WRAPPER to $VERSION" "$OUT"
+"moved latest of $FULL to $VERSION"$'\n'"moved latest of $WRAPPER to $VERSION" "$OUT"
 expect_equal "latest of the bindings is on the beta" "$VERSION" "$(registry_tag "$BINDINGS" latest)"
+expect_equal "latest of the full bindings is on the beta" "$VERSION" \
+    "$(registry_tag "$FULL" latest)"
 expect_equal "latest of the wrapper is on the beta" "$VERSION" "$(registry_tag "$WRAPPER" latest)"
 run "$publish" react-native "$d"
 expect_equal "running the release again succeeds" 0 "$STATUS"
-expect_contains "the second run skips both packages" \
+expect_contains "the second run skips the three packages" \
     "$BINDINGS@$VERSION is already on npm, skipped"$'\n'\
+"$FULL@$VERSION is already on npm, skipped"$'\n'\
 "$WRAPPER@$VERSION is already on npm, skipped" \
     "$OUT"
-expect_equal "the second run publishes nothing" 2 "$(wc -l <"$FAKE_NPM/log" | tr -d ' ')"
+expect_equal "the second run publishes nothing" 3 "$(wc -l <"$FAKE_NPM/log" | tr -d ' ')"
 expect_equal "SHA256SUMS is accepted by the checker after the second run" ok "$(check_sums "$d")"
 expect_equal "the second run moves no dist-tag" "$LATEST_MOVES" "$(tags_log)"
 expect_contains "the second run says latest is already on the beta" \
-    "latest of $BINDINGS is already on $VERSION"$'\n'"latest of $WRAPPER is already on $VERSION" \
+    "latest of $BINDINGS is already on $VERSION"$'\n'"latest of $FULL is already on $VERSION"$'\n'\
+"latest of $WRAPPER is already on $VERSION" \
     "$OUT"
 
 BT0=fedimint-react-native-bindings-0.1.0.tgz
+FT0=fedimint-react-native-bindings-full-0.1.0.tgz
 NT0=fedimint-react-native-0.1.0.tgz
 fresh 0.1.0
 run "$publish" react-native "$d"
 expect_equal "a release of a final version succeeds" 0 "$STATUS"
-expect_equal "both packages are published under latest" \
-    "publish $BT0 --tag latest --access public"$'\n'"publish $NT0 --tag latest --access public" \
-    "$(publish_log "$d")"
+expect_equal "the three packages are published under latest" \
+    "$(publishes latest "$BT0" "$FT0" "$NT0")" "$(publish_log "$d")"
 expect_equal "a final version moves no other dist-tag" "" "$(tags_log)"
 
 # `latest` follows a beta only while it is on no release, and never moves back.
 for start in 0.0.0 0.0.0-canary-abc123 0.0.9-beta.3; do
     fresh "$VERSION"
     registry_tags "$BINDINGS" "{\"latest\":\"$start\",\"beta\":\"0.0.9-beta.3\"}"
+    registry_tags "$FULL" "{\"latest\":\"$start\",\"beta\":\"0.0.9-beta.3\"}"
     registry_tags "$WRAPPER" "{\"latest\":\"$start\",\"beta\":\"0.0.9-beta.3\"}"
     run "$publish" react-native "$d"
     expect_equal "latest on $start: the release succeeds" 0 "$STATUS"
@@ -906,11 +1002,11 @@ done
 
 fresh "$VERSION"
 registry_tags "$BINDINGS" '{"latest":"0.0.9","beta":"0.0.9-beta.3"}'
+registry_tags "$FULL" '{"latest":"0.0.9","beta":"0.0.9-beta.3"}'
 registry_tags "$WRAPPER" '{"latest":"0.0.9","beta":"0.0.9-beta.3"}'
 run "$publish" react-native "$d"
 expect_equal "latest on a release: the beta is published" 0 "$STATUS"
-expect_equal "latest on a release: both packages go under beta" \
-    "publish $BT --tag beta --access public"$'\n'"publish $NT --tag beta --access public" \
+expect_equal "latest on a release: the three packages go under beta" "$ALL_BETA" \
     "$(publish_log "$d")"
 expect_equal "latest on a release does not move" "" "$(tags_log)"
 expect_contains "the script says latest stays on the release" \
@@ -920,6 +1016,7 @@ expect_equal "latest of the bindings is still on the release" 0.0.9 \
 
 fresh "$VERSION"
 registry_tags "$BINDINGS" '{"latest":"0.1.0-beta.2","beta":"0.0.9-beta.3"}'
+registry_tags "$FULL" '{"latest":"0.1.0-beta.2","beta":"0.0.9-beta.3"}'
 registry_tags "$WRAPPER" '{"latest":"0.1.0-beta.2","beta":"0.0.9-beta.3"}'
 run "$publish" react-native "$d"
 expect_equal "latest on a newer beta: the beta is published" 0 "$STATUS"
@@ -946,26 +1043,27 @@ expect_equal "a failed move of latest fails the release" 1 "$STATUS"
 expect_contains "the failure names the package and says to run the release again" \
     "npm dist-tag add $BINDINGS@$VERSION latest failed" "$OUT"
 expect_contains "the failure says how to finish" "Run the release again to move it." "$OUT"
-expect_equal "both packages were published before latest was moved" \
-    "publish $BT --tag beta --access public"$'\n'"publish $NT --tag beta --access public" \
+expect_equal "the three packages were published before latest was moved" "$ALL_BETA" \
     "$(publish_log "$d")"
-expect_equal "the wrapper's latest is not attempted after the bindings' failed" \
+expect_equal "the other latests are not attempted after the bindings' failed" \
     "dist-tag add $BINDINGS@$VERSION latest" "$(tags_log)"
 expect_equal "no SHA256SUMS is written after a failed move of latest" absent "$(sums_state "$d")"
 rm "$FAKE_NPM/dist-tag-fails"
 run "$publish" react-native "$d"
 expect_equal "the release run again after a failed move succeeds" 0 "$STATUS"
-expect_equal "the release run again publishes nothing more" 2 \
+expect_equal "the release run again publishes nothing more" 3 \
     "$(wc -l <"$FAKE_NPM/log" | tr -d ' ')"
-expect_equal "the release run again moves latest of both packages" \
+expect_equal "the release run again moves latest of the three packages" \
     "dist-tag add $BINDINGS@$VERSION latest"$'\n'"$LATEST_MOVES" "$(tags_log)"
 expect_equal "SHA256SUMS is written once latest has moved" ok "$(check_sums "$d")"
 
 # An older release run again after a newer one: its packages are on npm, and latest stays.
 fresh "$VERSION"
 on_registry "$BINDINGS" "$VERSION" "$d/$BT"
+on_registry "$FULL" "$VERSION" "$d/$FT"
 on_registry "$WRAPPER" "$VERSION" "$d/$NT"
 registry_tags "$BINDINGS" '{"latest":"0.1.0-beta.2","beta":"0.1.0-beta.2"}'
+registry_tags "$FULL" '{"latest":"0.1.0-beta.2","beta":"0.1.0-beta.2"}'
 registry_tags "$WRAPPER" '{"latest":"0.1.0-beta.2","beta":"0.1.0-beta.2"}'
 run "$publish" react-native "$d"
 expect_equal "an older release on npm run again after a newer one succeeds" 0 "$STATUS"
@@ -979,18 +1077,20 @@ run "$publish" react-native "$d"
 expect_equal "bindings that are already on npm: the release succeeds" 0 "$STATUS"
 expect_contains "the bindings are skipped" "$BINDINGS@$VERSION is already on npm, skipped" "$OUT"
 expect_contains "the wrapper is published" "published $WRAPPER@$VERSION under beta" "$OUT"
-expect_equal "only the wrapper is published" "publish $NT --tag beta --access public" \
-    "$(publish_log "$d")"
+expect_equal "only the full bindings and the wrapper are published" \
+    "$(publishes beta "$FT" "$NT")" "$(publish_log "$d")"
 expect_equal "the local bindings tarball is unchanged" same \
     "$(same "$d/$BT" "$WORK/bindings-before.tgz")"
 
 fresh "$VERSION"
 on_registry "$BINDINGS" "$VERSION" "$d/$BT"
+on_registry "$FULL" "$VERSION" "$d/$FT"
 on_registry "$WRAPPER" "$VERSION" "$d/$NT"
 run "$publish" react-native "$d"
-expect_equal "both packages already on npm: the release succeeds" 0 "$STATUS"
+expect_equal "the three packages already on npm: the release succeeds" 0 "$STATUS"
 expect_equal "nothing is published" "" "$(publish_log "$d")"
-expect_equal "SHA256SUMS is still written" "$(sha256 "$d/$BT")  $BT"$'\n'"$(sha256 "$d/$NT")  $NT" \
+expect_equal "SHA256SUMS is still written" \
+    "$(sha256 "$d/$BT")  $BT"$'\n'"$(sha256 "$d/$FT")  $FT"$'\n'"$(sha256 "$d/$NT")  $NT" \
     "$(cat "$d/SHA256SUMS")"
 
 fresh "$VERSION"
@@ -1056,7 +1156,7 @@ expect_equal "an old npm is refused before any other npm call" "--version" \
     "$(sort -u "$FAKE_NPM/calls")"
 run "$publish" --dry-run react-native "$d"
 expect_equal "an old npm is fine for a dry run" 0 "$STATUS"
-expect_equal "an old npm publishes both tarballs in a dry run" 2 \
+expect_equal "an old npm publishes the three tarballs in a dry run" 3 \
     "$(wc -l <"$FAKE_NPM/log" | tr -d ' ')"
 for old in 10.9.9 11.20.9 12.0.0 12.1.5; do
     fresh "$VERSION"
@@ -1074,8 +1174,9 @@ fresh "$VERSION"
 : >"$FAKE_NPM/forbid-view"
 run "$publish" --dry-run react-native "$d"
 expect_equal "a dry run succeeds without asking the registry" 0 "$STATUS"
-expect_equal "a dry run runs npm publish --dry-run twice, bindings first" \
+expect_equal "a dry run runs npm publish --dry-run on the three tarballs, bindings first" \
     "publish --dry-run $BT --tag beta --access public"$'\n'\
+"publish --dry-run $FT --tag beta --access public"$'\n'\
 "publish --dry-run $NT --tag beta --access public" \
     "$(publish_log "$d")"
 expect_equal "a dry run writes no SHA256SUMS" absent \
@@ -1088,6 +1189,7 @@ fresh 0.1.0
 run "$publish" --dry-run react-native "$d"
 expect_equal "a dry run of a final version uses latest" \
     "publish --dry-run $BT0 --tag latest --access public"$'\n'\
+"publish --dry-run $FT0 --tag latest --access public"$'\n'\
 "publish --dry-run $NT0 --tag latest --access public" \
     "$(publish_log "$d")"
 fresh "$VERSION"
@@ -1110,6 +1212,14 @@ fresh "$VERSION"
 cp "$WORK/other/fedimint-react-native-bindings-0.1.0-beta.2.tgz" "$d/"
 expect_fail "two bindings tarballs are refused" "found 2" -- "$publish" react-native "$d"
 fresh "$VERSION"
+cp "$WORK/other/fedimint-react-native-bindings-full-0.1.0-beta.2.tgz" "$d/"
+expect_fail "two full bindings tarballs are refused" "found 2" -- "$publish" react-native "$d"
+fresh "$VERSION"
+rm "${d:?}/$FT"
+expect_fail "a release without the full bindings is refused" "found no tarball of $FULL" -- \
+    "$publish" react-native "$d"
+expect_equal "nothing is published without the full bindings" "" "$(publish_log "$d")"
+fresh "$VERSION"
 cp "$WORK/other/fedimint-react-native-0.1.0-beta.2.tgz" "$d/"
 expect_fail "two wrapper tarballs are refused" "found 2" -- "$publish" react-native "$d"
 d="$(mktemp -d "$WORK/pub.XXXX")"
@@ -1128,6 +1238,10 @@ expect_equal "nothing is published for a tarball holding another package" "" "$(
 fresh "$VERSION"
 rewrite "$d/$NT" edit_manifest 'm.name = "@fedimint/react-native-bindings"'
 expect_fail "a wrapper tarball holding another package is refused" "not $WRAPPER" -- \
+    "$publish" react-native "$d"
+fresh "$VERSION"
+rewrite "$d/$FT" edit_manifest 'm.name = "@fedimint/react-native-bindings"'
+expect_fail "a full bindings tarball holding the vanilla bindings is refused" "not $FULL" -- \
     "$publish" react-native "$d"
 
 # A publish that fails while another upload of the same version landed: what is on npm is not
@@ -1182,7 +1296,7 @@ expect_contains "the refusal names the wrapper that appeared" \
 expect_equal "the wrapper that appeared is not skipped as if it were this one" no \
     "$([[ "$OUT" == *"$WRAPPER@$VERSION is already on npm, skipped"* ]] && echo yes || echo no)"
 expect_equal "only the bindings were uploaded before the wrapper appeared" \
-    "publish $BT --tag beta --access public" "$(publish_log "$d")"
+    "$(publishes beta "$BT" "$FT")" "$(publish_log "$d")"
 expect_equal "no SHA256SUMS is written when the wrapper appeared" absent "$(sums_state "$d")"
 
 # Both packages are looked at before anything is uploaded.
@@ -1238,29 +1352,38 @@ expect_equal "nothing is published for an older release run again" "" "$(publish
 
 fresh "$VERSION"
 registry_tags "$BINDINGS" '{"latest":"0.0.0","beta":"0.0.9-beta.3","canary":"0.0.0-canary-abc123"}'
+registry_tags "$FULL" '{"latest":"0.0.0","beta":"0.0.9-beta.3","canary":"0.0.0-canary-abc123"}'
 registry_tags "$WRAPPER" '{"latest":"0.0.0","beta":"0.0.9-beta.3","canary":"0.0.0-canary-abc123"}'
 run "$publish" react-native "$d"
 expect_equal "dist-tags on older versions: the release succeeds" 0 "$STATUS"
-expect_equal "both packages are published under beta over an older beta" \
-    "publish $BT --tag beta --access public"$'\n'"publish $NT --tag beta --access public" \
+expect_equal "the three packages are published under beta over an older beta" "$ALL_BETA" \
     "$(publish_log "$d")"
 
 fresh "$VERSION"
 registry_tags "$BINDINGS" '{"latest":"0.0.0"}'
+registry_tags "$FULL" '{"latest":"0.0.0"}'
 registry_tags "$WRAPPER" '{"latest":"0.0.0"}'
 run "$publish" react-native "$d"
 expect_equal "packages without a beta dist-tag: the release succeeds" 0 "$STATUS"
-expect_equal "both packages are published under beta when there is none yet" \
-    "publish $BT --tag beta --access public"$'\n'"publish $NT --tag beta --access public" \
+expect_equal "the three packages are published under beta when there is none yet" "$ALL_BETA" \
     "$(publish_log "$d")"
 
 fresh 0.1.0
 registry_tags "$BINDINGS" '{"latest":"0.0.0","beta":"0.2.0-beta.1"}'
+registry_tags "$FULL" '{"latest":"0.0.0","beta":"0.2.0-beta.1"}'
 registry_tags "$WRAPPER" '{"latest":"0.0.0","beta":"0.2.0-beta.1"}'
 run "$publish" react-native "$d"
 expect_equal "a final version with a beta that is ahead: the release succeeds" 0 "$STATUS"
-expect_equal "both packages are published under latest, whatever beta is on" \
-    "publish $BT0 --tag latest --access public"$'\n'"publish $NT0 --tag latest --access public" \
+expect_equal "the three packages are published under latest, whatever beta is on" \
+    "$(publishes latest "$BT0" "$FT0" "$NT0")" "$(publish_log "$d")"
+
+fresh "$VERSION"
+registry_tags "$FULL" '{"latest":"0.0.0","beta":"0.1.0-beta.2"}'
+run "$publish" react-native "$d"
+expect_equal "full bindings whose beta is on a newer version: the release fails" 1 "$STATUS"
+expect_contains "the refusal names the full bindings' beta" \
+    "the dist-tag beta of $FULL is on 0.1.0-beta.2" "$OUT"
+expect_equal "the vanilla bindings are not uploaded before the full ones' dist-tag is read" "" \
     "$(publish_log "$d")"
 
 fresh 0.1.0
@@ -1304,6 +1427,7 @@ d1="$d"
 d2="$(mktemp -d "$WORK/pub.XXXX")"
 tarballs "$d2" 0.1.0-beta.2
 BT2=fedimint-react-native-bindings-0.1.0-beta.2.tgz
+FT2=fedimint-react-native-bindings-full-0.1.0-beta.2.tgz
 NT2=fedimint-react-native-0.1.0-beta.2.tgz
 run "$publish" react-native "$d2"
 expect_equal "the newer beta is published" 0 "$STATUS"
@@ -1311,13 +1435,12 @@ run "$publish" react-native "$d1"
 expect_equal "the older beta is refused after the newer one" 1 "$STATUS"
 expect_contains "the older beta is refused over the bindings' dist-tag" \
     "the dist-tag beta of $BINDINGS is on 0.1.0-beta.2" "$OUT"
-expect_equal "only the two uploads of the newer beta were made" \
-    "publish $BT2 --tag beta --access public"$'\n'"publish $NT2 --tag beta --access public" \
-    "$(publish_log "$d2")"
+expect_equal "only the three uploads of the newer beta were made" \
+    "$(publishes beta "$BT2" "$FT2" "$NT2")" "$(publish_log "$d2")"
 expect_equal "no SHA256SUMS is written for the refused older beta" absent "$(sums_state "$d1")"
 expect_equal "latest follows the newer beta and not the refused older one" \
-    "dist-tag add $BINDINGS@0.1.0-beta.2 latest"$'\n'"dist-tag add $WRAPPER@0.1.0-beta.2 latest" \
-    "$(tags_log)"
+    "dist-tag add $BINDINGS@0.1.0-beta.2 latest"$'\n'"dist-tag add $FULL@0.1.0-beta.2 latest"$'\n'\
+"dist-tag add $WRAPPER@0.1.0-beta.2 latest" "$(tags_log)"
 tag_reads="$(grep -c dist-tags "$FAKE_NPM/calls" || true)"
 run "$publish" react-native "$d2"
 expect_equal "the newer beta run again: the release succeeds" 0 "$STATUS"
@@ -1327,8 +1450,8 @@ expect_contains "the newer beta skips the wrapper" \
     "$WRAPPER@0.1.0-beta.2 is already on npm, skipped" "$OUT"
 # Once per package, for latest: the dist-tag a version on npm was published under is not read.
 expect_equal "the dist-tags of versions that are on npm are read only for latest" \
-    "$((tag_reads + 2))" "$(grep -c dist-tags "$FAKE_NPM/calls" || true)"
-expect_equal "running the newer beta again uploads nothing" 2 \
+    "$((tag_reads + 3))" "$(grep -c dist-tags "$FAKE_NPM/calls" || true)"
+expect_equal "running the newer beta again uploads nothing" 3 \
     "$(wc -l <"$FAKE_NPM/log" | tr -d ' ')"
 
 fresh 1.0.0-rc.1
@@ -1343,27 +1466,30 @@ expect_fail "a dry run refuses a version outside the grammar too" \
 fresh "$VERSION"
 : >"$FAKE_NPM/view-empty"
 run "$publish" react-native "$d"
-expect_equal "an empty answer from npm view counts as not published" \
-    "publish $BT --tag beta --access public"$'\n'"publish $NT --tag beta --access public" \
+expect_equal "an empty answer from npm view counts as not published" "$ALL_BETA" \
     "$(publish_log "$d")"
 
-# The web component has one package. Its tarball is built like the React Native ones, from a small
-# dummy file and a manifest with the package's name and a version.
+# The web component has two packages, one per flavor. Their tarballs are built like the React
+# Native ones, from a small dummy file and a manifest with the package's name and a version.
 WEB=@fedimint/web-sdk
+WEB_FULL=@fedimint/web-sdk-full
 
-# web_tarball <dir> <version>: a tarball of @fedimint/web-sdk for <version> in <dir>.
+# web_tarball <dir> <version>: the tarballs of @fedimint/web-sdk and @fedimint/web-sdk-full for
+# <version> in <dir>.
 web_tarball() {
-    local dir="$1" version="$2" stage
+    local dir="$1" version="$2" stage name
     mkdir -p "$dir"
-    stage="$(mktemp -d "$WORK/stage.XXXX")"
-    mkdir "$stage/package"
-    echo dist >"$stage/package/index.js"
-    printf '{\n  "name": "%s",\n  "version": "%s"\n}\n' "$WEB" "$version" \
-        >"$stage/package/package.json"
-    tar -czf "$dir/fedimint-web-sdk-$version.tgz" -C "$stage" package
+    for name in "$WEB" "$WEB_FULL"; do
+        stage="$(mktemp -d "$WORK/stage.XXXX")"
+        mkdir "$stage/package"
+        echo dist >"$stage/package/index.js"
+        printf '{\n  "name": "%s",\n  "version": "%s"\n}\n' "$name" "$version" \
+            >"$stage/package/package.json"
+        tar -czf "$dir/fedimint-${name#@fedimint/}-$version.tgz" -C "$stage" package
+    done
 }
 
-# fresh_web <version>: an empty fake registry and a directory with the tarball of the web SDK for
+# fresh_web <version>: an empty fake registry and a directory with the tarballs of the web SDK for
 # the version, in $d.
 fresh_web() {
     FAKE_NPM="$(npm_dir)"
@@ -1372,51 +1498,65 @@ fresh_web() {
 }
 
 WT="fedimint-web-sdk-$VERSION.tgz"
+WFT="fedimint-web-sdk-full-$VERSION.tgz"
 WT0=fedimint-web-sdk-0.1.0.tgz
+WFT0=fedimint-web-sdk-full-0.1.0.tgz
+WEB_MOVES="dist-tag add $WEB@$VERSION latest"$'\n'"dist-tag add $WEB_FULL@$VERSION latest"
 
 fresh_web "$VERSION"
 run "$publish" web "$d"
 expect_equal "web: a beta that is nowhere on npm is published" 0 "$STATUS"
-expect_contains "web: the one package is published under beta" \
-    "published $WEB@$VERSION under beta" "$OUT"
-expect_equal "web: npm publish is called once, for the web tarball" \
-    "publish $WT --tag beta --access public" "$(publish_log "$d")"
-expect_equal "web: SHA256SUMS lists the one tarball" "$(sha256 "$d/$WT")  $WT" \
-    "$(cat "$d/SHA256SUMS")"
+expect_contains "web: both flavors are published under beta, vanilla first" \
+    "published $WEB@$VERSION under beta"$'\n'"published $WEB_FULL@$VERSION under beta" "$OUT"
+expect_equal "web: npm publish is called once per flavor, vanilla first" \
+    "$(publishes beta "$WT" "$WFT")" "$(publish_log "$d")"
+expect_equal "web: SHA256SUMS lists both tarballs" \
+    "$(sha256 "$d/$WT")  $WT"$'\n'"$(sha256 "$d/$WFT")  $WFT" "$(cat "$d/SHA256SUMS")"
 expect_equal "web: SHA256SUMS is accepted by the checker" ok "$(check_sums "$d")"
-expect_equal "web: latest is moved to the beta" "dist-tag add $WEB@$VERSION latest" "$(tags_log)"
+expect_equal "web: latest of both packages is moved to the beta" "$WEB_MOVES" "$(tags_log)"
 run "$publish" web "$d"
 expect_equal "web: running the release again succeeds" 0 "$STATUS"
-expect_contains "web: the second run skips the package" \
-    "$WEB@$VERSION is already on npm, skipped" "$OUT"
-expect_equal "web: the second run publishes nothing" 1 "$(wc -l <"$FAKE_NPM/log" | tr -d ' ')"
-expect_equal "web: the second run moves no dist-tag" "dist-tag add $WEB@$VERSION latest" \
-    "$(tags_log)"
+expect_contains "web: the second run skips both packages" \
+    "$WEB@$VERSION is already on npm, skipped"$'\n'"$WEB_FULL@$VERSION is already on npm, skipped" \
+    "$OUT"
+expect_equal "web: the second run publishes nothing" 2 "$(wc -l <"$FAKE_NPM/log" | tr -d ' ')"
+expect_equal "web: the second run moves no dist-tag" "$WEB_MOVES" "$(tags_log)"
 
 fresh_web 0.1.0
 run "$publish" web "$d"
 expect_equal "web: a final version is published" 0 "$STATUS"
 expect_equal "web: a final version goes under latest" \
-    "publish $WT0 --tag latest --access public" "$(publish_log "$d")"
+    "$(publishes latest "$WT0" "$WFT0")" "$(publish_log "$d")"
 expect_equal "web: a final version moves no other dist-tag" "" "$(tags_log)"
 
-# The web SDK's first release found latest on the placeholder its first version on npm is.
+# The first release of a package finds latest on the placeholder its first version on npm is.
 fresh_web "$VERSION"
 registry_tags "$WEB" '{"latest":"0.0.0"}'
+registry_tags "$WEB_FULL" '{"latest":"0.0.0"}'
 run "$publish" web "$d"
 expect_equal "web: a beta over the placeholder is published" 0 "$STATUS"
 expect_equal "web: latest leaves the placeholder for the beta" "$VERSION" \
     "$(registry_tag "$WEB" latest)"
-expect_equal "web: the placeholder's latest is moved once" "dist-tag add $WEB@$VERSION latest" \
-    "$(tags_log)"
+expect_equal "web: latest of the full flavor leaves the placeholder for the beta" "$VERSION" \
+    "$(registry_tag "$WEB_FULL" latest)"
+expect_equal "web: the placeholder's latest is moved once" "$WEB_MOVES" "$(tags_log)"
 
 fresh_web "$VERSION"
 on_registry "$WEB" "$VERSION" "$d/$WT"
 run "$publish" web "$d"
 expect_equal "web: a version on npm as this tarball is skipped" 0 "$STATUS"
-expect_equal "web: nothing is published for it" "" "$(publish_log "$d")"
-expect_equal "web: SHA256SUMS is still written" "$(sha256 "$d/$WT")  $WT" \
-    "$(cat "$d/SHA256SUMS")"
+expect_equal "web: only the full flavor is published then" "$(publishes beta "$WFT")" \
+    "$(publish_log "$d")"
+expect_equal "web: SHA256SUMS is still written" \
+    "$(sha256 "$d/$WT")  $WT"$'\n'"$(sha256 "$d/$WFT")  $WFT" "$(cat "$d/SHA256SUMS")"
+
+fresh_web "$VERSION"
+on_registry "$WEB_FULL" "$VERSION" "$served"
+run "$publish" web "$d"
+expect_equal "web: a full flavor on npm as another tarball stops the release" 1 "$STATUS"
+expect_contains "web: the refusal names the full flavor" \
+    "$WEB_FULL@$VERSION is on npm as another tarball" "$OUT"
+expect_equal "web: the vanilla flavor is not uploaded first" "" "$(publish_log "$d")"
 
 fresh_web "$VERSION"
 on_registry "$WEB" "$VERSION" "$served"
@@ -1441,8 +1581,9 @@ fresh_web "$VERSION"
 : >"$FAKE_NPM/forbid-view"
 run "$publish" --dry-run web "$d"
 expect_equal "web: a dry run succeeds without asking the registry" 0 "$STATUS"
-expect_equal "web: a dry run runs npm publish --dry-run for the one tarball" \
-    "publish --dry-run $WT --tag beta --access public" "$(publish_log "$d")"
+expect_equal "web: a dry run runs npm publish --dry-run for both tarballs" \
+    "publish --dry-run $WT --tag beta --access public"$'\n'\
+"publish --dry-run $WFT --tag beta --access public" "$(publish_log "$d")"
 expect_equal "web: a dry run writes no SHA256SUMS" absent "$(sums_state "$d")"
 : >"$FAKE_NPM/dry-run-fails"
 expect_fail "web: a dry run that fails fails the script" "$WEB@$VERSION" -- \
@@ -1452,6 +1593,14 @@ fresh_web "$VERSION"
 rewrite "$d/$WT" edit_manifest 'm.name = "@fedimint/other"'
 expect_fail "web: a tarball holding another package is refused" \
     "holds @fedimint/other, not $WEB" -- \
+    "$publish" web "$d"
+fresh_web "$VERSION"
+rewrite "$d/$WFT" edit_manifest 'm.name = "@fedimint/web-sdk"'
+expect_fail "web: a full tarball holding the vanilla package is refused" \
+    "holds $WEB, not $WEB_FULL" -- "$publish" web "$d"
+fresh_web "$VERSION"
+rm "${d:?}/$WFT"
+expect_fail "web: a release without the full flavor is refused" "found no tarball of $WEB_FULL" -- \
     "$publish" web "$d"
 
 d="$(mktemp -d "$WORK/pub.XXXX")"
@@ -1468,11 +1617,11 @@ rm "${d:?}/fedimint-web-sdk-0.1.0-beta.2.tgz"
 FAKE_NPM="$(npm_dir)"
 run "$publish" react-native "$d"
 expect_equal "a web tarball does not disturb the React Native publish" 0 "$STATUS"
-expect_equal "only the React Native tarballs are published for react-native" \
-    "publish $BT --tag beta --access public"$'\n'"publish $NT --tag beta --access public" \
+expect_equal "only the React Native tarballs are published for react-native" "$ALL_BETA" \
     "$(publish_log "$d")"
 expect_equal "SHA256SUMS lists the React Native tarballs only" \
-    "$(sha256 "$d/$BT")  $BT"$'\n'"$(sha256 "$d/$NT")  $NT" "$(cat "$d/SHA256SUMS")"
+    "$(sha256 "$d/$BT")  $BT"$'\n'"$(sha256 "$d/$FT")  $FT"$'\n'"$(sha256 "$d/$NT")  $NT" \
+    "$(cat "$d/SHA256SUMS")"
 
 fresh_web "$VERSION"
 for component in rust android; do
@@ -1592,6 +1741,18 @@ else
     expect_equal "the example's source is there" present "$(present "$app/src/App.tsx")"
     expect_equal "no node_modules directory is staged" "" \
         "$(find "$app" -name node_modules -print)"
+
+    # The full flavor's bindings are staged under the name of the vanilla ones, where the wrapper
+    # finds them, as an app's `npm:` alias does.
+    full_app="$stage_parent/full-app"
+    run "$example" --no-install "$full_app" "$d/$FT" "$d/$NT"
+    expect_equal "staging with the full bindings succeeds" 0 "$STATUS"
+    expect_equal "the full bindings are the dependency named for the vanilla ones" "file:$d/$FT" \
+        "$(manifest_value "$full_app/package.json" \
+            'p.dependencies["@fedimint/react-native-bindings"]')"
+    expect_equal "the full bindings get no dependency of their own name" undefined \
+        "$(manifest_value "$full_app/package.json" \
+            'p.dependencies["@fedimint/react-native-bindings-full"]')"
 
     empty="$stage_parent/empty"
     mkdir "$empty"

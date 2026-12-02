@@ -11,6 +11,10 @@ Rust one, so it is a view of that API and not a copy of it.
 npm install @fedimint/web-sdk
 ```
 
+`@fedimint/web-sdk-full` is the full flavor of the same package, with every optional feature of
+the SDK, at the same versions. Import it by its own name, or install it under this one with
+`npm install @fedimint/web-sdk@npm:@fedimint/web-sdk-full`.
+
 ## Usage
 
 ```ts
