@@ -102,6 +102,11 @@ export async function finishReplace(): Promise<void> {
   await RNFS.unlink(replacedDir).catch(() => {})
 }
 
+/** Whether a replace was cut short, so `undoReplace` will move wallet directories. */
+export async function replaceInterrupted(): Promise<boolean> {
+  return RNFS.exists(replacingNote)
+}
+
 /**
  * Undoes a replace cut short, by a failure or by the app being killed, from wherever it stopped.
  * `dataDir` is touched only once the old wallet is out of it: before the move it is still the old
@@ -141,15 +146,12 @@ async function readNote(): Promise<ReplaceNote | undefined> {
 /**
  * Whether an earlier launch left a wallet in the data directory. Only a hint for which screen to
  * start on; whether that storage really opens is still the SDK's answer. A directory that cannot
- * be read counts as empty.
+ * be read counts as a wallet: its open then fails with why, rather than Welcome offering to
+ * create one over it.
  */
 export async function hasStoredWallet(): Promise<boolean> {
-  try {
-    if (!(await RNFS.exists(dataDir))) return false
-    return (await RNFS.readDir(dataDir)).length > 0
-  } catch {
-    return false
-  }
+  const state = await dataDirState()
+  return state === 'wallet' || state === 'unreadable'
 }
 
 export type WalletOrigin = 'created' | 'restored' | 'reopened'

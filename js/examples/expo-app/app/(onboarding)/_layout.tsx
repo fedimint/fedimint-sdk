@@ -11,7 +11,7 @@ export default function OnboardingLayout() {
       screenOptions={stackOptions}
       screenListeners={({ route }) => ({
         // Restore's failure stays with Restore. Cleared on leaving it rather than when Welcome
-        // shows, since Welcome may be showing why a stored wallet failed to reopen.
+        // shows, since Welcome may be showing why Create failed.
         beforeRemove: () => {
           if (route.name === 'restore' && !model.isAttaching) {
             model.clearFailure('wallet')

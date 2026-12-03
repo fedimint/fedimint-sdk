@@ -321,8 +321,9 @@ function OnchainReceive() {
             )}
           </Card>
           <Text style={[Typeface.footnote, { color: Palette.muted }]}>
-            Send only {network} bitcoin to this address. Deposits can take
-            several minutes to appear after they confirm.
+            Send only {network} bitcoin to this address, and use it for one
+            payment only. Deposits can take several minutes to appear after they
+            confirm.
           </Text>
           <Button
             title="Share address"
@@ -331,10 +332,9 @@ function OnchainReceive() {
               Share.share({ message: state.lastAddress! }).catch(() => {})
             }
           />
-          {/* One payment per address: a second one to the same address may go unnoticed for a
-              long time on the v1 wallet module. */}
+          {/* Not "New": some federations hand back the same address until it is paid. */}
           <Button
-            title="New address"
+            title="Request address"
             kind="secondary"
             busy={working}
             disabled={working}
