@@ -205,7 +205,7 @@ fn a_claim_held_past_the_retry_budget_is_still_refused() {
 
     let started = std::time::Instant::now();
     let err = take_claim(dir.path(), &path).expect_err("a held location is refused");
-    let waited = started.elapsed();
+    let waited = std::time::Instant::now().duration_since(started);
 
     assert_eq!(err.code, ErrorCode::StorageInUse);
     match err.detail() {
@@ -235,6 +235,7 @@ fn a_lock_failure_other_than_contention_is_reported_at_once() {
         Err(std::io::ErrorKind::Unsupported.into())
     })
     .expect_err("a location that cannot be locked is refused");
+    let waited = std::time::Instant::now().duration_since(started);
 
     assert_eq!(err.code, ErrorCode::Storage);
     assert_eq!(
@@ -242,9 +243,8 @@ fn a_lock_failure_other_than_contention_is_reported_at_once() {
         "a failure that is not contention is not retried"
     );
     assert!(
-        started.elapsed() < CLAIM_RETRY_BUDGET,
-        "reported after {:?}, not at once",
-        started.elapsed()
+        waited < CLAIM_RETRY_BUDGET,
+        "reported after {waited:?}, not at once"
     );
 }
 
