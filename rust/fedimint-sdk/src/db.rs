@@ -174,10 +174,10 @@ impl From<StoredCapabilities> for Capabilities {
             ecash: stored.ecash,
             lightning: stored.lightning,
             onchain: stored.onchain,
-            // Not stored: it depends on the build as well as on the configuration, and
-            // `Federation::capabilities` fills it in.
-            #[cfg(feature = "multisig")]
-            multisig: false,
+            // Not stored: the record's capabilities predate the facade, and
+            // `Federation::capabilities` fills it in from the configuration.
+            #[cfg(feature = "fedi-stability-pool")]
+            fedi_stability_pool: false,
         }
     }
 }

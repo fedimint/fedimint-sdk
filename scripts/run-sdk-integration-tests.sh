@@ -65,10 +65,9 @@ echo "fedimint-sdk integration tests: shape=${shape} fed_size=${FM_FED_SIZE}"
 devimint --version || true
 grep -m1 '^fedimint-client = ' Cargo.toml
 
-# Built with the extension API and the multisig facade, so their tests run
-# against the federation too. Neither feature changes anything until an
-# extension is registered.
-cargo_test=(cargo test --locked --features extension-api,multisig --test integration)
+# Built with the stability pool, so the tests run against a client that registers its module
+# too, which must change nothing on a federation that does not run it.
+cargo_test=(cargo test --locked --features fedi-stability-pool --test integration)
 
 # Compile before devimint starts, so build time is not charged to the
 # federation's uptime and a compile error does not cost a full DKG.

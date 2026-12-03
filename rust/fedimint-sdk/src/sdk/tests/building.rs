@@ -481,68 +481,6 @@ async fn a_second_instance_on_one_location_is_refused() {
 // today. Reviewed by inspection instead: `reopen_federation` and `restore` both now build
 // on `start`'s returned record rather than on the snapshot taken before calling it.
 
-/// Adds the SDK's own mint module a second time.
-#[cfg(feature = "extension-api")]
-struct SecondMint;
-
-#[cfg(feature = "extension-api")]
-impl crate::Extension for SecondMint {
-    fn module_inits(&self) -> Vec<fedimint_client::module_init::DynClientModuleInit> {
-        vec![fedimint_mint_client::MintClientInit.into()]
-    }
-}
-
-#[cfg(feature = "extension-api")]
-#[tokio::test(flavor = "multi_thread")]
-async fn an_extension_adding_a_registered_kind_is_refused_before_storage_is_touched() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let location = dir.path().join("wallet");
-    let path = location.to_str().expect("a utf-8 path").to_owned();
-
-    let err = Sdk::builder()
-        .storage(Storage::at(&path).expect("a valid path"))
-        .extension(Arc::new(SecondMint))
-        .build()
-        .await
-        .expect_err("a second mint module is refused");
-    assert_eq!(err.code, crate::ErrorCode::InvalidInput);
-    assert!(
-        !location.exists(),
-        "the storage location is not even created"
-    );
-}
-
-/// Provides a multisig backend.
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-struct MultisigBacking;
-
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-impl crate::Extension for MultisigBacking {
-    fn multisig(&self) -> Option<Arc<dyn crate::MultisigBackend>> {
-        Some(Arc::new(crate::multisig::UnreachableBackend))
-    }
-}
-
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_second_multisig_backend_is_refused() {
-    let err = Sdk::builder()
-        .storage(Storage::in_memory())
-        .extension(Arc::new(MultisigBacking))
-        .extension(Arc::new(MultisigBacking))
-        .build()
-        .await
-        .expect_err("one backend at most");
-    assert_eq!(err.code, crate::ErrorCode::InvalidInput);
-
-    Sdk::builder()
-        .storage(Storage::in_memory())
-        .extension(Arc::new(MultisigBacking))
-        .build()
-        .await
-        .expect("one is fine");
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn closing_an_unknown_federation_is_not_an_error() {
     // "An id that names no open federation" includes one this storage has

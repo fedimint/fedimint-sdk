@@ -12,15 +12,15 @@ pub(crate) const ONCHAIN_SEND: &str = "onchain_send";
 pub(crate) const ONCHAIN_RECEIVE: &str = "onchain_receive";
 /// Restoring a wallet from its seed.
 pub(crate) const RECOVERY: &str = "recovery";
-/// A deposit into a multisig account.
-#[cfg(feature = "multisig")]
-pub(crate) const MULTISIG_DEPOSIT: &str = "multisig_deposit";
-/// A payment out of a multisig account.
-#[cfg(feature = "multisig")]
-pub(crate) const MULTISIG_TRANSFER: &str = "multisig_transfer";
-/// Moving multisig payouts into the ecash balance.
-#[cfg(feature = "multisig")]
-pub(crate) const MULTISIG_SWEEP: &str = "multisig_sweep";
+/// A deposit into a multispend account.
+#[cfg(feature = "fedi-stability-pool")]
+pub(crate) const MULTISPEND_DEPOSIT: &str = "multispend_deposit";
+/// A payment out of a multispend account.
+#[cfg(feature = "fedi-stability-pool")]
+pub(crate) const MULTISPEND_TRANSFER: &str = "multispend_transfer";
+/// Moving multispend payouts into the ecash balance.
+#[cfg(feature = "fedi-stability-pool")]
+pub(crate) const MULTISPEND_SWEEP: &str = "multispend_sweep";
 
 /// Every tag above, so a test can walk every kind this build writes.
 ///
@@ -33,10 +33,10 @@ pub(crate) const ALL: &[&str] = &[
     ONCHAIN_SEND,
     ONCHAIN_RECEIVE,
     RECOVERY,
-    #[cfg(feature = "multisig")]
-    MULTISIG_DEPOSIT,
-    #[cfg(feature = "multisig")]
-    MULTISIG_TRANSFER,
-    #[cfg(feature = "multisig")]
-    MULTISIG_SWEEP,
+    #[cfg(feature = "fedi-stability-pool")]
+    MULTISPEND_DEPOSIT,
+    #[cfg(feature = "fedi-stability-pool")]
+    MULTISPEND_TRANSFER,
+    #[cfg(feature = "fedi-stability-pool")]
+    MULTISPEND_SWEEP,
 ];

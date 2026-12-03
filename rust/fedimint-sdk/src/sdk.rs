@@ -416,8 +416,6 @@ impl Sdk {
         SdkBuilder {
             storage: None,
             mnemonic: None,
-            #[cfg(feature = "extension-api")]
-            extensions: Vec::new(),
         }
     }
 
@@ -1332,8 +1330,6 @@ impl Sdk {
 pub struct SdkBuilder {
     storage: Option<Storage>,
     mnemonic: Option<Mnemonic>,
-    #[cfg(feature = "extension-api")]
-    extensions: Vec<Arc<dyn crate::Extension>>,
 }
 
 impl SdkBuilder {
@@ -1376,18 +1372,6 @@ impl SdkBuilder {
     /// different [`Storage`].
     pub fn mnemonic(mut self, mnemonic: Mnemonic) -> Self {
         self.mnemonic = Some(mnemonic);
-        self
-    }
-
-    /// Adds an [`Extension`](crate::Extension) to the instance: client modules this crate does
-    /// not ship, and work that runs on each client a federation starts.
-    ///
-    /// Call it once per extension, in any order. Nothing is checked here:
-    /// [`SdkBuilder::build`] refuses a module kind added twice, before it opens the storage.
-    #[cfg(feature = "extension-api")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "extension-api")))]
-    pub fn extension(mut self, extension: Arc<dyn crate::Extension>) -> Self {
-        self.extensions.push(extension);
         self
     }
 
@@ -1484,9 +1468,7 @@ impl SdkBuilder {
     /// # Errors
     ///
     /// [`InvalidInput`](crate::ErrorCode::InvalidInput) if no storage was
-    /// set, if an extension adds a module kind that is already registered,
-    /// or if more than one extension provides a multisig backend (all
-    /// refused before the storage is opened),
+    /// set (refused before the storage is opened),
     /// [`StorageInUse`](crate::ErrorCode::StorageInUse),
     /// [`SeedMismatch`](crate::ErrorCode::SeedMismatch),
     /// [`Entropy`](crate::ErrorCode::Entropy) if a fresh seed had to be
@@ -1510,13 +1492,6 @@ impl SdkBuilder {
                 "no storage was set: use SdkBuilder::storage to say where state is kept",
             ));
         };
-        // A builder that cannot work is refused before the storage is touched, like a missing
-        // storage above.
-        #[cfg(feature = "extension-api")]
-        let module_inits = crate::modules::module_inits_with(&self.extensions)?;
-        #[cfg(all(feature = "extension-api", feature = "multisig"))]
-        let multisig = multisig_backend_of(&self.extensions)?;
-        #[cfg(not(feature = "extension-api"))]
         let module_inits = crate::modules::module_inits();
         let location = storage.location();
 
@@ -1532,10 +1507,6 @@ impl SdkBuilder {
             db,
             connectors: crate::modules::connectors().await,
             module_inits,
-            #[cfg(feature = "extension-api")]
-            extensions: self.extensions,
-            #[cfg(all(feature = "extension-api", feature = "multisig"))]
-            multisig,
             root_secret: RootSecret::StandardDoubleDerive(
                 Bip39RootSecretStrategy::<12>::to_root_secret(mnemonic.inner()),
             ),
@@ -1564,17 +1535,12 @@ impl SdkBuilder {
 
 impl core::fmt::Debug for SdkBuilder {
     /// Prints the builder with the mnemonic redacted: whether one is set
-    /// is visible, its contents never are. With the extension API, it
-    /// also says how many extensions are registered.
+    /// is visible, its contents never are.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let mut builder = f.debug_struct("SdkBuilder");
-        builder
+        f.debug_struct("SdkBuilder")
             .field("storage", &self.storage)
-            .field("mnemonic", &self.mnemonic.as_ref().map(|_| Redacted));
-        // A count, since an extension has no `Debug` of its own.
-        #[cfg(feature = "extension-api")]
-        builder.field("extensions", &self.extensions.len());
-        builder.finish()
+            .field("mnemonic", &self.mnemonic.as_ref().map(|_| Redacted))
+            .finish()
     }
 }
 
@@ -1867,12 +1833,6 @@ pub(crate) struct SdkInner {
     pub(crate) connectors: ConnectorRegistry,
     /// The canonical module init registry, cloned per federation.
     pub(crate) module_inits: ClientModuleInitRegistry,
-    /// What `SdkBuilder::extension` registered, told about every client a federation starts.
-    #[cfg(feature = "extension-api")]
-    pub(crate) extensions: Vec<Arc<dyn crate::Extension>>,
-    /// The one multisig backend the extensions provide, if any.
-    #[cfg(all(feature = "extension-api", feature = "multisig"))]
-    pub(crate) multisig: Option<Arc<dyn crate::MultisigBackend>>,
     /// The instance seed, in the form `fedimint-client` wants it. Every federation is handed this
     /// same value: the client hashes the federation id in itself, twice, and applications must
     /// not do that derivation any more.
@@ -2187,9 +2147,9 @@ impl SdkInner {
                 status,
                 None,
             ));
-            // Nothing brings it up, but its `multisig` answers from the configuration it last
+            // Nothing brings it up, but its `multispend` answers from the configuration it last
             // came up with, as its other facades answer from the record.
-            #[cfg(all(feature = "extension-api", feature = "multisig"))]
+            #[cfg(feature = "fedi-stability-pool")]
             federation.read_module_kinds().await;
             self.insert(federation.clone());
             self.announce(&federation);
@@ -2218,7 +2178,7 @@ impl SdkInner {
                 None,
             ));
             // As for a closed federation above.
-            #[cfg(all(feature = "extension-api", feature = "multisig"))]
+            #[cfg(feature = "fedi-stability-pool")]
             federation.read_module_kinds().await;
             self.insert(federation.clone());
             self.announce(&federation);
@@ -2369,24 +2329,6 @@ impl SdkInner {
         }
         Ok((record.clone(), new_meta))
     }
-}
-
-/// The one multisig backend `extensions` provide, if any, or the refusal of a second one.
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-fn multisig_backend_of(
-    extensions: &[Arc<dyn crate::Extension>],
-) -> Result<Option<Arc<dyn crate::MultisigBackend>>> {
-    let mut backends = extensions
-        .iter()
-        .filter_map(|extension| extension.multisig());
-    let first = backends.next();
-    if backends.next().is_some() {
-        return Err(crate::Error::new(
-            crate::ErrorCode::InvalidInput,
-            "more than one extension provides a multisig backend",
-        ));
-    }
-    Ok(first)
 }
 
 /// The code for a client that could not be opened, joined or recovered.

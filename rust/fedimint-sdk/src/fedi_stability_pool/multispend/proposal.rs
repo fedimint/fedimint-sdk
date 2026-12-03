@@ -1,4 +1,4 @@
-//! Paying out of a multisig account: proposals, approvals, and what an execution checks before
+//! Paying out of a multispend account: proposals, approvals, and what an execution checks before
 //! the federation sees it.
 
 use std::collections::BTreeMap;
@@ -7,11 +7,13 @@ use fedimint_core::bitcoin::hashes::{Hash, HashEngine, sha256};
 use fedimint_core::config;
 use fedimint_core::encoding::{Decodable, Encodable};
 use fedimint_core::module::registry::ModuleDecoderRegistry;
-use fedimint_core::secp256k1::{Message, PublicKey, SECP256K1, schnorr};
+use fedimint_core::secp256k1::{Keypair, Message, PublicKey, SECP256K1, schnorr};
+use stability_pool_common::{
+    AccountType, BtcTransferRequest, SignedBtcTransferRequest, TransferRequestId,
+};
 
-use super::account::{AmountWire, PolicyWire};
 use crate::{
-    Error, ErrorCode, FederationId, MemberKey, MultisigAccount, MultisigAccountId, MultisigAmount,
+    Amount, Error, ErrorCode, FederationId, MemberKey, MultispendAccount, MultispendAccountId,
     Policy, Result,
 };
 
@@ -20,22 +22,23 @@ const PROPOSAL_PREFIX: &str = "msproposal";
 /// What a printed approval starts with.
 const APPROVAL_PREFIX: &str = "msapproval";
 /// What a proposal's digest starts with, so that the signature over it is good for nothing else.
-const PROPOSAL_DOMAIN: &[u8] = b"fedimint-sdk multisig proposal";
-/// The encoding version this build writes, and the newest it reads.
+const PROPOSAL_DOMAIN: &[u8] = b"fedimint-sdk multispend proposal";
+/// The encoding version this build writes, and the only one it reads.
 ///
 /// The first byte of every encoded proposal and approval. Proposals and approvals travel between
 /// members whose applications may run different versions of this crate, so a version this build
-/// does not know is refused with a message that says so, rather than misread.
-const VERSION: u8 = 1;
-
-/// A payment out of a multisig account, waiting for its members' approvals.
+/// does not know is refused with a message that says so, rather than misread. Version 1 carried
+/// a module kind and opaque payloads in their place, and an amount and a policy that the payout
+/// request now says itself.
+const VERSION: u8 = 2;
+/// A payment out of a multispend account, waiting for its members' approvals.
 ///
-/// Made by [`Multisig::propose`](crate::Multisig::propose), which pays the proposing member, and
+/// Made by [`Multispend::propose`](crate::Multispend::propose), which pays the proposing member, and
 /// handed to the other members over whatever channel the application has: its own server, a chat,
 /// a QR code. Each member who agrees answers with an [`Approval`] from
-/// [`Multisig::approve`](crate::Multisig::approve), and once the account's threshold is met anyone
+/// [`Multispend::approve`](crate::Multispend::approve), and once the account's threshold is met anyone
 /// holding the proposal and the approvals executes it with
-/// [`Multisig::execute`](crate::Multisig::execute).
+/// [`Multispend::execute`](crate::Multispend::execute).
 ///
 /// Nothing here is trusted on its word: the channel can be anyone's. The member who made a
 /// proposal signs it, and the payment goes to that member, its [`proposer`](Proposal::proposer).
@@ -59,13 +62,12 @@ pub struct Proposal {
     digest: sha256::Hash,
     /// The federation it pays out on.
     federation: config::FederationId,
-    /// The module kind of the backend that made it, which is the only one that can execute it.
-    module: String,
-    account: MultisigAccount,
-    amount: MultisigAmount,
+    /// The account the request pays out of, as the facade names it.
+    account: MultispendAccount,
     proposer: MemberKey,
-    /// What the backend needs signed, opaque to this crate.
-    payload: Vec<u8>,
+    /// The stability pool's request to pay out of the account to the proposer's payout account:
+    /// what every approving member signs, and what the federation executes.
+    request: BtcTransferRequest,
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -75,8 +77,8 @@ impl Proposal {
     /// # Errors
     ///
     /// [`InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value, for one that is not
-    /// signed by a member of its account, and for one written by a newer version of this SDK than
-    /// this one reads.
+    /// signed by a member of its account, and for one written by another version of this SDK's
+    /// encoding than the one this one reads.
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn parse(proposal: String) -> Result<Proposal> {
         proposal.parse()
@@ -84,14 +86,14 @@ impl Proposal {
 
     /// The federation the payment is made on.
     ///
-    /// [`Multisig::approve`](crate::Multisig::approve) and
-    /// [`Multisig::execute`](crate::Multisig::execute) refuse a proposal made on another one.
+    /// [`Multispend::approve`](crate::Multispend::approve) and
+    /// [`Multispend::execute`](crate::Multispend::execute) refuse a proposal made on another one.
     pub fn federation(&self) -> FederationId {
         FederationId::from_upstream(self.federation)
     }
 
     /// The id of the account the payment comes out of.
-    pub fn account_id(&self) -> MultisigAccountId {
+    pub fn account_id(&self) -> MultispendAccountId {
         self.account.id()
     }
 
@@ -100,9 +102,9 @@ impl Proposal {
         self.account.policy()
     }
 
-    /// How much the payment is for, in the account's denomination.
-    pub fn amount(&self) -> MultisigAmount {
-        self.amount.clone()
+    /// How much the payment is for.
+    pub fn amount(&self) -> Amount {
+        Amount::from_msats(self.request.amount().msats)
     }
 
     /// The member who made the proposal, and who the payment goes to.
@@ -122,73 +124,73 @@ impl Proposal {
 
 impl Proposal {
     /// The account the payment comes out of.
-    pub fn account(&self) -> MultisigAccount {
+    pub fn account(&self) -> MultispendAccount {
         self.account.clone()
     }
 
-    /// What `proposer` signs to propose paying `amount` out of `account` on `federation` through
-    /// `module`, with `payload`.
+    /// What `proposer` signs to propose `request` on `federation`.
     pub(crate) fn digest_of(
         federation: config::FederationId,
-        module: &str,
-        account: &MultisigAccount,
-        amount: &MultisigAmount,
         proposer: MemberKey,
-        payload: &[u8],
+        request: &BtcTransferRequest,
     ) -> sha256::Hash {
-        ProposalBody::new(federation, module, account, amount, proposer, payload).digest()
+        ProposalBody::new(federation, proposer, request).digest()
     }
 
     /// The proposal `proposer` signed with `signature`, encoded once here.
     ///
     /// # Errors
     ///
-    /// [`InvalidInput`](crate::ErrorCode::InvalidInput) when `proposer` is not a member of
-    /// `account`, or `signature` is not theirs over the proposal.
+    /// [`InvalidInput`](crate::ErrorCode::InvalidInput) when `request` does not pay out of a
+    /// multispend account, `proposer` is not a member of that account, or `signature` is not
+    /// theirs over the proposal.
     pub(crate) fn signed(
         federation: config::FederationId,
-        module: String,
-        account: MultisigAccount,
-        amount: MultisigAmount,
         proposer: MemberKey,
-        payload: Vec<u8>,
+        request: BtcTransferRequest,
         signature: schnorr::Signature,
     ) -> Result<Proposal> {
-        let body = ProposalBody::new(federation, &module, &account, &amount, proposer, &payload);
-        let digest = body.digest();
-        check_proposer(&account, proposer, digest, &signature)?;
+        let body = ProposalBody::new(federation, proposer, &request);
         let mut encoded = vec![VERSION];
-        encoded.extend(ProposalWire { body, signature }.consensus_encode_to_vec());
+        encoded.extend(
+            ProposalWire {
+                body: body.clone(),
+                signature,
+            }
+            .consensus_encode_to_vec(),
+        );
+        Proposal::checked(encoded, body, &signature)
+    }
+
+    /// The proposal `encoded` is, once `body` passes every check and `signature` is its
+    /// proposer's.
+    fn checked(
+        encoded: Vec<u8>,
+        body: ProposalBody,
+        signature: &schnorr::Signature,
+    ) -> Result<Proposal> {
+        let digest = body.digest();
+        let account = account_paid_out_of(&body.request)?;
+        let proposer = MemberKey::from_upstream(body.proposer);
+        check_proposer(&account, proposer, digest, signature)?;
         Ok(Proposal {
             encoded,
             digest,
-            federation,
-            module,
+            federation: body.federation,
             account,
-            amount,
             proposer,
-            payload,
+            request: body.request,
         })
     }
 
-    /// The module kind of the backend that made this proposal.
-    pub(crate) fn module(&self) -> &str {
-        &self.module
+    /// The stability pool's request this proposal pays out with.
+    pub(crate) fn request(&self) -> &BtcTransferRequest {
+        &self.request
     }
 
     /// What an approval names this proposal by.
     pub(crate) fn digest(&self) -> sha256::Hash {
         self.digest
-    }
-}
-
-#[cfg(feature = "extension-api")]
-#[cfg_attr(docsrs, doc(cfg(feature = "extension-api")))]
-impl Proposal {
-    /// What the [`MultisigBackend`](crate::MultisigBackend) that made this proposal put in it,
-    /// from [`MultisigBackend::propose`](crate::MultisigBackend::propose).
-    pub fn payload(&self) -> Vec<u8> {
-        self.payload.clone()
     }
 }
 
@@ -206,39 +208,25 @@ impl core::str::FromStr for Proposal {
 
     /// Parses a proposal from its printed form. Returns
     /// [`ErrorCode::InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value, for one
-    /// that is not signed by a member of its account, and for one written by a newer version of
-    /// this SDK.
+    /// that is not signed by a member of its account, and for one written in another version of
+    /// the encoding.
     fn from_str(s: &str) -> Result<Proposal> {
         let encoded = decode("proposal", PROPOSAL_PREFIX, s)?;
         let ProposalWire { body, signature } = decode_wire("proposal", &encoded)?;
-        let digest = body.digest();
-        let account = MultisigAccount::derive(&Policy::try_from(body.policy)?)?;
-        let amount = MultisigAmount::try_from(body.amount)?;
-        check_amount(&account, &amount)?;
-        let proposer = MemberKey::from_upstream(body.proposer);
-        check_proposer(&account, proposer, digest, &signature)?;
-        Ok(Proposal {
-            encoded,
-            digest,
-            federation: body.federation,
-            module: body.module,
-            account,
-            amount,
-            proposer,
-            payload: body.payload,
-        })
+        Proposal::checked(encoded, body, &signature)
     }
 }
 
 /// One member's approval of a [`Proposal`].
 ///
-/// Made by [`Multisig::approve`](crate::Multisig::approve) and handed back to whoever collects
-/// approvals for [`Multisig::execute`](crate::Multisig::execute). It approves exactly one
-/// proposal, and carries the member's signature over it.
+/// Made by [`Multispend::approve`](crate::Multispend::approve) and handed back to whoever collects
+/// approvals for [`Multispend::execute`](crate::Multispend::execute). It approves exactly one
+/// proposal, and carries the member's signature over its payout request.
 ///
 /// It round-trips through [`Display`](core::fmt::Display) and [`FromStr`](core::str::FromStr), as
 /// `msapproval` followed by lowercase base32. The parse checks the structure, not the signature:
-/// that is the federation's job.
+/// [`Multispend::execute`](crate::Multispend::execute) checks it against the proposal, and the
+/// federation after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
 pub struct Approval {
@@ -247,8 +235,9 @@ pub struct Approval {
     /// The digest of the proposal this approves.
     proposal: sha256::Hash,
     member: MemberKey,
-    /// The backend's signature, opaque to this crate.
-    payload: Vec<u8>,
+    /// The member's BIP-340 signature over the proposal's payout request, as the stability pool
+    /// checks it.
+    signature: schnorr::Signature,
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -258,7 +247,7 @@ impl Approval {
     /// # Errors
     ///
     /// [`InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value, and for one
-    /// written by a newer version of this SDK than this one reads.
+    /// written in another version of this SDK's encoding than the one this one reads.
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn parse(approval: String) -> Result<Approval> {
         approval.parse()
@@ -282,11 +271,15 @@ impl Approval {
 
 impl Approval {
     /// `member`'s approval of the proposal `proposal` is the digest of, encoded once here.
-    pub(crate) fn new(proposal: sha256::Hash, member: MemberKey, payload: Vec<u8>) -> Approval {
+    pub(crate) fn new(
+        proposal: sha256::Hash,
+        member: MemberKey,
+        signature: schnorr::Signature,
+    ) -> Approval {
         let wire = ApprovalWire {
             proposal,
             member: member.upstream(),
-            payload: payload.clone(),
+            signature,
         };
         let mut encoded = vec![VERSION];
         encoded.extend(wire.consensus_encode_to_vec());
@@ -294,28 +287,13 @@ impl Approval {
             encoded,
             proposal,
             member,
-            payload,
+            signature,
         }
     }
-}
 
-#[cfg(feature = "extension-api")]
-#[cfg_attr(docsrs, doc(cfg(feature = "extension-api")))]
-impl Approval {
-    /// `member`'s approval of `proposal`, carrying `payload`.
-    ///
-    /// For a backend that receives approvals some other way than through this crate, and has to
-    /// hand them to [`Multisig::execute`](crate::Multisig::execute). What
-    /// [`Multisig::approve`](crate::Multisig::approve) makes is built the same way, with what
-    /// [`MultisigBackend::approve`](crate::MultisigBackend::approve) returns as the payload.
-    pub fn from_parts(proposal: &Proposal, member: MemberKey, payload: Vec<u8>) -> Approval {
-        Approval::new(proposal.digest(), member, payload)
-    }
-
-    /// What the [`MultisigBackend`](crate::MultisigBackend) put in this approval, from
-    /// [`MultisigBackend::approve`](crate::MultisigBackend::approve).
-    pub fn payload(&self) -> Vec<u8> {
-        self.payload.clone()
+    /// The member's signature over the proposal's payout request.
+    pub(crate) fn signature(&self) -> schnorr::Signature {
+        self.signature
     }
 }
 
@@ -333,7 +311,7 @@ impl core::str::FromStr for Approval {
 
     /// Parses an approval from its printed form. Returns
     /// [`ErrorCode::InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value, and for
-    /// one written by a newer version of this SDK.
+    /// one written in another version of the encoding.
     fn from_str(s: &str) -> Result<Approval> {
         let encoded = decode("approval", APPROVAL_PREFIX, s)?;
         let wire: ApprovalWire = decode_wire("approval", &encoded)?;
@@ -341,32 +319,56 @@ impl core::str::FromStr for Approval {
             encoded,
             proposal: wire.proposal,
             member: MemberKey::from_upstream(wire.member),
-            payload: wire.payload,
+            signature: wire.signature,
         })
     }
 }
 
-/// Refuses paying out nothing, or an amount in a different denomination from the account's.
-pub(crate) fn check_amount(account: &MultisigAccount, amount: &MultisigAmount) -> Result<()> {
-    if amount.denomination() != account.denomination() {
+/// The multispend account `request` pays out of, or the refusal that says why it pays out of none.
+///
+/// Decoding a request checks the accounts' own invariants but not what the module's constructor
+/// checks of a payout, so those are checked here: both accounts hold bitcoin, the payment leaves
+/// the account, and it is for something.
+fn account_paid_out_of(request: &BtcTransferRequest) -> Result<MultispendAccount> {
+    let from = request.from();
+    if from.acc_type() != AccountType::BtcDepositor
+        || request.to().acc_type() != AccountType::BtcDepositor
+    {
         return Err(Error::new(
             ErrorCode::InvalidInput,
-            "the amount is not in the account's denomination",
+            "the proposal's payout request is not between bitcoin accounts",
         ));
     }
-    if amount.is_zero() {
+    if *request.to() == from.id() {
+        return Err(Error::new(
+            ErrorCode::InvalidInput,
+            "the proposal's payout request pays the account back into itself",
+        ));
+    }
+    if request.amount() == fedimint_core::Amount::ZERO {
         return Err(Error::new(
             ErrorCode::InvalidInput,
             "cannot pay out nothing",
         ));
     }
-    Ok(())
+    let threshold = u32::try_from(from.threshold()).map_err(|_| {
+        Error::new(
+            ErrorCode::InvalidInput,
+            "the proposal's account has an impossible threshold",
+        )
+    })?;
+    let members = from
+        .pub_keys()
+        .copied()
+        .map(MemberKey::from_upstream)
+        .collect();
+    MultispendAccount::derive(&Policy::new(members, threshold))
 }
 
 /// Refuses a proposal whose proposer is not a member of `account`, or did not sign `digest` with
 /// `signature`.
 fn check_proposer(
-    account: &MultisigAccount,
+    account: &MultispendAccount,
     proposer: MemberKey,
     digest: sha256::Hash,
     signature: &schnorr::Signature,
@@ -395,11 +397,11 @@ fn check_proposer(
 /// The approvals that let `proposal` be executed, one per member, or the refusal that says why
 /// they do not.
 ///
-/// Checked here, once, for every backend: each approval is for this proposal and from a member of
+/// Checked here, before anything is signed or sent: each approval is for this proposal and from a member of
 /// its account, and there are as many distinct members as the threshold asks for. A member's
 /// second approval is dropped rather than refused, since collecting the same one twice is an
-/// ordinary thing for a relay to do. The signatures are the backend's to check, and the
-/// federation's after it.
+/// ordinary thing for a relay to do. The signatures are checked when the payout is signed, and by the
+/// federation after that.
 pub(crate) fn approvals_for(proposal: &Proposal, approvals: &[Approval]) -> Result<Vec<Approval>> {
     let mut by_member = BTreeMap::new();
     for approval in approvals {
@@ -433,6 +435,41 @@ pub(crate) fn approvals_for(proposal: &Proposal, approvals: &[Approval]) -> Resu
     Ok(by_member.into_values().collect())
 }
 
+/// `key`'s signature over `request`, as the stability pool checks a member's approval.
+pub(crate) fn sign_request(key: &Keypair, request: &BtcTransferRequest) -> schnorr::Signature {
+    key.sign_schnorr(Message::from(&TransferRequestId::from(request)))
+}
+
+/// `proposal`'s request signed with `approvals`, each filed under the index of its member's key
+/// in the stability pool's account.
+pub(crate) fn signed_request(
+    proposal: &Proposal,
+    approvals: &[Approval],
+) -> Result<SignedBtcTransferRequest> {
+    let request = proposal.request();
+    let mut signatures = BTreeMap::new();
+    for approval in approvals {
+        let key = approval.member().upstream();
+        let index = request
+            .from()
+            .pub_keys()
+            .position(|member| *member == key)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorCode::InvalidInput,
+                    "an approval is not from one of the account's members",
+                )
+            })?;
+        signatures.insert(index as u64, approval.signature());
+    }
+    SignedBtcTransferRequest::new(request.clone(), signatures).map_err(|err| {
+        Error::new(
+            ErrorCode::InvalidInput,
+            format!("the approvals do not sign the payout: {err}"),
+        )
+    })
+}
+
 /// A proposal as it is encoded, after the version byte.
 #[derive(Debug, Clone, PartialEq, Eq, Encodable, Decodable)]
 struct ProposalWire {
@@ -445,29 +482,20 @@ struct ProposalWire {
 #[derive(Debug, Clone, PartialEq, Eq, Encodable, Decodable)]
 struct ProposalBody {
     federation: config::FederationId,
-    module: String,
-    policy: PolicyWire,
-    amount: AmountWire,
     proposer: PublicKey,
-    payload: Vec<u8>,
+    request: BtcTransferRequest,
 }
 
 impl ProposalBody {
     fn new(
         federation: config::FederationId,
-        module: &str,
-        account: &MultisigAccount,
-        amount: &MultisigAmount,
         proposer: MemberKey,
-        payload: &[u8],
+        request: &BtcTransferRequest,
     ) -> ProposalBody {
         ProposalBody {
             federation,
-            module: module.to_owned(),
-            policy: PolicyWire::from(&account.policy()),
-            amount: AmountWire::from(amount),
             proposer: proposer.upstream(),
-            payload: payload.to_vec(),
+            request: request.clone(),
         }
     }
 
@@ -487,7 +515,7 @@ impl ProposalBody {
 struct ApprovalWire {
     proposal: sha256::Hash,
     member: PublicKey,
-    payload: Vec<u8>,
+    signature: schnorr::Signature,
 }
 
 /// The bytes a printed `what` carries, version byte first, once the prefix is checked.
@@ -495,7 +523,7 @@ fn decode(what: &str, prefix: &str, s: &str) -> Result<Vec<u8>> {
     let encoded = fedimint_core::base32::decode_prefixed_bytes(prefix, s.trim()).map_err(|_| {
         Error::new(
             ErrorCode::InvalidInput,
-            format!("not a multisig {what}: it has to start with {prefix} and be base32"),
+            format!("not a multispend {what}: it has to start with {prefix} and be base32"),
         )
     })?;
     match encoded.first() {
@@ -503,13 +531,13 @@ fn decode(what: &str, prefix: &str, s: &str) -> Result<Vec<u8>> {
         Some(version) => Err(Error::new(
             ErrorCode::InvalidInput,
             format!(
-                "this multisig {what} is in version {version} of its encoding, and this SDK reads \
-                 up to {VERSION}"
+                "this multispend {what} is in version {version} of its encoding, and this SDK reads \
+                 version {VERSION}"
             ),
         )),
         None => Err(Error::new(
             ErrorCode::InvalidInput,
-            format!("this multisig {what} is empty"),
+            format!("this multispend {what} is empty"),
         )),
     }
 }
@@ -526,9 +554,47 @@ where
     .map_err(|err| {
         Error::new(
             ErrorCode::InvalidInput,
-            format!("this multisig {what} is malformed: {err}"),
+            format!("this multispend {what} is malformed: {err}"),
         )
     })
+}
+
+/// The first test member's proposal to pay `msats` out of the test members' 2-of-3 account to an
+/// account of its own, made on `federation`.
+#[cfg(test)]
+pub(crate) fn test_proposal_on(federation: config::FederationId, msats: u64) -> Proposal {
+    let [pair, ..] = super::account::test_keypairs();
+    let proposer = MemberKey::from_upstream(pair.public_key());
+    let request = test_request(msats);
+    let digest = Proposal::digest_of(federation, proposer, &request);
+    let signature = pair.sign_schnorr(Message::from_digest(digest.to_byte_array()));
+    Proposal::signed(federation, proposer, request, signature).expect("a member's own proposal")
+}
+
+/// [`test_proposal_on`] the dummy federation, which the tests' facade runs on.
+#[cfg(test)]
+pub(crate) fn test_proposal(msats: u64) -> Proposal {
+    test_proposal_on(config::FederationId::dummy(), msats)
+}
+
+/// A request to pay `msats` out of the test members' 2-of-3 account to the first member's own
+/// account.
+#[cfg(test)]
+fn test_request(msats: u64) -> BtcTransferRequest {
+    let [a, b, c] = super::account::test_keys();
+    let account =
+        MultispendAccount::derive(&Policy::new(vec![a, b, c], 2)).expect("a valid policy");
+    let from = account.module_account().expect("a valid account");
+    let to = stability_pool_common::Account::single(a.upstream(), AccountType::BtcDepositor);
+    BtcTransferRequest::new(
+        7,
+        from,
+        fedimint_core::Amount::from_msats(msats),
+        to.id(),
+        vec![],
+        100,
+    )
+    .expect("a valid request")
 }
 
 #[cfg(test)]

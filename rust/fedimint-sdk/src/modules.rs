@@ -30,52 +30,10 @@ pub(crate) fn module_inits() -> ClientModuleInitRegistry {
     inits.attach(fedimint_mintv2_client::MintClientInit);
     inits.attach(fedimint_wallet_client::WalletClientInit::default());
     inits.attach(fedimint_walletv2_client::WalletClientInit);
+    // Fedi's stability pool, which the multispend facade runs on.
+    #[cfg(feature = "fedi-stability-pool")]
+    inits.attach(stability_pool_client::StabilityPoolClientInit::default());
     inits
-}
-
-/// [`module_inits`] with every module the extensions add, or the refusal that names a kind added
-/// twice.
-#[cfg(feature = "extension-api")]
-pub(crate) fn module_inits_with(
-    extensions: &[std::sync::Arc<dyn crate::Extension>],
-) -> Result<ClientModuleInitRegistry> {
-    let mut inits = module_inits();
-    for extension in extensions {
-        inits = with_new_kinds(&inits, extension.module_inits())?;
-    }
-    Ok(inits)
-}
-
-/// `inits` with each of `added`, or the refusal that names the first kind `inits` already has.
-///
-/// A new registry rather than `ModuleInitRegistry::attach` on this one, for two reasons:
-/// `attach` panics on a duplicate kind, which a release build turns into an abort, and it wants
-/// the init `Send + Sync`, which a `DynClientModuleInit` is not on wasm.
-#[cfg(feature = "extension-api")]
-fn with_new_kinds(
-    inits: &ClientModuleInitRegistry,
-    added: Vec<fedimint_client::module_init::DynClientModuleInit>,
-) -> Result<ClientModuleInitRegistry> {
-    use fedimint_client::module_init::DynClientModuleInit;
-    use fedimint_core::core::ModuleKind;
-    use fedimint_core::module::IDynCommonModuleInit;
-
-    fn kind_of(init: &DynClientModuleInit) -> ModuleKind {
-        AsRef::<dyn IDynCommonModuleInit + Send + Sync>::as_ref(init).module_kind()
-    }
-
-    let mut all: Vec<DynClientModuleInit> = inits.iter().map(|(_, init)| init.clone()).collect();
-    for init in added {
-        let kind = kind_of(&init);
-        if all.iter().any(|present| kind_of(present) == kind) {
-            return Err(Error::new(
-                ErrorCode::InvalidInput,
-                format!("an extension adds the module kind {kind}, which is already registered"),
-            ));
-        }
-        all.push(init);
-    }
-    Ok(ModuleInitRegistry::from(all))
 }
 
 /// The one connector registry an instance shares with every federation it opens.
@@ -151,10 +109,8 @@ pub(crate) fn capabilities_of(kinds: &[String]) -> Capabilities {
         ecash: has("mint") || has("mintv2"),
         lightning: has("ln") || has("lnv2"),
         onchain: has("wallet") || has("walletv2"),
-        // A multisig module is never one this crate ships; whether one serves this federation
-        // is `FederationInner::multisig_backend`'s answer, not the configuration's.
-        #[cfg(feature = "multisig")]
-        multisig: false,
+        #[cfg(feature = "fedi-stability-pool")]
+        fedi_stability_pool: has(crate::fedi_stability_pool::MODULE_KIND),
     }
 }
 
