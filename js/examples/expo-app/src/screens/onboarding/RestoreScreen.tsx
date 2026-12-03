@@ -17,18 +17,25 @@ import { Screen } from '../../components/Surfaces'
 import { Metrics, Palette, Typeface } from '../../theme/tokens'
 
 /**
- * The phrase lengths BIP-39 defines, all of which the SDK accepts. The picker offers the two in
- * common use; a pasted phrase of any of these lengths resizes the grid to fit it. The SDK still
- * does the real validation, checksum included.
+ * The phrase lengths BIP-39 defines, all of which the SDK accepts, so a paper backup of any of
+ * them can be typed in. The SDK still does the real validation, checksum included.
  */
-const validWordCounts = new Set([12, 15, 18, 21, 24])
+const wordCounts = [12, 15, 18, 21, 24]
+const validWordCounts = new Set(wordCounts)
 
 /**
  * 11 Restore: takes a recovery phrase and opens the wallet it belongs to. With `replaced`, the
  * same screen from the wallet's menu: it replaces the open wallet instead, after a confirmation,
- * and calls `replaced` once the new one is open.
+ * and calls `replaced` once the new one is open. With `stuck`, it replaces a stored wallet that
+ * will not open.
  */
-export function RestoreScreen({ replaced }: { replaced?: () => void }) {
+export function RestoreScreen({
+  replaced,
+  stuck = false,
+}: {
+  replaced?: () => void
+  stuck?: boolean
+}) {
   const state = useDemo()
   const replacing = replaced !== undefined
   // A failure is about one visit, as onboarding clears Restore's on the way out.
@@ -46,7 +53,7 @@ export function RestoreScreen({ replaced }: { replaced?: () => void }) {
   const update = (next: string[]) => {
     setWords(next)
     // Replacing hands its words over on the press: the open wallet's model keeps no copy.
-    if (!replacing) model.setRestoreWords(next.join(' '))
+    if (!replacing && !stuck) model.setRestoreWords(next.join(' '))
   }
 
   /** Keeps the words already typed, dropping only those past the new length. */
@@ -93,6 +100,21 @@ export function RestoreScreen({ replaced }: { replaced?: () => void }) {
           disabled={!complete || attaching || state.replacing}
           onPress={() => {
             inputs.current.forEach((input) => input?.blur())
+            if (stuck) {
+              Alert.alert(
+                'Restore over this wallet?',
+                "The wallet that won't open is deleted from this device once this one opens. Continue only if this is its recovery phrase, or you no longer need it.",
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Restore',
+                    style: 'destructive',
+                    onPress: () => model.restoreStuckWallet(words),
+                  },
+                ],
+              )
+              return
+            }
             if (!replacing) {
               model.openWallet()
               return
@@ -134,15 +156,18 @@ export function RestoreScreen({ replaced }: { replaced?: () => void }) {
       <Text style={[Typeface.callout, { color: Palette.muted }]}>
         {replacing
           ? `Type the ${words.length} words in order. The wallet open now is deleted from this device and this one opens in its place. Join its federations again to recover their funds.`
-          : `Type the ${words.length} words in order. Restoring starts recovery for every federation you join.`}
+          : stuck
+            ? `Type the ${words.length} words in order. This wallet opens in place of the one that won't. Join its federations again with their invite links to recover their funds.`
+            : `Type the ${words.length} words in order. Restoring starts recovery for every federation you join.`}
       </Text>
       <View style={styles.picker}>
-        {[12, 24].map((count) => {
+        {wordCounts.map((count) => {
           const selected = words.length === count
           return (
             <Pressable
               key={count}
               accessibilityRole="button"
+              accessibilityLabel={`${count} words`}
               accessibilityState={{ selected }}
               onPress={() => {
                 update(resized(words, count))
@@ -161,7 +186,7 @@ export function RestoreScreen({ replaced }: { replaced?: () => void }) {
                   { color: selected ? '#FFFFFF' : Palette.ink },
                 ]}
               >
-                {count} words
+                {count}
               </Text>
             </Pressable>
           )
@@ -215,7 +240,7 @@ export function RestoreScreen({ replaced }: { replaced?: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  picker: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  picker: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
   chip: {
     paddingHorizontal: 16,
     height: 36,

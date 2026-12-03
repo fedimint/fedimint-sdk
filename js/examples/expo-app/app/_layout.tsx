@@ -12,7 +12,7 @@ import { model, useDemo } from '../src/model/DemoModel'
 import { FedimintLogoOnDark } from '../src/components/Brand'
 import { Button } from '../src/components/Buttons'
 import { reason } from '../src/model/errors'
-import { theme } from '../src/navigation/options'
+import { stackOptions, theme } from '../src/navigation/options'
 import { Metrics, Palette, Typeface } from '../src/theme/tokens'
 
 /**
@@ -22,9 +22,11 @@ import { Metrics, Palette, Typeface } from '../src/theme/tokens'
 function LaunchScreen({
   failure,
   retry,
+  restore,
 }: {
   failure?: string
   retry: () => void
+  restore?: () => void
 }) {
   return (
     <View style={styles.launch}>
@@ -33,16 +35,24 @@ function LaunchScreen({
         <ActivityIndicator color="#FFFFFF" />
       ) : (
         <View style={styles.launchFailure}>
-          <Text
-            selectable
-            style={[
-              Typeface.callout,
-              { color: '#FFFFFF', textAlign: 'center' },
-            ]}
-          >
+          <Text selectable style={[Typeface.callout, styles.onDark]}>
             {failure}
           </Text>
           <Button title="Try again" kind="primaryOnDark" onPress={retry} />
+          {restore && (
+            <>
+              <Button
+                title="Restore from recovery phrase"
+                kind="secondaryOnDark"
+                onPress={restore}
+              />
+              <Text style={[Typeface.footnote, styles.onDark, styles.hint]}>
+                Restore only if you have its recovery phrase and the invite
+                links of the federations it joined: the phrase brings the wallet
+                back, and joining those federations again recovers their funds.
+              </Text>
+            </>
+          )}
         </View>
       )}
     </View>
@@ -72,7 +82,7 @@ export default function RootLayout() {
         // Never a phrase: on Android, words from a Restore abandoned before the back button
         // closed the app outlive the remount, and would turn this reopen into a restore.
         model.setRestoreWords('')
-        model.openWallet()
+        model.openWallet(true)
       },
       (error) => setLaunchFailure(reason(error)),
     )
@@ -80,32 +90,53 @@ export default function RootLayout() {
 
   useEffect(() => {
     // On Android the back button remounts the root while the JS runtime and its open wallet
-    // carry on: opening that wallet again would be refused as storage in use.
-    if (model.getState().hasSdk) return
+    // carry on: opening that wallet again would be refused as storage in use. A Restore up over
+    // a stuck wallet carries on too: a launch would undo it midway.
+    const { hasSdk, restoringStuck } = model.getState()
+    if (hasSdk || restoringStuck) return
     launch()
   }, [launch])
 
   useEffect(() => {
-    // A reopen that failed falls back to onboarding, where its reason is shown.
+    // An open from onboarding that a remount carried over, and that failed: back to onboarding.
     if (!attaching && !state.hasSdk && reopening) setReopening(false)
   }, [attaching, state.hasSdk, reopening])
 
   const backingUp =
     state.hasSdk && state.walletOrigin === 'created' && !state.backedUp
-  // A replace's old wallet is not back: nothing may be created over the spot it returns to.
-  const leftOver = !state.hasSdk && state.replaceLeftOver !== undefined
-  const onboarding = !state.hasSdk && reopening === false && !leftOver
+  // A stored wallet out of place or not opening: onboarding would only meet it.
+  const stuck =
+    state.replaceLeftOver ??
+    (state.reopenFailure &&
+      `Your wallet is still on this device, but it couldn't be opened.\n\n${state.reopenFailure}`)
+  const held = !state.hasSdk && stuck !== undefined
+  const onboarding = !state.hasSdk && reopening === false && !held
+  const restoringStuck = held && state.restoringStuck
 
   return (
     <ThemeProvider value={theme}>
       <StatusBar barStyle={state.hasSdk ? 'dark-content' : 'light-content'} />
-      {leftOver || (!state.hasSdk && reopening !== false) ? (
+      {!restoringStuck && (held || (!state.hasSdk && reopening !== false)) ? (
         <LaunchScreen
-          failure={state.replaceLeftOver ?? launchFailure}
+          failure={stuck ?? launchFailure}
           retry={launch}
+          // Only over a wallet that will not open, once a Try again has failed too.
+          restore={
+            state.replaceLeftOver === undefined &&
+            state.reopenFailure !== undefined &&
+            state.reopenTries >= 2
+              ? () => model.startStuckRestore()
+              : undefined
+          }
         />
       ) : (
         <Stack screenOptions={{ headerShown: false, animation: 'none' }}>
+          <Stack.Protected guard={restoringStuck}>
+            <Stack.Screen
+              name="restore-wallet"
+              options={{ ...stackOptions, headerShown: true, title: 'Restore' }}
+            />
+          </Stack.Protected>
           <Stack.Protected guard={onboarding}>
             <Stack.Screen name="(onboarding)" />
           </Stack.Protected>
@@ -134,4 +165,6 @@ const styles = StyleSheet.create({
     gap: Metrics.gap,
     paddingHorizontal: Metrics.screenPadding,
   },
+  onDark: { color: '#FFFFFF', textAlign: 'center' },
+  hint: { opacity: 0.75 },
 })
