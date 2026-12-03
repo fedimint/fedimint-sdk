@@ -362,6 +362,10 @@ jobs:
         # All three add fields and methods to the same types, so they are compiled together too.
         run: cargo clippy --locked --lib --features uniffi,extension-api,multisig -- -D warnings
 
+      - name: 'Check clippy (uniffi and full features)'
+        # What the full flavor of the Android SDK and the React Native packages is built from.
+        run: cargo clippy --locked --lib --features uniffi,full -- -D warnings
+
       - name: 'Check docs'
         run: cargo doc --no-deps --locked
         env:
@@ -388,6 +392,10 @@ jobs:
         run: >-
           cargo check --locked --target wasm32-unknown-unknown
           --features uniffi,extension-api,multisig
+
+      - name: 'Check wasm (uniffi and full features)'
+        # What the full flavor of the web SDK is built from.
+        run: cargo check --locked --target wasm32-unknown-unknown --features uniffi,full
 
   # The one check of this workflow for branch protection to require. It runs on
   # every pull request and merge group whatever they touched, so the check

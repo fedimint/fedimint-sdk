@@ -3,8 +3,8 @@
 # Packs `@fedimint/react-native-bindings` and `@fedimint/react-native` into the tarballs a
 # release publishes, and refuses tarballs that are not fit to publish.
 #
-#   scripts/react-native-sdk-pack.sh <version> <out dir>
-#   scripts/react-native-sdk-pack.sh verify <version> <dir>
+#   scripts/react-native-sdk-pack.sh [--full] <version> <out dir>
+#   scripts/react-native-sdk-pack.sh verify [--full] <version> <dir>
 #
 # In the tree both packages are private, which keeps every other way of publishing away from
 # them, and carry the version of their last or next release. A pack writes <version> into both
@@ -26,6 +26,14 @@
 # files an app needs to build and run the native module, and the two packages naming each other
 # at the same version. The release workflow packs with the first form and tests the tarballs it
 # gets back; scripts/sdk-npm-publish.sh publishes them.
+#
+# `--full` packs the full flavor of the bindings (RELEASING.md, "Flavors"), and only that: the
+# bindings package as it is on disk, which for a release holds the libraries built with the
+# crate's `full` feature and the bindings generated from them, under the name
+# `@fedimint/react-native-bindings-full`, as fedimint-react-native-bindings-full-<version>.tgz.
+# The wrapper is the same for both flavors, and an app installs the full bindings under the name
+# of the vanilla ones (npm's `npm:` alias), where the wrapper finds them. `verify --full` checks
+# that one tarball. A pack of one flavor leaves the tarballs of the other in <out dir> alone.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,15 +42,21 @@ BINDINGS_NAME=@fedimint/react-native-bindings
 BINDINGS_DIR=js/react-native/react-native-bindings
 WRAPPER_DIR=js/react-native/react-native
 XCFRAMEWORK=FedimintReactNativeBindingsFramework.xcframework
-# The manifests a pack changes and restores.
+# The manifests a pack changes and restores: the bindings' first. `--full` packs only that one.
 MANIFESTS=("$ROOT/$BINDINGS_DIR/package.json" "$ROOT/$WRAPPER_DIR/package.json")
+# Whether this run is for the full flavor, and what the name of its bindings package and its
+# tarball add to the vanilla ones.
+FULL=0
+SUFFIX=""
+# What the description of the full flavor of the bindings ends with.
+FULL_DESCRIPTION=" (the full flavor, with every optional feature of the SDK)"
 
 # What must be on disk before a pack, relative to the repository, each group with the command
 # that produces it. Without the install there is nothing to run the build with.
 INSTALLED=(js/node_modules)
 INSTALL_COMMAND="pnpm --dir js install"
 # Without these the packages hold no JavaScript, no Expo config plugin and no Android build
-# files for the native module.
+# files for the native module. The bindings' come first: `--full` needs only those.
 BUILT=(
     "$BINDINGS_DIR/lib/module/index.js"
     "$BINDINGS_DIR/plugin/build/index.js"
@@ -244,12 +258,14 @@ tarball_problems() {
 verify() {
     local version="$1" dir="$2" kind name file entries count total=0 line
     local -a required
+    local -a kinds=(bindings wrapper)
+    ((FULL == 0)) || kinds=(bindings)
     [[ -d "$dir" ]] || die "$dir is not a directory; pass the directory the tarballs are in"
     dir="$(cd "$dir" && pwd)"
-    for kind in bindings wrapper; do
+    for kind in "${kinds[@]}"; do
         if [[ "$kind" == bindings ]]; then
-            name="$BINDINGS_NAME"
-            file="fedimint-react-native-bindings-$version.tgz"
+            name="$BINDINGS_NAME$SUFFIX"
+            file="fedimint-react-native-bindings$SUFFIX-$version.tgz"
             required=(
                 "${BINDINGS_LIBRARY_ENTRIES[@]}"
                 "${BINDINGS_BUILD_ENTRIES[@]}"
@@ -261,7 +277,7 @@ verify() {
             required=("${WRAPPER_ENTRIES[@]}")
         fi
         if [[ ! -f "$dir/$file" ]]; then
-            echo "$file: not found in $dir; pack both packages for $version into it" >&2
+            echo "$file: not found in $dir; pack the packages for $version into it" >&2
             total=$((total + 1))
             continue
         fi
@@ -360,7 +376,12 @@ pack() {
     "$VERSION_SCRIPT" check-newer "$version" </dev/null >/dev/null
     need pnpm "run this in the .#android shell (nix develop --accept-flake-config .#android)"
     require_on_disk "$INSTALL_COMMAND" "${INSTALLED[@]}"
-    require_on_disk "$BUILD_COMMAND" "${BUILT[@]}"
+    if ((FULL)); then
+        # Only the bindings are packed, so only theirs have to be built.
+        require_on_disk "$BUILD_COMMAND" "${BUILT[@]:0:3}"
+    else
+        require_on_disk "$BUILD_COMMAND" "${BUILT[@]}"
+    fi
     require_on_disk "$ANDROID_COMMAND" "${ANDROID_LIBRARIES[@]}"
     require_on_disk "$IOS_COMMAND" "${IOS_LIBRARIES[@]}"
     if ((${#MISSING[@]} > 0)); then
@@ -374,48 +395,63 @@ pack() {
 
     mkdir -p "$out"
     out="$(cd "$out" && pwd)"
-    rm -f "$out"/fedimint-react-native-*.tgz
+    if ((FULL)); then
+        rm -f "$out"/fedimint-react-native-bindings-full-[0-9]*.tgz
+    else
+        rm -f "$out"/fedimint-react-native-bindings-[0-9]*.tgz "$out"/fedimint-react-native-[0-9]*.tgz
+    fi
 
     # The originals are copied aside first, so that nothing can leave the tree changed.
     for i in "${!MANIFESTS[@]}"; do
         cp "${MANIFESTS[$i]}" "$SCRATCH/manifest.$i"
     done
     MANIFESTS_SAVED=1
+    # The first manifest is the bindings', which the full flavor renames.
     node -e '
         const fs = require("fs");
-        const [version, ...files] = process.argv.slice(1);
-        for (const file of files) {
+        const [version, bindingsName, description, ...files] = process.argv.slice(1);
+        files.forEach((file, i) => {
             const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
             manifest.version = version;
             delete manifest.private;
+            if (i === 0 && manifest.name !== bindingsName) {
+                manifest.name = bindingsName;
+                manifest.description += description;
+            }
             fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
-        }
-    ' "$version" "${MANIFESTS[@]}"
+        });
+    ' "$version" "$BINDINGS_NAME$SUFFIX" "$FULL_DESCRIPTION" "${MANIFESTS[@]}"
 
     pnpm --dir "$ROOT/$BINDINGS_DIR" pack --pack-destination "$out"
-    pnpm --dir "$ROOT/$WRAPPER_DIR" pack --pack-destination "$out"
+    ((FULL)) || pnpm --dir "$ROOT/$WRAPPER_DIR" pack --pack-destination "$out"
     verify "$version" "$out"
     echo
-    report "$out/fedimint-react-native-bindings-$version.tgz"
-    echo
-    report "$out/fedimint-react-native-$version.tgz"
+    report "$out/fedimint-react-native-bindings$SUFFIX-$version.tgz"
+    if ((FULL == 0)); then
+        echo
+        report "$out/fedimint-react-native-$version.tgz"
+    fi
 }
 
+mode=pack
 if [[ "${1:-}" == verify ]]; then
-    [[ $# -eq 3 ]] || usage
     mode=verify
-elif [[ $# -eq 2 ]]; then
-    mode=pack
-else
-    usage
+    shift
 fi
+if [[ "${1:-}" == --full ]]; then
+    FULL=1
+    SUFFIX=-full
+    MANIFESTS=("${MANIFESTS[0]}")
+    shift
+fi
+[[ $# -eq 2 && "$1" != -* && "$2" != -* ]] || usage
 need node "it checks the manifests"
 need tar "it reads the tarballs"
 SCRATCH="$(mktemp -d)"
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 if [[ "$mode" == verify ]]; then
-    verify "$2" "$3"
+    verify "$1" "$2"
 else
     pack "$1" "$2"
 fi

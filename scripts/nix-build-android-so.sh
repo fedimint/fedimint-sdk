@@ -3,12 +3,15 @@
 # Builds the Android native libraries via Nix and drops them where a binding
 # generator can read them.
 #
-#   scripts/nix-build-android-so.sh [dest-dir] [all|arm64]
-#   ANDROID_TARGETS=arm64 scripts/nix-build-android-so.sh [dest-dir]
+#   scripts/nix-build-android-so.sh [--full] [dest-dir] [all|arm64]
+#   ANDROID_TARGETS=arm64 scripts/nix-build-android-so.sh [--full] [dest-dir]
 #
 #   nix build .#fedimint-sdk-android-jni             (all ABIs, default; cachix-cached)
 #   nix build .#fedimint-sdk-android-jni-arm64-v8a   (arm64, for local ARM64 emulator/device dev)
 #     -> <dest>/<abi>/{libfedimint_sdk,libc++_shared}.so
+#
+# `--full` builds the full flavor instead, `.#fedimint-sdk-full-android-jni` and its arm64
+# twin: the crate's `full` feature as well (RELEASING.md, "Flavors").
 #
 # This is the `.so`-only half — no bindings of any language. It stands on its
 # own because the native library is the input every binding generator shares:
@@ -23,8 +26,13 @@
 # cross-compiles the crate (heavy: rocksdb + aws-lc from C).
 set -euo pipefail
 
+prefix=fedimint-sdk
+if [[ "${1:-}" == --full ]]; then
+  prefix=fedimint-sdk-full
+  shift
+fi
 if (( $# > 2 )); then
-  echo "usage: $0 [dest-dir] [all|arm64]" >&2
+  echo "usage: $0 [--full] [dest-dir] [all|arm64]" >&2
   exit 1
 fi
 
@@ -36,8 +44,8 @@ fi
 TARGETS="${2:-${ANDROID_TARGETS:-all}}"
 
 case "$TARGETS" in
-  all)                        attr="fedimint-sdk-android-jni" ;;
-  arm64|arm64-v8a|arm64-only) attr="fedimint-sdk-android-jni-arm64-v8a" ;;
+  all)                        attr="$prefix-android-jni" ;;
+  arm64|arm64-v8a|arm64-only) attr="$prefix-android-jni-arm64-v8a" ;;
   *)
     echo "unknown targets: $TARGETS (expected all | arm64 | arm64-v8a)" >&2
     exit 1

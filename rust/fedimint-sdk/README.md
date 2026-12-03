@@ -48,8 +48,9 @@ With the `multisig` feature too, an extension can back the `Multisig` facade,
 accounts that a group's members pay out of together, by providing a
 `MultisigBackend`. This crate defines the facade and ships no module behind
 it, so without such an extension `Federation::multisig` is `None`. The
-facade is off by default, and the Kotlin, Swift and JavaScript SDKs built
-from this crate do not carry it.
+facade is off by default. The `full` feature turns it on with every other
+optional feature, and only the full flavor of the Kotlin and JavaScript SDKs
+is built with it (see "Flavors" in [`RELEASING.md`](../../RELEASING.md)).
 
 ## Releases
 

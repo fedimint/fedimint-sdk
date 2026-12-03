@@ -115,10 +115,21 @@ dependencies {
 // signing key too, though any throwaway key will do. That is how to check the
 // POM and the artifact set before a release. A snapshot is signed only if a
 // key is given; Central does not require it.
+//
+// `-PsdkFlavor=full` publishes the full flavor (RELEASING.md, "Flavors") as
+// org.fedimint:sdk-full: the same Kotlin package, built from the native
+// libraries and bindings of the crate's `full` feature, which the release
+// workflow puts in src/main in place of the vanilla ones. The default is
+// `vanilla`, org.fedimint:sdk.
 val snapshotName = providers.gradleProperty("snapshot").orNull
 require(snapshotName == null || Regex("[A-Za-z0-9._-]+").matches(snapshotName)) {
     "-Psnapshot=$snapshotName: use only letters, digits, '.', '_' and '-'"
 }
+val sdkFlavor = providers.gradleProperty("sdkFlavor").orNull ?: "vanilla"
+require(sdkFlavor == "vanilla" || sdkFlavor == "full") {
+    "-PsdkFlavor=$sdkFlavor: use vanilla or full"
+}
+val fullFlavor = sdkFlavor == "full"
 
 mavenPublishing {
     // Only the release variant. The AAR carries jniLibs. The publishing
@@ -148,15 +159,16 @@ mavenPublishing {
 
     coordinates(
         groupId = "org.fedimint",
-        artifactId = "sdk",
+        artifactId = if (fullFlavor) "sdk-full" else "sdk",
         version = snapshotName?.let { "$it-SNAPSHOT" } ?: libs.versions.fedimintSdk.get(),
     )
 
     pom {
-        name.set("Fedimint SDK for Android")
+        name.set("Fedimint SDK for Android" + if (fullFlavor) ", full flavor" else "")
         description.set(
             "Kotlin bindings for Android over fedimint-sdk, the high-level Fedimint client SDK, " +
-                "generated with UniFFI.",
+                "generated with UniFFI." +
+                if (fullFlavor) " The full flavor, with every optional feature of the SDK." else "",
         )
         inceptionYear.set("2024")
         url.set("https://github.com/fedimint/fedimint-sdk")

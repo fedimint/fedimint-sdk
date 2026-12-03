@@ -1,8 +1,8 @@
 name: React Native SDK Release
 
-# This workflow builds, tests and publishes the two React Native packages,
-# @fedimint/react-native-bindings and @fedimint/react-native, to npm. Nothing
-# is published by hand. RELEASING.md, at the repository root, describes the
+# This workflow builds, tests and publishes the React Native packages,
+# @fedimint/react-native-bindings, @fedimint/react-native-bindings-full and
+# @fedimint/react-native, to npm. Nothing is published by hand. RELEASING.md, at the repository root, describes the
 # whole process of a release, and js/react-native/README.md what is specific
 # to these packages.
 #
@@ -20,10 +20,17 @@ name: React Native SDK Release
 # and both are `"private": true`. That keeps every other publishing path in
 # the repository (a stray `pnpm publish -r`) away from them. The tarballs
 # `pack` makes are the exception: they carry the version that `check` read
-# from the tree, and no `private`. Both packages always go out together at
+# from the tree, and no `private`. The packages always go out together at
 # the same version, `X.Y.Z-beta.N` under the `beta` dist-tag and `X.Y.Z`
 # under `latest`. A beta moves `latest` as well while `latest` is on no
 # `X.Y.Z`, so a plain install gets the newest beta until the first release.
+#
+# The bindings come in two flavors (RELEASING.md, "Flavors"): the vanilla one,
+# and @fedimint/react-native-bindings-full, built with the crate's `full`
+# feature, which an app installs under the vanilla name through an `npm:`
+# alias. The wrapper is the same for both. Every job up to the tests runs once
+# per flavor; the full flavor's bindings are generated from its libraries at
+# pack time and are not committed.
 #
 # The jobs, in order:
 #
@@ -35,22 +42,24 @@ name: React Native SDK Release
 #   android-native  the Android libraries, the build the Android SDK ships
 #   ios-native      the Apple libraries, the build the Swift SDK ships
 #   xcframework     the Apple libraries as the bundle the podspec vendors
-#   pack            regenerates the bindings from the Android libraries and
-#                   fails if they differ from the committed ones, then packs
-#                   both tarballs and refuses any that is not fit to publish
-#   test-android    install the two tarballs into a copy of the bare example
-#   test-ios        app, the way an app adds them, and build it. On Android
+#   pack            regenerates the bindings from the Android libraries and,
+#                   for the vanilla flavor, fails if they differ from the
+#                   committed ones, then packs the tarballs and refuses any
+#                   that is not fit to publish
+#   test-android    install a flavor's bindings and the wrapper into a copy of
+#   test-ios        the bare example app, the way an app adds them, and build
+#                   it. On Android
 #                   the app also runs on an emulator, where it opens the SDK
 #                   and generates a mnemonic
 #   publish         to npm, bindings first; a version already there as the
 #                   same tarball is skipped, so the failed jobs of a
 #                   half-finished release can be run again
 #   github-release  the GitHub Release: the version's notes from
-#                   js/react-native/CHANGELOG.md, both tarballs, their sums
+#                   js/react-native/CHANGELOG.md, the tarballs, their sums
 #
 # What is published is what was tested: `publish` uploads the very tarballs
-# `pack` made and the two test jobs installed, and stops when npm already has
-# one of the two versions as any other tarball.
+# `pack` made and the test jobs installed, and stops when npm already has
+# one of the versions as any other tarball.
 #
 # A manual run (workflow_dispatch) with `publish` unticked, the default, is a
 # dry run. It does what a release does up to and including the two test jobs,
@@ -218,6 +227,14 @@ jobs:
     uses: ./.github/workflows/android-native.yaml
     secrets: inherit
 
+  android-native-full:
+    name: 'Android libraries, full flavor'
+    needs: check
+    uses: ./.github/workflows/android-native.yaml
+    with:
+      full: true
+    secrets: inherit
+
   # libfedimint_sdk.a per Apple target, from the workflow the Swift SDK calls.
   ios-native:
     name: 'Apple libraries'
@@ -225,13 +242,24 @@ jobs:
     uses: ./.github/workflows/ios-native.yaml
     secrets: inherit
 
+  ios-native-full:
+    name: 'Apple libraries, full flavor'
+    needs: check
+    uses: ./.github/workflows/ios-native.yaml
+    with:
+      full: true
+    secrets: inherit
+
   # The Swift SDK's own XCFramework is not what the podspec vendors (another
   # name, a macOS slice, headers nothing in React Native reads), so the same
   # libraries are assembled once more. It is an assembly, not a build; see
   # scripts/assemble-rn-ios-xcframework.sh.
   xcframework:
-    name: 'Assemble the iOS xcframework'
-    needs: ios-native
+    name: "Assemble the iOS xcframework${{ matrix.full && ', full flavor' || '' }}"
+    needs: [ios-native, ios-native-full]
+    strategy:
+      matrix:
+        full: [false, true]
     # xcodebuild needs macOS.
     runs-on: macos-15
     timeout-minutes: 30
@@ -247,7 +275,9 @@ jobs:
       - name: 'Download the Apple libraries'
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.ios-native.outputs.slices-artifact }}
+          name: >-
+            ${{ matrix.full && needs.ios-native-full.outputs.slices-artifact
+            || needs.ios-native.outputs.slices-artifact }}
           path: rust/fedimint-sdk/target/
 
       - name: 'Install Nix'
@@ -261,13 +291,18 @@ jobs:
       - name: 'Upload the xcframework'
         uses: actions/upload-artifact@v4
         with:
-          name: react-native-xcframework
+          name: react-native-xcframework${{ matrix.full && '-full' || '' }}
           path: ${{ env.XCFRAMEWORK }}/
           if-no-files-found: error
 
+  # The vanilla flavor packs the bindings and the wrapper, the full one its
+  # bindings alone.
   pack:
-    name: 'Pack the two packages'
-    needs: [check, android-native, xcframework]
+    name: "Pack the packages${{ matrix.full && ', full flavor' || '' }}"
+    needs: [check, android-native, android-native-full, xcframework]
+    strategy:
+      matrix:
+        full: [false, true]
     # Hosted: the tarballs that get published are made on a machine nothing
     # else has run on. The `.#android` shell comes from the binary cache.
     runs-on: ubuntu-24.04
@@ -289,7 +324,9 @@ jobs:
       - name: 'Download the Android libraries'
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.android-native.outputs.jni-artifact }}
+          name: >-
+            ${{ matrix.full && needs.android-native-full.outputs.jni-artifact
+            || needs.android-native.outputs.jni-artifact }}
           path: ${{ runner.temp }}/sdk-android-jni/jniLibs/
 
       - name: 'Install JS dependencies'
@@ -306,8 +343,10 @@ jobs:
 
       # The committed bindings are what gets packed. If they described
       # another version of the library than the one beside them, UniFFI's
-      # checksum check would fail in every app at startup.
+      # checksum check would fail in every app at startup. The full flavor's
+      # are not committed: what the step above generated is what gets packed.
       - name: 'The committed bindings must match the libraries'
+        if: ${{ !matrix.full }}
         run: |
           if ! git diff --exit-code -- js/react-native/react-native-bindings; then
             echo "::error::js/react-native/react-native-bindings does not match the libraries" \
@@ -318,7 +357,7 @@ jobs:
       - name: 'Download the xcframework'
         uses: actions/download-artifact@v4
         with:
-          name: react-native-xcframework
+          name: react-native-xcframework${{ matrix.full && '-full' || '' }}
           path: ${{ env.XCFRAMEWORK }}/
 
       - name: 'Build the packages'
@@ -332,9 +371,14 @@ jobs:
       - name: 'Pack and check the tarballs'
         env:
           VERSION: ${{ needs.check.outputs.version }}
+          FULL: ${{ matrix.full }}
         run: |
+          flavor=()
+          if [[ "$FULL" == true ]]; then
+            flavor=(--full)
+          fi
           nix develop --accept-flake-config .#android --command \
-            scripts/react-native-sdk-pack.sh "$VERSION" "$RUNNER_TEMP/tarballs"
+            scripts/react-native-sdk-pack.sh "${flavor[@]}" "$VERSION" "$RUNNER_TEMP/tarballs"
           {
             echo '### Tarballs'
             echo
@@ -346,7 +390,7 @@ jobs:
       - name: 'Upload the tarballs'
         uses: actions/upload-artifact@v4
         with:
-          name: react-native-tarballs
+          name: react-native-tarballs${{ matrix.full && '-full' || '' }}
           path: ${{ runner.temp }}/tarballs/*.tgz
           if-no-files-found: error
           # They are compressed already.
@@ -359,8 +403,11 @@ jobs:
   # native library that is missing from the package, or does not match its
   # bindings, stops the release here.
   test-android:
-    name: 'Build RN Android from the tarballs and run it'
+    name: "Build RN Android from the tarballs and run it${{ matrix.full && ', full flavor' || '' }}"
     needs: pack
+    strategy:
+      matrix:
+        full: [false, true]
     # Hosted Linux runners can run the emulator with KVM. The emulator is
     # x86_64, so that is the library this run loads; the arm64-v8a one is
     # built into the same APK and so at least has to link.
@@ -387,17 +434,22 @@ jobs:
         with:
           cachix_auth_token: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
+      # Both flavors' tarballs in one directory: the wrapper is the vanilla
+      # pack's, and the bindings are the flavor's.
       - name: 'Download the tarballs'
         uses: actions/download-artifact@v4
         with:
-          name: react-native-tarballs
+          pattern: react-native-tarballs*
+          merge-multiple: true
           path: ${{ runner.temp }}/tarballs
 
       - name: 'Stage the example app with the tarballs installed'
+        env:
+          BINDINGS: fedimint-react-native-bindings${{ matrix.full && '-full' || '' }}
         run: |
           nix develop --accept-flake-config .#rn-android-emulator --command \
             scripts/react-native-sdk-example.sh "$RUNNER_TEMP/app" \
-            "$RUNNER_TEMP"/tarballs/fedimint-react-native-bindings-*.tgz \
+            "$RUNNER_TEMP"/tarballs/"$BINDINGS"-[0-9]*.tgz \
             "$RUNNER_TEMP"/tarballs/fedimint-react-native-[0-9]*.tgz
 
       # A release build: it carries the JavaScript bundle, so the app needs
@@ -418,8 +470,11 @@ jobs:
             "$RUNNER_TEMP/app/android/app/build/outputs/apk/release/app-release.apk"
 
   test-ios:
-    name: 'Build RN iOS from the tarballs'
+    name: "Build RN iOS from the tarballs${{ matrix.full && ', full flavor' || '' }}"
     needs: pack
+    strategy:
+      matrix:
+        full: [false, true]
     runs-on: macos-15
     timeout-minutes: 150
 
@@ -429,16 +484,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # Both flavors' tarballs in one directory: the wrapper is the vanilla
+      # pack's, and the bindings are the flavor's.
       - name: 'Download the tarballs'
         uses: actions/download-artifact@v4
         with:
-          name: react-native-tarballs
+          pattern: react-native-tarballs*
+          merge-multiple: true
           path: ${{ runner.temp }}/tarballs
 
       - name: 'Stage the example app with the tarballs installed'
+        env:
+          BINDINGS: fedimint-react-native-bindings${{ matrix.full && '-full' || '' }}
         run: |
           scripts/react-native-sdk-example.sh "$RUNNER_TEMP/app" \
-            "$RUNNER_TEMP"/tarballs/fedimint-react-native-bindings-*.tgz \
+            "$RUNNER_TEMP"/tarballs/"$BINDINGS"-[0-9]*.tgz \
             "$RUNNER_TEMP"/tarballs/fedimint-react-native-[0-9]*.tgz
 
       - name: 'Install the pods'
@@ -492,10 +552,12 @@ jobs:
         with:
           node-version: 24
 
+      # The tarballs of both flavors, in one directory.
       - name: 'Download the tarballs'
         uses: actions/download-artifact@v4
         with:
-          name: react-native-tarballs
+          pattern: react-native-tarballs*
+          merge-multiple: true
           path: ${{ runner.temp }}/tarballs
 
       - name: 'npm publish --dry-run'
@@ -538,15 +600,17 @@ jobs:
       - name: 'Install npm'
         run: npm install --global npm@11.21.1
 
+      # The tarballs of both flavors, in one directory.
       - name: 'Download the tarballs'
         uses: actions/download-artifact@v4
         with:
-          name: react-native-tarballs
+          pattern: react-native-tarballs*
+          merge-multiple: true
           path: ${{ runner.temp }}/tarballs
 
-      # Bindings first, then the package that names them as a peer. A package
-      # whose version is already on npm as the same tarball is skipped: see
-      # scripts/sdk-npm-publish.sh.
+      # Both flavors of the bindings first, then the package that names them as
+      # a peer. A package whose version is already on npm as the same tarball
+      # is skipped: see scripts/sdk-npm-publish.sh.
       - name: 'Publish'
         run: scripts/sdk-npm-publish.sh react-native "$RUNNER_TEMP/tarballs"
 
@@ -616,6 +680,10 @@ jobs:
             # shellcheck disable=SC2016
             printf '\n```sh\nnpm install %s %s\n```\n' \
               "@fedimint/react-native@$VERSION" "@fedimint/react-native-bindings@$VERSION"
+            printf '\nOr the full flavor, with every optional feature of the SDK:\n'
+            # shellcheck disable=SC2016
+            printf '\n```sh\nnpm install %s %s\n```\n' "@fedimint/react-native@$VERSION" \
+              "@fedimint/react-native-bindings@npm:@fedimint/react-native-bindings-full@$VERSION"
           } >"$notes"
           prerelease=()
           if [[ "$VERSION" == *-beta.* ]]; then

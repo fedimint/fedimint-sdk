@@ -1,13 +1,16 @@
 name: Android SDK Release
 
-# Publishes the Android SDK, org.fedimint:sdk, to Maven Central
-# through the Sonatype Central Portal.
+# Publishes the Android SDK to Maven Central through the Sonatype Central
+# Portal, in its two flavors (RELEASING.md, "Flavors"): org.fedimint:sdk, the
+# vanilla one, and org.fedimint:sdk-full, built with the crate's `full`
+# feature. Both are the same Kotlin package at the same version, from the same
+# tag; an app depends on one of them.
 #
 # `version` holds the tag to the release rules of scripts/sdk-release.sh
 # first, so a bad tag fails in seconds rather than after the whole chain.
 # `chain` then runs the whole of android-sdk.yaml on the release commit: the
 # native library, the bindings read out of it, the AAR, and the example app
-# driven on an emulator.
+# driven on an emulator, and `chain-full` the same for the full flavor.
 # `publish` runs only if all of that passed. It reuses chain's tested inputs,
 # the jniLibs and bindings artifacts, rather than building them again, and
 # Gradle assembles the published AAR from them. So what is uploaded is a
@@ -29,8 +32,10 @@ name: Android SDK Release
 # If the wait runs out (SONATYPE_CLOSE_TIMEOUT_SECONDS in
 # android/gradle.properties), the job fails although Central may still
 # publish the version. Then check
-# https://repo1.maven.org/maven2/org/fedimint/sdk/<version>/. If the POM is
-# there, the release is out and only the GitHub Release is missing. Create it
+# https://repo1.maven.org/maven2/org/fedimint/sdk/<version>/, or sdk-full/ for
+# the full flavor. If the POM is there, that flavor is out: re-run only the
+# other flavor's job if it failed too, and once both are out only the GitHub
+# Release is missing. Create it
 # by hand with the notes from
 # `scripts/sdk-changelog.sh release-notes android <version>`, as the
 # `github-release` job would. Re-running the `publish` job cannot help then:
@@ -55,8 +60,9 @@ name: Android SDK Release
 # too, and the checks are the same either way.
 #
 # A manual run (workflow_dispatch) is a dry run by default. It runs the same
-# chain, signs the artifacts and publishes them to a local Maven repository,
-# which is uploaded as the `maven-central-dry-run` artifact for inspection.
+# chains, signs the artifacts and publishes them to a local Maven repository,
+# which is uploaded as the `maven-central-dry-run` artifact for inspection, and
+# as `maven-central-dry-run-full` for the full flavor.
 # It may run on a branch, such as the one of a version bump pull request: the
 # version in the tree is then checked as a release would, and a version that
 # could not be released only warns. With `publish` ticked it publishes to
@@ -177,9 +183,27 @@ jobs:
     uses: ./.github/workflows/android-sdk.yaml
     secrets: inherit
 
+  chain-full:
+    name: 'Build and test the full flavor'
+    needs: version
+    uses: ./.github/workflows/android-sdk.yaml
+    with:
+      full: true
+    secrets: inherit
+
+  # One job per flavor, each its own deployment on Central, and both waiting on
+  # the one approval of `maven-central`. Neither stops the other when it fails:
+  # a deployment that was cancelled while Central validated it can still be
+  # published, and the failed job alone is run again.
   publish:
-    name: ${{ (github.event_name == 'push' || inputs.publish) && 'Publish to Maven Central' || 'Dry run' }}
-    needs: chain
+    name: >-
+      ${{ (github.event_name == 'push' || inputs.publish) && 'Publish to Maven Central' || 'Dry run'
+      }} (${{ matrix.full && 'org.fedimint:sdk-full' || 'org.fedimint:sdk' }})
+    needs: [chain, chain-full]
+    strategy:
+      fail-fast: false
+      matrix:
+        full: [false, true]
     runs-on: ubuntu-24.04
     # Long enough for the setup and the build, and for the wait for Central to
     # publish the version, which lasts at most 50 minutes
@@ -197,17 +221,21 @@ jobs:
           persist-credentials: false
 
       # Both are build outputs and gitignored, so both are put back from what
-      # `chain` produced and tested.
+      # the flavor's chain produced and tested.
       - name: 'Download jniLibs'
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.chain.outputs.jni-artifact }}
+          name: >-
+            ${{ matrix.full && needs.chain-full.outputs.jni-artifact
+            || needs.chain.outputs.jni-artifact }}
           path: android/fedimint-sdk/src/main/jniLibs/
 
       - name: 'Download the Kotlin bindings'
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.chain.outputs.bindings-artifact }}
+          name: >-
+            ${{ matrix.full && needs.chain-full.outputs.bindings-artifact
+            || needs.chain.outputs.bindings-artifact }}
           path: android/fedimint-sdk/src/main/java/org/fedimint/sdk/
 
       - name: 'Set up JDK'
@@ -231,7 +259,8 @@ jobs:
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.MAVEN_SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.MAVEN_SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :fedimint-sdk:publishToMavenCentral
+          SDK_FLAVOR: ${{ matrix.full && 'full' || 'vanilla' }}
+        run: ./gradlew :fedimint-sdk:publishToMavenCentral -PsdkFlavor="$SDK_FLAVOR"
 
       - name: 'Dry run: publish to a local Maven repository'
         if: github.event_name == 'workflow_dispatch' && !inputs.publish
@@ -239,20 +268,23 @@ jobs:
         env:
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.MAVEN_SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.MAVEN_SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :fedimint-sdk:publishToMavenLocal -Dmaven.repo.local="$RUNNER_TEMP/m2"
+          SDK_FLAVOR: ${{ matrix.full && 'full' || 'vanilla' }}
+        run: |
+          ./gradlew :fedimint-sdk:publishToMavenLocal -PsdkFlavor="$SDK_FLAVOR" \
+            -Dmaven.repo.local="$RUNNER_TEMP/m2"
 
       - name: 'Upload the dry-run repository'
         if: github.event_name == 'workflow_dispatch' && !inputs.publish
         uses: actions/upload-artifact@v4
         with:
-          name: maven-central-dry-run
+          name: maven-central-dry-run${{ matrix.full && '-full' || '' }}
           path: ${{ runner.temp }}/m2/org/fedimint/
           if-no-files-found: error
 
   # The version's GitHub Release, with its android/CHANGELOG.md section as the
   # notes, so the tag has a page saying what changed. It runs only after
-  # `publish`, which waited for Central, so the version is on Maven Central by
-  # then. A beta is marked as a pre-release. Re-running a release updates the
+  # both `publish` jobs, which waited for Central, so both flavors are on Maven
+  # Central by then. A beta is marked as a pre-release. Re-running a release updates the
   # release's notes rather than failing.
   github-release:
     name: 'Create the GitHub Release'
@@ -283,6 +315,9 @@ jobs:
             # The backticks are a Markdown code fence, not an expansion.
             # shellcheck disable=SC2016
             printf '\n```kotlin\nimplementation("org.fedimint:sdk:%s")\n```\n' "$version"
+            printf '\nOr the full flavor, with every optional feature of the SDK:\n'
+            # shellcheck disable=SC2016
+            printf '\n```kotlin\nimplementation("org.fedimint:sdk-full:%s")\n```\n' "$version"
           } >"$notes"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file "$notes"

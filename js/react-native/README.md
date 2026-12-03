@@ -79,6 +79,11 @@ workflow:
 8. creates the GitHub Release from the version's section of [`CHANGELOG.md`](CHANGELOG.md), with
    both tarballs and their checksums attached.
 
+Steps 2 to 5 run for the full flavor too (see "Flavors" in [`RELEASING.md`](../../RELEASING.md)).
+It packs only `@fedimint/react-native-bindings-full`, from bindings generated out of its own
+libraries and not committed, and the test installs it under the name of the vanilla bindings
+beside the wrapper. Step 6 publishes it after the vanilla bindings and before the wrapper.
+
 A release is refused if the tag is not a `react-native-sdk-v*` tag that names the version the
 packages have in the tree, if its commit is not on `main`, if its notes are missing, if another
 component has the same version tagged on another commit, or if the version is not newer than
@@ -148,7 +153,7 @@ scripts/react-native-sdk-smoke.sh --boot \
 The release holds no npm credential. Three settings outside this repository's files have to be
 in place before a release:
 
-- **npm trusted publishing.** Each of the two packages on npmjs.com (Settings → Trusted
+- **npm trusted publishing.** Each of the three packages on npmjs.com (Settings → Trusted
   Publisher) names this repository, the workflow file `react-native-sdk-release.yaml` and the
   environment `npm` as its publisher, with `npm publish` and "Allow npm dist-tag" among the
   allowed actions: a beta moves `latest` while no `X.Y.Z` is out. npm drops a trusted publisher

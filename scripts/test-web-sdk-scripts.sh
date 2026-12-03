@@ -467,6 +467,10 @@ expect_usage "a version without an output directory" -- "$PACK" 0.1.0-beta.1
 expect_usage "three arguments" -- "$PACK" 0.1.0-beta.1 "$WORK/out" extra
 expect_usage "verify without a directory" -- "$PACK" verify 0.1.0-beta.1
 expect_usage "verify with four arguments" -- "$PACK" verify 0.1.0-beta.1 "$WORK/out" extra
+expect_usage "--full after the version" -- "$PACK" 0.1.0-beta.1 --full
+expect_usage "--full before verify" -- "$PACK" --full verify 0.1.0-beta.1 "$WORK/out"
+expect_usage "--full without an output directory" -- "$PACK" --full 0.1.0-beta.1
+expect_usage "an option other than --full" -- "$PACK" --vanilla 0.1.0-beta.1 "$WORK/out"
 
 # Setup throwaway pack tree
 pack_tree() {
@@ -511,6 +515,7 @@ out="$WORK/packed/tarballs"
 mkdir -p "$out"
 echo old >"$out/$TARBALL_BASE-0.0.9.tgz"
 echo keep >"$out/notes.txt"
+echo keep >"$out/$TARBALL_BASE-full-$VERSION.tgz"
 
 run env PATH="$WORK/pnpm-bin:$PATH" "$tree_pack" "$VERSION" "$out"
 expect_equal "a pack of a complete tree succeeds" 0 "$STATUS"
@@ -522,10 +527,46 @@ expect_contains "the report lists the wasm module" "fedimint_sdk.wasm" "$OUT"
 expect_equal "earlier tarballs are pruned from out dir" "" \
     "$(ls "$out/$TARBALL_BASE-0.0.9.tgz" 2>/dev/null || true)"
 expect_equal "other files in out dir are kept" keep "$(cat "$out/notes.txt")"
+expect_equal "the full flavor's tarball in out dir is kept" keep \
+    "$(cat "$out/$TARBALL_BASE-full-$VERSION.tgz")"
 expect_equal "the tree manifest is restored to 0.0.0 and private: true" same \
     "$(same "$tree_web/package.json" "$WORK/saved-package.json")"
 expect_ok "the tarball written passes verify" "$TARBALL: fit to publish" -- \
     "$PACK" verify "$VERSION" "$out"
+
+# The full flavor: the same package under its own name, beside the vanilla tarball.
+FULL_TARBALL="$TARBALL_BASE-full-$VERSION.tgz"
+tree="$(pack_tree)"
+tree_web="$tree/js/web/web-sdk"
+tree_pack="$tree/scripts/web-sdk-pack.sh"
+cp "$tree_web/package.json" "$WORK/saved-package.json"
+out="$WORK/packed/full"
+mkdir -p "$out"
+cp "$WORK/packed/tarballs/$TARBALL" "$out/"
+echo old >"$out/$TARBALL_BASE-full-0.0.9.tgz"
+run env PATH="$WORK/pnpm-bin:$PATH" "$tree_pack" --full "$VERSION" "$out"
+expect_equal "a pack of the full flavor succeeds" 0 "$STATUS"
+expect_contains "the full pack runs verify on its tarball" "$FULL_TARBALL: fit to publish" "$OUT"
+expect_equal "the full package carries the name of the full flavor" "$PACKAGE_NAME-full" \
+    "$(tar -xzOf "$out/$FULL_TARBALL" package/package.json | node -e '
+        console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).name)')"
+expect_equal "the vanilla tarball in out dir is kept" same \
+    "$(same "$out/$TARBALL" "$WORK/packed/tarballs/$TARBALL")"
+expect_equal "an earlier full tarball is pruned from out dir" "" \
+    "$(ls "$out/$TARBALL_BASE-full-0.0.9.tgz" 2>/dev/null || true)"
+expect_equal "the tree manifest is restored after a full pack" same \
+    "$(same "$tree_web/package.json" "$WORK/saved-package.json")"
+expect_ok "the full tarball passes verify --full" "$FULL_TARBALL: fit to publish" -- \
+    "$PACK" verify --full "$VERSION" "$out"
+mkdir -p "$WORK/packed/full-only"
+cp "$out/$FULL_TARBALL" "$WORK/packed/full-only/"
+expect_fail "verify without --full does not take the full tarball for the vanilla one" \
+    "$TARBALL: not found" -- "$PACK" verify "$VERSION" "$WORK/packed/full-only"
+mkdir -p "$WORK/packed/renamed"
+cp "$WORK/packed/tarballs/$TARBALL" "$WORK/packed/renamed/$FULL_TARBALL"
+expect_fail "verify --full refuses the vanilla package under the full flavor's file name" \
+    "$FULL_TARBALL: name is \"$PACKAGE_NAME\", expected \"$PACKAGE_NAME-full\"" -- \
+    "$PACK" verify --full "$VERSION" "$WORK/packed/renamed"
 
 # Test tarball verification failure restores manifest
 tree="$(pack_tree)"
