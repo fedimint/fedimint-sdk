@@ -28,6 +28,34 @@ fn approval(pair: &fedimint_core::secp256k1::Keypair, proposal: &Proposal) -> Ap
 }
 
 #[test]
+fn deposits_wait_for_the_version_that_pays_them_out() {
+    // 2.1 takes deposits into a multispend account but cannot pay out of one.
+    let err = check_version(
+        ModuleConsensusVersion::new(2, 1),
+        DEPOSIT_VERSION,
+        "deposits",
+    )
+    .expect_err("refused at 2.1");
+    assert_eq!(err.code, ErrorCode::NotSupported);
+    let err = check_version(
+        ModuleConsensusVersion::new(2, 0),
+        DEPOSIT_VERSION,
+        "deposits",
+    )
+    .expect_err("refused before 2.1");
+    assert_eq!(err.code, ErrorCode::NotSupported);
+    for taken in [
+        ModuleConsensusVersion::new(2, 2),
+        ModuleConsensusVersion::new(2, 3),
+        ModuleConsensusVersion::new(3, 0),
+    ] {
+        check_version(taken, DEPOSIT_VERSION, "deposits").expect("taken from 2.2");
+    }
+    // The same gate as a payout's, so no federation takes a deposit it cannot pay out.
+    assert_eq!(DEPOSIT_VERSION, BTC_TRANSFER_CONSENSUS_VERSION);
+}
+
+#[test]
 fn the_module_kind_is_the_stability_pools() {
     assert_eq!(MODULE_KIND, stability_pool_common::KIND.as_str());
 }

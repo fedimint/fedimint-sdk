@@ -13,9 +13,8 @@ use fedimint_core::secp256k1::{Keypair, Message};
 use stability_pool_client::api::StabilityPoolApiExt as _;
 use stability_pool_client::{OwnAccount, StabilityPoolClientModule};
 use stability_pool_common::{
-    BTC_BALANCE_DEPOSIT_CONSENSUS_VERSION, BTC_TRANSFER_CONSENSUS_VERSION,
-    BtcBalanceDepositMetadata, BtcTransferOutput, BtcTransferRequest, FiatOrAll,
-    StabilityPoolOutput, StabilityPoolOutputV2,
+    BTC_TRANSFER_CONSENSUS_VERSION, BtcBalanceDepositMetadata, BtcTransferOutput,
+    BtcTransferRequest, FiatOrAll, StabilityPoolOutput, StabilityPoolOutputV2,
 };
 
 use crate::federation::FederationInner;
@@ -32,6 +31,14 @@ pub(crate) use driver::{MultispendDepositDriver, MultispendSweepDriver, Multispe
 pub use proposal::{Approval, Proposal};
 
 use super::MODULE_KIND;
+
+/// The stability pool version from which a deposit is taken: the one that pays out of multispend
+/// accounts, [`BTC_TRANSFER_CONSENSUS_VERSION`], rather than the earlier one that already takes
+/// deposits into them,
+/// [`BTC_BALANCE_DEPOSIT_CONSENSUS_VERSION`](stability_pool_common::BTC_BALANCE_DEPOSIT_CONSENSUS_VERSION).
+/// Money deposited before then
+/// would be stuck in the account until the federation upgraded.
+const DEPOSIT_VERSION: ModuleConsensusVersion = BTC_TRANSFER_CONSENSUS_VERSION;
 
 /// How long a proposal stays valid: the federation refuses to pay one out once this has passed
 /// since it was made.
@@ -91,8 +98,10 @@ pub(crate) type SweepLock = tokio::sync::Mutex<Option<UpstreamOperationId>>;
 ///   [`InvalidInput`](crate::ErrorCode::InvalidInput).
 /// - A proposal stays valid for a week. Executing it later ends the payout
 ///   [`Failed`](MultispendTransferState::Failed).
-/// - Deposits need the federation's stability pool at version 2.1 or later, and payouts at 2.2
-///   or later. Until then they are refused with [`NotSupported`](crate::ErrorCode::NotSupported).
+/// - Deposits and payouts need the federation's stability pool at version 2.2 or later. Until
+///   then they are refused with [`NotSupported`](crate::ErrorCode::NotSupported). The module takes
+///   deposits from 2.1, but pays out only from 2.2, so a deposit is refused until the group could
+///   move it again.
 /// - A payout goes to the proposer's own payout account in the stability pool, which
 ///   [`sweep`](Multispend::sweep) empties into the ecash balance.
 ///
@@ -285,8 +294,8 @@ impl Multispend {
     ///
     /// [`InvalidInput`](crate::ErrorCode::InvalidInput) for a zero amount or one below the
     /// federation's minimum, [`InsufficientBalance`](crate::ErrorCode::InsufficientBalance),
-    /// [`NotSupported`](crate::ErrorCode::NotSupported) when the federation cannot take deposits
-    /// yet,
+    /// [`NotSupported`](crate::ErrorCode::NotSupported) when the federation cannot pay out of
+    /// multispend accounts yet, and so takes no deposits into them either,
     /// [`Recovering`](crate::ErrorCode::Recovering) while a recovery for this federation is
     /// incomplete, [`FederationUnreachable`](crate::ErrorCode::FederationUnreachable),
     /// [`Storage`](crate::ErrorCode::Storage) and
@@ -316,7 +325,7 @@ impl Multispend {
         }
         require_version(
             &module,
-            BTC_BALANCE_DEPOSIT_CONSENSUS_VERSION,
+            DEPOSIT_VERSION,
             "deposits into multispend accounts",
         )
         .await?;
@@ -564,6 +573,15 @@ async fn require_version(
         .module_consensus_version()
         .await
         .map_err(unreachable)?;
+    check_version(active, version, what)
+}
+
+/// [`require_version`] once the federation has said which version it runs.
+fn check_version(
+    active: ModuleConsensusVersion,
+    version: ModuleConsensusVersion,
+    what: &str,
+) -> Result<()> {
     if active < version {
         return Err(Error::new(
             ErrorCode::NotSupported,
