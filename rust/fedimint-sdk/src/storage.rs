@@ -292,6 +292,13 @@ impl Storage {
             },
         }
     }
+
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(crate) fn from_db(db: Database) -> Storage {
+        Storage {
+            inner: StorageInner::Memory { db },
+        }
+    }
 }
 
 impl Storage {
