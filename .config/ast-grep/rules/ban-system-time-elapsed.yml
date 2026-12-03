@@ -1,0 +1,13 @@
+id: ban-system-time-elapsed
+language: rust
+severity: error
+message: For wasm-compatible elapsed wall time, use fedimint_core::time::now and duration_since. For native monotonic timing, use Instant::now().duration_since(start).
+# As in Fedimint core, this is a syntactic check: the receiver need not be SystemTime.
+rule:
+  any:
+    - pattern:
+        context: $SYSTEM_TIME.elapsed()
+        strictness: relaxed
+    - pattern:
+        context: $SYSTEM_TIME.elapsed::<$$$TYPES>()
+        strictness: relaxed
