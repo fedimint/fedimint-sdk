@@ -24,6 +24,10 @@ const GROUP: &str = "devi-test-group";
 /// The smallest deposit or payout the federation takes with its test parameters.
 const MINIMUM: u64 = 100_000;
 
+/// What the account keeps after the first payout: less than the minimum but more than nothing, so
+/// that emptying it afterwards is a payout below the minimum.
+const REMAINDER: u64 = MINIMUM / 2;
+
 /// The federation's invite code, or leaves the test early with a notice.
 macro_rules! devi {
     () => {
@@ -275,11 +279,11 @@ async fn a_group_deposits_proposes_approves_pays_out_and_sweeps() {
 
     // Bob proposes paying himself, Bob and Carol approve, and Alice, who did not, executes.
     let (proposal, approvals) = bob
-        .paid(&account, 2 * MINIMUM, &[&bob, &carol], &alice)
+        .paid(&account, 3 * MINIMUM - REMAINDER, &[&bob, &carol], &alice)
         .await;
     assert_eq!(
         alice.multispend.balance(&account).await.expect("a balance"),
-        Amount::from_msats(MINIMUM)
+        Amount::from_msats(REMAINDER)
     );
 
     // The same proposal does not pay out twice.
@@ -303,7 +307,7 @@ async fn a_group_deposits_proposes_approves_pays_out_and_sweeps() {
         .collect::<Vec<_>>();
     assert_eq!(started.len(), 1, "one sweep moves the payout");
     let sweep = started.pop().expect("one sweep");
-    let swept = Amount::from_msats(2 * MINIMUM);
+    let swept = Amount::from_msats(3 * MINIMUM - REMAINDER);
     assert_eq!(
         sweep.await_final().await.expect("the sweep ends"),
         MultispendSweepState::Done { amount: swept }
@@ -328,7 +332,9 @@ async fn a_group_deposits_proposes_approves_pays_out_and_sweeps() {
 
     // Carol empties the account: below the minimum, but all it holds. Her payout waits for a
     // sweep, and she loses her device before she sweeps it.
-    carol.paid(&account, MINIMUM, &[&carol, &alice], &bob).await;
+    carol
+        .paid(&account, REMAINDER, &[&carol, &alice], &bob)
+        .await;
     assert_eq!(
         bob.multispend.balance(&account).await.expect("a balance"),
         Amount::from_msats(0)
@@ -357,7 +363,7 @@ async fn a_group_deposits_proposes_approves_pays_out_and_sweeps() {
     assert_eq!(
         sweep.await_final().await.expect("the sweep ends"),
         MultispendSweepState::Done {
-            amount: Amount::from_msats(MINIMUM)
+            amount: Amount::from_msats(REMAINDER)
         }
     );
     // What the old device did with the account is not part of the new one's history.

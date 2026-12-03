@@ -132,6 +132,3 @@ These tests pin the invariant down:
 - `sdk::tests::building::a_location_comes_free_once_every_handle_is_dropped_without_shutdown`
 - `sdk::tests::building::a_shutdown_retried_after_its_deadline_waits_for_the_same_close`
 - `sdk::tests::building::a_call_waiting_on_a_closed_store_ends_when_the_instance_shuts_down`
-- `federation::tests::extension_work_ends_when_the_instance_is_dropped`
-- `extensions_follow_the_client_through_a_recovery` in `tests/integration.rs`, which reopens a
-  location whose extension work held the client when every handle was dropped
