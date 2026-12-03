@@ -29,6 +29,7 @@ import {
   RecoveryState_Tags,
   SdkLike,
   EcashReceiveState_Tags,
+  Mnemonic,
   openSdk,
   type SdkSession,
 } from '@fedimint/react-native'
@@ -41,6 +42,7 @@ import {
   prepareDataDir,
   readLastFederationId,
   recoversOnJoin,
+  replaceInterrupted,
   undoReplace,
   writeLastFederationId,
   type WalletOrigin,
@@ -219,6 +221,12 @@ interface DemoState {
    * restored: the next undo would delete it to put the old one back. Cleared as a launch starts.
    */
   replaceLeftOver?: string
+  /** Why the stored wallet did not open. While set, the launch screen holds the app. */
+  reopenFailure?: string
+  /** How many opens of the stored wallet have failed in a row. Restore is offered from two. */
+  reopenTries: number
+  /** Whether Restore is up over a stored wallet that will not open. */
+  restoringStuck: boolean
 }
 
 const initialState: DemoState = {
@@ -249,6 +257,8 @@ const initialState: DemoState = {
   hasFederation: false,
   recoversOnJoin: true,
   backedUp: false,
+  reopenTries: 0,
+  restoringStuck: false,
   replacing: false,
 }
 
@@ -309,6 +319,13 @@ async function inFlightRefusal(sdk: SdkLike): Promise<string | undefined> {
   return `Not yet: deleting this wallet now could lose ${list}. Replace it once that is done.`
 }
 
+/** How long a failed close may still hold `dataDir`: well past the SDK's few seconds. */
+const releaseWindow = 30_000
+
+function stillClosing(): Error {
+  return new Error('the wallet is still closing. Try again in a moment.')
+}
+
 /** Why a replace's old wallet is not back in place, for the launch screen. */
 function leftOverText(error: unknown): string {
   return `Couldn't put back the wallet a replace left behind: ${reason(error)}`
@@ -342,6 +359,8 @@ export class DemoModel {
   private balanceWatch?: AbortController
   private statusWatch?: AbortController
   private activityRefresh?: AbortController
+  /** Background refreshes landed, so a user load can tell one came in while it ran. */
+  private activityRefreshes = 0
   private revealGeneration = 0
   private lastFederationId?: string
 
@@ -449,9 +468,14 @@ export class DemoModel {
   private starting?: Promise<boolean>
 
   private async launch(): Promise<boolean> {
-    // This launch decides now; an earlier one's failure to put a wallet back is not current.
-    this.set({ replaceLeftOver: undefined })
+    // This launch decides now; an earlier one's failures are not current.
+    this.set({
+      replaceLeftOver: undefined,
+      reopenFailure: undefined,
+      restoringStuck: false,
+    })
     try {
+      if (await replaceInterrupted()) await this.ensureReleased()
       await undoReplace()
     } catch (error) {
       throw new Error(leftOverText(error))
@@ -466,7 +490,86 @@ export class DemoModel {
     return hasStoredWallet()
   }
 
-  openWallet() {
+  /** Opens Restore over a stored wallet that will not open, from the launch screen. */
+  startStuckRestore() {
+    this.clearFailure('wallet')
+    this.set({ restoringStuck: true })
+  }
+  /** Back to the launch screen, unless the restore is running. */
+  cancelStuckRestore() {
+    if (this.isAttaching) return
+    this.clearFailure('wallet')
+    this.set({ restoringStuck: false })
+  }
+
+  /**
+   * Restores `words` in place of a stored wallet that will not open, as a replace does: the old
+   * wallet is deleted only once the restored one opens, and put back if the restore fails.
+   * Resolves whether a wallet is open.
+   */
+  async restoreStuckWallet(words: string[]): Promise<boolean> {
+    if (this.starting || this.isAttaching) return false
+    this.attachStarted()
+    this.clearFailure('wallet')
+    try {
+      // A mistyped phrase is refused before anything moves.
+      Mnemonic.fromWords(words)
+      // One that opens now is kept: only a wallet that still will not open is replaced.
+      let session: SdkSession | undefined
+      try {
+        session = await this.openDataDir()
+      } catch (error) {
+        if (this.mayBeHeld(error)) throw stillClosing()
+        this.releaseFailedAt = undefined
+      }
+      if (session) {
+        try {
+          await this.adoptOrClose(session, 'reopened')
+          this.set({ restoringStuck: false, reopenFailure: undefined })
+          return true
+        } catch (error) {
+          // It opens but will not set up: still replaced, unless its close left it held.
+          if (this.releaseFailedAt !== undefined) throw error
+        }
+      }
+      let restored: SdkSession | undefined
+      try {
+        await beginReplace()
+        restored = await openSdk({
+          dataDir: await prepareDataDir(),
+          mnemonic: words,
+        })
+        await finishReplace()
+      } catch (error) {
+        if (restored) await this.release(restored).catch(() => {})
+        await this.putBack()
+        throw error
+      }
+      try {
+        await this.adoptOrClose(restored, 'restored')
+      } catch (error) {
+        // The old wallet is gone; Try again reopens the restored one.
+        this.set({ restoringStuck: false })
+        this.failReopen(describe(error))
+        return false
+      }
+      this.set({ restoringStuck: false, reopenFailure: undefined })
+      return true
+    } catch (error) {
+      this.fail('wallet', describe(error))
+      return false
+    } finally {
+      this.attachEnded()
+    }
+  }
+
+  /** Holds the launch screen on why the stored wallet did not open, counting the tries. */
+  private failReopen(text: string) {
+    this.set({ reopenFailure: text, reopenTries: this.state.reopenTries + 1 })
+  }
+
+  /** `atLaunch`: reopening the stored wallet, so a failure holds the launch screen. */
+  openWallet(atLaunch = false) {
     if (this.isSending || this.isAttaching) return
     this.attachStarted()
     this.run('wallet', async (signal) => {
@@ -479,33 +582,57 @@ export class DemoModel {
             : (await hasStoredWallet())
               ? 'reopened'
               : 'created'
-        const dataDir = await prepareDataDir()
-        const session = await openSdk({
-          dataDir,
-          mnemonic: words.length ? words : undefined,
-        })
-        if (signal.aborted) return 'superseded by a newer open'
-        await this.adopt(session, origin)
+        const session = words.length
+          ? await openSdk({ dataDir: await prepareDataDir(), mnemonic: words })
+          : await this.openDataDir()
+        if (signal.aborted) {
+          await this.release(session).catch(() => {})
+          return 'superseded by a newer open'
+        }
+        await this.adoptOrClose(session, origin)
         return words.length
           ? `wallet restored from ${words.length} words`
           : 'wallet opened'
+      } catch (error) {
+        if (atLaunch) this.failReopen(describe(error))
+        throw error
       } finally {
         this.attachEnded()
       }
     })
   }
 
+  /** `adopt`, closing the session if it fails: left open, it would hold the directory. */
+  private async adoptOrClose(session: SdkSession, origin: WalletOrigin) {
+    try {
+      await this.adopt(session, origin)
+      this.set({ reopenTries: 0 })
+    } catch (error) {
+      // Back to where the open started: the launch screen's state and typed words kept.
+      const { reopenFailure, reopenTries, restoringStuck, restoreWords } =
+        this.state
+      this.dropWallet({
+        reopenFailure,
+        reopenTries,
+        restoringStuck,
+        restoreWords,
+      })
+      await this.release(session).catch(() => {})
+      throw error
+    }
+  }
+
   /** Makes an opened session the wallet: its origin, its statuses, and the federation used last. */
   private async adopt(session: SdkSession, origin: WalletOrigin) {
+    // It opened, so no earlier session holds the directory any more.
+    this.releaseFailedAt = undefined
     this.session = session
     this.lastFederationId = await readLastFederationId()
     this.set({
-      hasSdk: true,
       walletOrigin: origin,
+      // A new phrase is always shown, whatever an earlier wallet left here.
+      ...(origin === 'created' && { backedUp: false }),
       recoversOnJoin: await recoversOnJoin(origin),
-      // The words are the seed. Once the SDK holds it there is no reason for a copy to stay in
-      // an input field.
-      restoreWords: '',
     })
     this.followFederationStatuses(session.sdk)
     // Reattach to the federation used last. While that one is stored but not open, such as
@@ -526,6 +653,9 @@ export class DemoModel {
         this.followRecovery()
       }
     }
+    // Last, so a step above that throws never shows the wallet's screens. The words are the
+    // seed: once the SDK holds it, no copy stays in an input field.
+    this.set({ hasSdk: true, restoreWords: '' })
   }
 
   /**
@@ -562,7 +692,13 @@ export class DemoModel {
       this.attachStarted()
       this.run('replace', async () => {
         try {
-          await this.closeWallet(session)
+          try {
+            await this.closeWallet(session)
+          } catch (error) {
+            // Nothing has moved: the old wallet is reopened where it is, once it is free.
+            await this.reopenInPlace()
+            throw error
+          }
           let restored: SdkSession | undefined
           try {
             await beginReplace()
@@ -574,18 +710,18 @@ export class DemoModel {
           } catch (error) {
             // Any step: the old wallet comes back as it was, and the reason shows on the Replace
             // screen.
-            await restored?.close().catch(() => {})
-            await this.reopenAfterFailedReplace()
+            if (restored) await this.release(restored).catch(() => {})
+            if (await this.putBack()) await this.reopenInPlace()
             throw error
           }
           try {
             await this.adopt(restored, 'restored')
           } catch (error) {
-            // Done: the old wallet is gone, and only opening the new one failed. Onboarding
-            // shows why and can reopen it, once this session lets go of its directory.
-            await this.closeWallet(restored)
-            this.fail('wallet', describe(error))
+            // Done: the old wallet is gone, and only opening the new one failed. The launch
+            // screen shows why, and Try again reopens it.
+            await this.closeWallet(restored).catch(() => {})
             this.set({ hasSdk: false, replacing: false })
+            this.failReopen(describe(error))
             resolve(false)
             return 'wallet replaced, but the new one did not open'
           }
@@ -633,41 +769,101 @@ export class DemoModel {
   }
 
   /**
-   * Puts the old wallet back and reopens it. If it cannot be put back, the launch screen holds
-   * the app with Try again (`replaceLeftOver`): onboarding would let a wallet be created that the
-   * next undo deletes. If it is back but will not open, onboarding shows why and can reopen it.
-   * Either way `hasSdk` drops, rather than staying on a wallet that is not there, and `replacing`
-   * with it: the Replace sheet must not hold the closed wallet's screens up as they go.
+   * Undoes a replace cut short. One that cannot be undone holds the launch screen
+   * (`replaceLeftOver`): onboarding would let a wallet be created that the next undo deletes.
+   * Resolves whether it was undone.
    */
-  private async reopenAfterFailedReplace() {
+  private async putBack(): Promise<boolean> {
     try {
+      await this.ensureReleased()
       await undoReplace()
+      return true
     } catch (error) {
       this.set({
         hasSdk: false,
         replacing: false,
+        restoringStuck: false,
         replaceLeftOver: leftOverText(error),
       })
-      return
+      return false
     }
+  }
+
+  /** Reopens the wallet in `dataDir`. One that will not open holds the launch screen with why. */
+  private async reopenInPlace() {
     try {
-      await this.adopt(
-        await openSdk({ dataDir: await prepareDataDir() }),
-        'reopened',
-      )
+      await this.adoptOrClose(await this.openDataDir(), 'reopened')
     } catch (error) {
-      // Welcome shows the wallet's failure, not the Replace sheet's.
-      this.fail('wallet', describe(error))
       this.set({ hasSdk: false, replacing: false })
+      this.failReopen(describe(error))
     }
   }
 
   /**
-   * Stops everything that reads the open wallet, forgets its federation and the state shown for
-   * it, and shuts the SDK down. `hasSdk` stays set, so the wallet's screens stay up behind the
-   * Replace sheet rather than falling back to onboarding while the next wallet opens.
+   * Closes `session`. A failed close can leave a save running in the directory, which writes by
+   * path: nothing may move a wallet directory until it is free.
    */
+  private async release(session: SdkSession) {
+    try {
+      await session.close()
+    } catch (error) {
+      this.releaseFailedAt = Date.now()
+      throw error
+    }
+  }
+  /** When a close last failed, while it may still hold `dataDir`. */
+  private releaseFailedAt?: number
+
+  /** Throws unless `dataDir` is free after a failed close: an open that closes cleanly proves it. */
+  private async ensureReleased() {
+    if (this.releaseFailedAt === undefined) return
+    let probe: SdkSession
+    try {
+      probe = await this.openDataDir()
+    } catch (error) {
+      if (this.mayBeHeld(error)) throw stillClosing()
+      this.releaseFailedAt = undefined
+      return
+    }
+    await this.release(probe)
+    this.releaseFailedAt = undefined
+  }
+
+  /**
+   * Whether a failed open may be a failed close's hold. Soon after one, any failure may be: some
+   * come before the SDK checks the hold.
+   */
+  private mayBeHeld(error: unknown): boolean {
+    if (sdkError(error)?.code === ErrorCode.StorageInUse) return true
+    const failedAt = this.releaseFailedAt
+    return failedAt !== undefined && Date.now() - failedAt < releaseWindow
+  }
+
+  /** Opens `dataDir`, after a failed close waiting about eight seconds for it to come free. */
+  private async openDataDir(): Promise<SdkSession> {
+    for (let wait = 250; ; wait *= 2) {
+      try {
+        return await openSdk({ dataDir: await prepareDataDir() })
+      } catch (error) {
+        const busy = sdkError(error)?.code === ErrorCode.StorageInUse
+        if (this.releaseFailedAt === undefined || !busy || wait > 4000)
+          throw error
+        await new Promise<void>((resolve) => setTimeout(resolve, wait))
+      }
+    }
+  }
+
+  /** Drops the open wallet and closes it, its screens kept up behind the Replace sheet. */
   private async closeWallet(session: SdkSession) {
+    this.dropWallet({ hasSdk: true, backedUp: true, replacing: true })
+    await this.release(session)
+  }
+
+  /**
+   * Stops everything that reads the open wallet and forgets its federation and the state shown
+   * for it, all but `keep`.
+   */
+  private dropWallet(keep: Partial<DemoState>) {
     for (const section of federationScoped) this.stopRun(section)
     for (const controller of this.watchers.values()) controller.abort()
     this.watchers.clear()
@@ -696,13 +892,8 @@ export class DemoModel {
       attachesInFlight,
       // Screens about the federation that was attached see it is gone.
       attachments: attachments + 1,
-      hasSdk: true,
-      backedUp: true,
-      replacing: true,
+      ...keep,
     })
-    // Shutting down is what gives the directory back. One that fails still leaves the instance
-    // closed (see `SdkSession.close`), and the directory is moved out next either way.
-    await session.close().catch(() => {})
   }
 
   /**
@@ -1247,9 +1438,12 @@ export class DemoModel {
   // `olderActivityFailed` changes only as a load ends: the failure stays on screen while the next
   // load runs (`useHistoryFailure`), and its text must keep saying which load it was.
   activity() {
+    // This load supersedes a background refresh: one that ended later would undo its result.
+    this.activityRefresh?.abort()
     this.run('activity', async (signal) => {
       const federation = this.federation
       if (!federation) return 'join a federation first'
+      const refreshes = this.activityRefreshes
       let page: Awaited<ReturnType<typeof federation.activity>>
       try {
         page = await federation.activity(undefined, activityPageSize, {
@@ -1260,12 +1454,10 @@ export class DemoModel {
         throw error
       }
       if (signal.aborted) return 'superseded by a newer load'
-      this.set({
-        activityItems: page.items,
-        activityNext: page.next,
-        olderActivityFailed: false,
-        latestActivityFailed: undefined,
-      })
+      // A refresh that started during this load and landed first holds a newer page.
+      if (this.activityRefreshes === refreshes)
+        this.set({ activityItems: page.items, activityNext: page.next })
+      this.set({ olderActivityFailed: false, latestActivityFailed: undefined })
       return page.items.length
         ? `loaded ${page.items.length}`
         : 'no activity yet'
@@ -1316,6 +1508,7 @@ export class DemoModel {
       .activity(undefined, activityPageSize, { signal: controller.signal })
       .then((page) => {
         if (controller.signal.aborted || this.federation !== federation) return
+        this.activityRefreshes++
         const fresh = new Set(page.items.map((item) => item.operationId))
         const items = this.state.activityItems
         const merged =

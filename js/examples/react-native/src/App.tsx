@@ -100,8 +100,7 @@ function OnboardingStack() {
       screenOptions={stackOptions}
       screenListeners={({ route }) => ({
         // A failure from the screen just left is about that screen, not the one returned to. On
-        // leaving Restore, not on Welcome's focus: its first focus follows a reopen that failed,
-        // whose reason is shown there.
+        // leaving Restore, not on Welcome's focus: Welcome may be showing why Create failed.
         beforeRemove: () => {
           if (route.name === 'Restore' && !model.isAttaching) {
             model.clearFailure('wallet')
@@ -585,6 +584,47 @@ function ReplaceWalletSheet({
   return <RestoreScreen replaced={navigation.goBack} />
 }
 
+type StuckRoutes = { Restore: undefined }
+const Stuck = createNativeStackNavigator<StuckRoutes>()
+
+/** Restore over a stored wallet that will not open, from the launch screen. */
+function StuckRestore() {
+  return (
+    <Stuck.Navigator screenOptions={stackOptions}>
+      <Stuck.Screen
+        name="Restore"
+        component={StuckRestoreScreen}
+        options={{ title: 'Restore' }}
+      />
+    </Stuck.Navigator>
+  )
+}
+
+function StuckRestoreScreen({
+  navigation,
+}: {
+  navigation: NativeStackNavigationProp<StuckRoutes, 'Restore'>
+}) {
+  const attaching = useDemo().attachesInFlight > 0
+  useLayoutEffect(() => {
+    navigation.setOptions(
+      attaching ? noCloseButton : closeButton(() => model.cancelStuckRestore()),
+    )
+  }, [navigation, attaching])
+  useEffect(() => {
+    // Back returns to the launch screen, rather than closing the app's screen mid-restore.
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        model.cancelStuckRestore()
+        return true
+      },
+    )
+    return () => subscription.remove()
+  }, [])
+  return <RestoreScreen stuck />
+}
+
 /** The wallet once one is open: the design's three tabs, with Send and Receive as sheets. */
 function MainTabs() {
   return (
@@ -636,9 +676,11 @@ function MainTabs() {
 function LaunchScreen({
   failure,
   retry,
+  restore,
 }: {
   failure?: string
   retry: () => void
+  restore?: () => void
 }) {
   return (
     <View style={styles.launch}>
@@ -647,16 +689,24 @@ function LaunchScreen({
         <ActivityIndicator color="#FFFFFF" />
       ) : (
         <View style={styles.launchFailure}>
-          <Text
-            selectable
-            style={[
-              Typeface.callout,
-              { color: '#FFFFFF', textAlign: 'center' },
-            ]}
-          >
+          <Text selectable style={[Typeface.callout, styles.onDark]}>
             {failure}
           </Text>
           <Button title="Try again" kind="primaryOnDark" onPress={retry} />
+          {restore && (
+            <>
+              <Button
+                title="Restore from recovery phrase"
+                kind="secondaryOnDark"
+                onPress={restore}
+              />
+              <Text style={[Typeface.footnote, styles.onDark, styles.hint]}>
+                Restore only if you have its recovery phrase and the invite
+                links of the federations it joined: the phrase brings the wallet
+                back, and joining those federations again recovers their funds.
+              </Text>
+            </>
+          )}
         </View>
       )}
     </View>
@@ -686,7 +736,7 @@ export default function App() {
         // Never a phrase: on Android, words from a Restore abandoned before the back button
         // closed the app outlive the remount, and would turn this reopen into a restore.
         model.setRestoreWords('')
-        model.openWallet()
+        model.openWallet(true)
       },
       (error) => setLaunchFailure(reason(error)),
     )
@@ -695,15 +745,23 @@ export default function App() {
   useEffect(() => {
     // On Android the root remounts after the back button closes the app, while the JS runtime,
     // and the wallet it opened, carry on. That wallet is still open, and opening it again would
-    // be refused as storage in use.
-    if (model.getState().hasSdk) return
+    // be refused as storage in use. A Restore up over a stuck wallet carries on too: a launch
+    // would undo it midway.
+    const { hasSdk, restoringStuck } = model.getState()
+    if (hasSdk || restoringStuck) return
     launch()
   }, [launch])
 
   useEffect(() => {
-    // A reopen that failed falls back to onboarding, where its reason is shown.
+    // An open from onboarding that a remount carried over, and that failed: back to onboarding.
     if (!attaching && !state.hasSdk && reopening) setReopening(false)
   }, [attaching, state.hasSdk, reopening])
+
+  // A stored wallet out of place or not opening: onboarding would only meet it.
+  const stuck =
+    state.replaceLeftOver ??
+    (state.reopenFailure &&
+      `Your wallet is still on this device, but it couldn't be opened.\n\n${state.reopenFailure}`)
 
   let stage: React.ReactNode
   let dark = false
@@ -711,9 +769,23 @@ export default function App() {
     stage = <BackupFlow done={() => model.markBackedUp()} />
   } else if (state.hasSdk) {
     stage = <MainTabs />
-  } else if (state.replaceLeftOver !== undefined) {
-    // A replace's old wallet is not back: nothing may be created over the spot it returns to.
-    stage = <LaunchScreen failure={state.replaceLeftOver} retry={launch} />
+  } else if (stuck !== undefined && state.restoringStuck) {
+    stage = <StuckRestore />
+  } else if (stuck !== undefined) {
+    stage = (
+      <LaunchScreen
+        failure={stuck}
+        retry={launch}
+        // Only over a wallet that will not open, once a Try again has failed too.
+        restore={
+          state.replaceLeftOver === undefined &&
+          state.reopenFailure !== undefined &&
+          state.reopenTries >= 2
+            ? () => model.startStuckRestore()
+            : undefined
+        }
+      />
+    )
     dark = true
   } else if (reopening !== false) {
     stage = <LaunchScreen failure={launchFailure} retry={launch} />
@@ -744,4 +816,6 @@ const styles = StyleSheet.create({
     gap: Metrics.gap,
     paddingHorizontal: Metrics.screenPadding,
   },
+  onDark: { color: '#FFFFFF', textAlign: 'center' },
+  hint: { opacity: 0.75 },
 })

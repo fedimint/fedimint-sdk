@@ -16,7 +16,8 @@ const BearerPasteboard = NativeModules.BearerPasteboard as {
  * Copies `value` to the clipboard. A `bearer` value is money to whoever reads it: ecash notes,
  * not an invoice or an address, which are useless to anyone but the payer. Those stay on this
  * device, so Universal Clipboard never syncs them to the user's other devices, and expire after
- * two minutes, as in the iOS demo. The other values keep the plain copy, because pasting an
+ * two minutes, as in the iOS demo; on Android only once the app is open again, so best effort
+ * there. The other values keep the plain copy, because pasting an
  * invoice or address on another device is the point.
  */
 async function copy(value: string, bearer = false): Promise<void> {
