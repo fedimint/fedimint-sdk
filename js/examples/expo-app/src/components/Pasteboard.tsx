@@ -11,8 +11,8 @@ const bearerLifetime = 120
 /**
  * Copies `value` to the clipboard. A `bearer` value is money to whoever reads it (ecash notes),
  * so it goes through the app's native module, which keeps it off the user's other devices and
- * clears it after two minutes. Invoices and addresses keep the plain copy: pasting them on
- * another device is the point.
+ * clears it after two minutes; on Android only once the app is open again, so best effort there.
+ * Invoices and addresses keep the plain copy: pasting them on another device is the point.
  */
 async function copy(value: string, bearer = false): Promise<void> {
   if (bearer) await FedimintDemo.copyBearer(value, bearerLifetime)

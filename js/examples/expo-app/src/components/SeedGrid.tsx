@@ -20,7 +20,10 @@ export function SeedGrid({
   for (let left = 0; left < count; left += 2) rows.push(left)
 
   const slot = (index: number) => (
-    <View style={[styles.slot, index === highlighted && styles.highlighted]}>
+    <View
+      key={index}
+      style={[styles.slot, index === highlighted && styles.highlighted]}
+    >
       <Text style={[Typeface.mono('Regular', 13), { color: Palette.muted }]}>
         {String(index + 1).padStart(2, '0')}
       </Text>
@@ -36,7 +39,12 @@ export function SeedGrid({
           <View style={styles.row}>
             {slot(left)}
             <View style={styles.vRule} />
-            {left + 1 < count ? slot(left + 1) : <View style={{ flex: 1 }} />}
+            {/* Its own key: reused as the next cell, it can leave the row uneven. */}
+            {left + 1 < count ? (
+              slot(left + 1)
+            ) : (
+              <View key="empty" style={{ flex: 1 }} />
+            )}
           </View>
         </Fragment>
       ))}
