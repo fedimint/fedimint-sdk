@@ -46,6 +46,12 @@ as a git dependency. Without the feature the build carries none of that code,
 and the Kotlin, Swift and JavaScript SDKs built from this crate do not carry
 it.
 
+The feature replaces 0.1.0's `extension-api` and `multisig` features, which
+are removed, and there is no migration from them. The `multisig_*` operation
+records a 0.1.0 build wrote are listed as `Unknown` and left as they are, and
+a multispend account's id differs from the id 0.1.0 gave the same group's
+multisig account.
+
 ## Releases
 
 The crate is published as `fedimint-sdk` on crates.io, and its release notes

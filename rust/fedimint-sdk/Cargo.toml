@@ -55,6 +55,10 @@ uniffi = ["dep:uniffi", "dep:async-compat", "dep:uniffi-runtime-wasm"]
 # build carries no stability pool code and none of its dependencies, and the Kotlin, Swift and
 # JavaScript SDKs built from it do not carry it. A build without it lists the multispend
 # operations as `Unknown` and leaves their records as they are.
+#
+# It replaces 0.1.0's `extension-api` and `multisig` features, which are gone, with no migration:
+# the `multisig_*` operation records a 0.1.0 build wrote list as `Unknown`, and a multispend
+# account's id differs from the id 0.1.0 gave the same group's multisig account.
 fedi-stability-pool = ["dep:stability-pool-client", "dep:stability-pool-common"]
 
 [dependencies]
