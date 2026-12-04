@@ -1,9 +1,8 @@
 name: Rust SDK Continuous Integration
 
 # Continuous integration for the fedimint-sdk crate: build, test, ast-grep, clippy
-# (default, `--features uniffi`, `--features extension-api`, `--features multisig`
-# and their combinations), rustfmt, doc, and the wasm-target check, with each
-# feature and all of them.
+# (default, `--features uniffi`, `--features fedi-stability-pool` and both), rustfmt, doc,
+# and the wasm-target check, with each feature and both.
 # The `--features uniffi` clippy is the cheap Android-surface gate: it
 # compiles the `#[uniffi::export]` blocks and type derives on the host, no
 # cross-compile. The real Android build (2 ABIs) lives in android-native.yaml,
@@ -305,9 +304,9 @@ jobs:
         # transaction. See `async_compat_runtime` in src/lib.rs.
         run: cargo test --locked --lib --features uniffi async_compat
 
-      - name: 'Test the extension API and the multisig facade'
+      - name: 'Test the stability pool and the multispend facade'
         # Off by default, so the default test run above compiles none of it.
-        run: cargo test --locked --lib --features extension-api,multisig
+        run: cargo test --locked --lib --features fedi-stability-pool
 
   check:
     name: 'Run clippy, fmt, docs and wasm'
@@ -349,26 +348,20 @@ jobs:
       - name: 'Check clippy (uniffi feature)'
         run: cargo clippy --locked --lib --features uniffi -- -D warnings
 
-      - name: 'Check clippy (extension-api feature)'
-        run: cargo clippy --locked --all-targets --features extension-api -- -D warnings
+      - name: 'Check clippy (fedi-stability-pool feature)'
+        run: cargo clippy --locked --all-targets --features fedi-stability-pool -- -D warnings
 
-      - name: 'Check clippy (multisig feature)'
-        run: cargo clippy --locked --all-targets --features multisig -- -D warnings
-
-      - name: 'Check clippy (extension-api and multisig features)'
-        run: cargo clippy --locked --all-targets --features extension-api,multisig -- -D warnings
-
-      - name: 'Check clippy (uniffi, extension-api and multisig features)'
-        # All three add fields and methods to the same types, so they are compiled together too.
-        run: cargo clippy --locked --lib --features uniffi,extension-api,multisig -- -D warnings
+      - name: 'Check clippy (uniffi and fedi-stability-pool features)'
+        # Both add methods to the same types, so they are compiled together too.
+        run: cargo clippy --locked --lib --features uniffi,fedi-stability-pool -- -D warnings
 
       - name: 'Check docs'
         run: cargo doc --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
 
-      - name: 'Check docs (extension-api and multisig features)'
-        run: cargo doc --no-deps --locked --features extension-api,multisig
+      - name: 'Check docs (fedi-stability-pool feature)'
+        run: cargo doc --no-deps --locked --features fedi-stability-pool
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -381,13 +374,10 @@ jobs:
         # from.
         run: cargo check --locked --target wasm32-unknown-unknown --features uniffi
 
-      - name: 'Check wasm (extension-api feature)'
-        run: cargo check --locked --target wasm32-unknown-unknown --features extension-api
-
-      - name: 'Check wasm (uniffi, extension-api and multisig features)'
+      - name: 'Check wasm (uniffi and fedi-stability-pool features)'
         run: >-
           cargo check --locked --target wasm32-unknown-unknown
-          --features uniffi,extension-api,multisig
+          --features uniffi,fedi-stability-pool
 
   # The one check of this workflow for branch protection to require. It runs on
   # every pull request and merge group whatever they touched, so the check

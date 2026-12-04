@@ -6,7 +6,7 @@ mod page;
 mod rows;
 
 pub(crate) use page::page;
-#[cfg(feature = "multisig")]
+#[cfg(feature = "fedi-stability-pool")]
 pub(crate) use rows::{Accounted, Bucket, Figures, Row, detailed};
 
 /// One row of a federation's activity history.
@@ -72,11 +72,11 @@ pub(crate) use rows::{Accounted, Bucket, Figures, Row, detailed};
 /// | [`OnchainReceive`](OperationKind::OnchainReceive) | gross amount that arrived on chain | all federation-side claim costs, aggregated, per [`OnchainReceiveDetails::fee`](crate::OnchainReceiveDetails::fee); `None` until the claim settles |
 /// | [`Recovery`](OperationKind::Recovery) | `None`, nothing was transferred | `None` |
 #[cfg_attr(
-    feature = "multisig",
+    feature = "fedi-stability-pool",
     doc = "\
-| [`MultisigDeposit`](OperationKind::MultisigDeposit) | amount put into the account | `None`, not recorded |
-| [`MultisigTransfer`](OperationKind::MultisigTransfer) | amount paid out of the account, `None` when it is fiat; no direction, as it moves value between two accounts and not this balance | `None` |
-| [`MultisigSweep`](OperationKind::MultisigSweep) | payouts moved into the balance; `None` until the sweep is done | `None`, not recorded |"
+| [`MultispendDeposit`](OperationKind::MultispendDeposit) | amount put into the account | `None`, not recorded |
+| [`MultispendTransfer`](OperationKind::MultispendTransfer) | amount paid out of the account; no direction, as it moves value between two accounts and not this balance | `None` |
+| [`MultispendSweep`](OperationKind::MultispendSweep) | payouts moved into the balance; `None` until the sweep is done | `None`, not recorded |"
 )]
 /// | [`Unknown`](OperationKind::Unknown) | `None`, nothing may be guessed | `None` |
 ///
@@ -215,8 +215,8 @@ pub struct ActivityItem {
     /// [`Incoming`](Direction::Incoming) credited `amount - fee`. A row with
     /// no direction has no identity to reconcile. Its figures are `None`.
     #[cfg_attr(
-        feature = "multisig",
-        doc = "The exception is a [`MultisigTransfer`](OperationKind::MultisigTransfer), which \
+        feature = "fedi-stability-pool",
+        doc = "The exception is a [`MultispendTransfer`](OperationKind::MultispendTransfer), which \
                reports the amount it moved between two accounts, none of which touched this \
                balance."
     )]
@@ -309,14 +309,14 @@ pub enum Direction {
 /// | [`RecoveryState::Done`](crate::RecoveryState::Done) | [`Success`](Self::Success) |
 /// | [`RecoveryState::Failed`](crate::RecoveryState::Failed) | [`Failed`](Self::Failed) |
 #[cfg_attr(
-    feature = "multisig",
+    feature = "fedi-stability-pool",
     doc = "\
-| [`MultisigDepositState::Done`](crate::MultisigDepositState::Done) | [`Success`](Self::Success) |
-| [`MultisigDepositState::Failed`](crate::MultisigDepositState::Failed) | [`Failed`](Self::Failed) |
-| [`MultisigTransferState::Done`](crate::MultisigTransferState::Done) | [`Success`](Self::Success) |
-| [`MultisigTransferState::Failed`](crate::MultisigTransferState::Failed) | [`Failed`](Self::Failed) |
-| [`MultisigSweepState::Done`](crate::MultisigSweepState::Done) | [`Success`](Self::Success) |
-| [`MultisigSweepState::Failed`](crate::MultisigSweepState::Failed) | [`Failed`](Self::Failed) |"
+| [`MultispendDepositState::Done`](crate::MultispendDepositState::Done) | [`Success`](Self::Success) |
+| [`MultispendDepositState::Failed`](crate::MultispendDepositState::Failed) | [`Failed`](Self::Failed) |
+| [`MultispendTransferState::Done`](crate::MultispendTransferState::Done) | [`Success`](Self::Success) |
+| [`MultispendTransferState::Failed`](crate::MultispendTransferState::Failed) | [`Failed`](Self::Failed) |
+| [`MultispendSweepState::Done`](crate::MultispendSweepState::Done) | [`Success`](Self::Success) |
+| [`MultispendSweepState::Failed`](crate::MultispendSweepState::Failed) | [`Failed`](Self::Failed) |"
 )]
 ///
 /// The one placement that is a judgement rather than a reading is

@@ -58,8 +58,8 @@ fn capabilities_follow_either_generation_of_each_family() {
             ecash: true,
             lightning: true,
             onchain: true,
-            #[cfg(feature = "multisig")]
-            multisig: false
+            #[cfg(feature = "fedi-stability-pool")]
+            fedi_stability_pool: false
         }
     );
     assert_eq!(
@@ -68,8 +68,8 @@ fn capabilities_follow_either_generation_of_each_family() {
             ecash: true,
             lightning: true,
             onchain: true,
-            #[cfg(feature = "multisig")]
-            multisig: false
+            #[cfg(feature = "fedi-stability-pool")]
+            fedi_stability_pool: false
         }
     );
     assert_eq!(
@@ -78,8 +78,8 @@ fn capabilities_follow_either_generation_of_each_family() {
             ecash: false,
             lightning: false,
             onchain: false,
-            #[cfg(feature = "multisig")]
-            multisig: false
+            #[cfg(feature = "fedi-stability-pool")]
+            fedi_stability_pool: false
         }
     );
     assert_eq!(
@@ -88,8 +88,19 @@ fn capabilities_follow_either_generation_of_each_family() {
             ecash: true,
             lightning: false,
             onchain: false,
-            #[cfg(feature = "multisig")]
-            multisig: false
+            #[cfg(feature = "fedi-stability-pool")]
+            fedi_stability_pool: false
+        }
+    );
+    assert_eq!(
+        capabilities_of(&kinds(&["mint", "multi_sig_stability_pool"])),
+        Capabilities {
+            ecash: true,
+            lightning: false,
+            onchain: false,
+            // A build without the stability pool reads its kind as one it does not speak.
+            #[cfg(feature = "fedi-stability-pool")]
+            fedi_stability_pool: true
         }
     );
 }
@@ -100,42 +111,18 @@ fn the_registry_carries_every_kind_this_build_speaks() {
     let present: Vec<String> = inits.kinds().iter().map(ToString::to_string).collect();
     assert_eq!(
         present,
-        vec!["ln", "lnv2", "meta", "mint", "mintv2", "wallet", "walletv2"]
+        vec![
+            "ln",
+            "lnv2",
+            "meta",
+            "mint",
+            "mintv2",
+            #[cfg(feature = "fedi-stability-pool")]
+            "multi_sig_stability_pool",
+            "wallet",
+            "walletv2"
+        ]
     );
-}
-
-#[cfg(feature = "extension-api")]
-#[test]
-fn an_extension_module_of_a_new_kind_is_attached() {
-    use fedimint_client::module_init::DynClientModuleInit;
-
-    let inits = with_new_kinds(
-        &ModuleInitRegistry::new(),
-        vec![DynClientModuleInit::from(
-            fedimint_mint_client::MintClientInit,
-        )],
-    )
-    .expect("a kind the registry does not have is attached");
-    let present: Vec<String> = inits.kinds().iter().map(ToString::to_string).collect();
-    assert_eq!(present, vec!["mint"]);
-}
-
-#[cfg(feature = "extension-api")]
-#[test]
-fn an_extension_module_of_a_registered_kind_is_refused() {
-    use fedimint_client::module_init::DynClientModuleInit;
-
-    // `ModuleInitRegistry::attach` panics on a duplicate kind, and a release build aborts on
-    // a panic, so the refusal has to come first.
-    let err = with_new_kinds(
-        &module_inits(),
-        vec![DynClientModuleInit::from(
-            fedimint_mint_client::MintClientInit,
-        )],
-    )
-    .expect_err("a kind the SDK ships is refused");
-    assert_eq!(err.code, ErrorCode::InvalidInput);
-    assert!(err.message.contains("mint"), "{}", err.message);
 }
 
 #[test]

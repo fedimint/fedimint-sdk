@@ -25,10 +25,11 @@
 //! requires at an exact version. The Kotlin, Swift and JavaScript SDKs are
 //! generated from this surface, behind the `uniffi` feature.
 //!
-//! The `Multisig` facade, behind the `multisig` feature, is the one with no
-//! module behind it in this crate: a build that carries one adds it with the
-//! `extension-api` feature, and everywhere else `Federation::multisig` is
-//! `None`.
+//! Fedi's stability pool, behind the `fedi-stability-pool` feature, is the one
+//! module this crate offers that is not Fedimint's own: the feature registers
+//! it, `Federation::fedi_stability_pool` is there on every federation that runs
+//! it and `None` everywhere else, and its multispend accounts are reached
+//! through `FediStabilityPool::multispend`.
 //!
 //! # A worked example
 //!
@@ -163,7 +164,7 @@
 //! Not every federation runs every module. Rather than making an application
 //! find that out by attempting an operation and catching the failure,
 //! [`Federation::ecash`], [`Federation::lightning`] and [`Federation::onchain`]
-//! (and `Federation::multisig`, behind its feature) return `Option`, and
+//! (and `Federation::fedi_stability_pool`, behind its feature) return `Option`, and
 //! [`Federation::capabilities`] reports the same information as plain
 //! booleans so a screen can be laid out before the user touches anything. An
 //! absent capability is an ordinary value to branch on.
@@ -366,9 +367,9 @@ mod db;
 mod discovery;
 mod ecash;
 mod error;
-#[cfg(feature = "extension-api")]
-mod extension;
 mod federation;
+#[cfg(feature = "fedi-stability-pool")]
+mod fedi_stability_pool;
 #[cfg(feature = "uniffi")]
 mod ffi;
 mod inputs;
@@ -378,8 +379,6 @@ mod lightning;
 mod logging;
 mod meta;
 mod modules;
-#[cfg(feature = "multisig")]
-mod multisig;
 mod onchain;
 mod operation;
 mod recovery;
@@ -409,22 +408,21 @@ pub use error::{
     DetailEnvelope, Diagnostic, Error, ErrorCode, ErrorDetails, ModuleGeneration, RawErrorDetails,
     Result,
 };
-#[cfg(feature = "extension-api")]
-pub use extension::Extension;
 pub use federation::{BalanceUpdates, Capabilities, Federation};
+#[cfg(feature = "fedi-stability-pool")]
+pub use fedi_stability_pool::{
+    FediStabilityPool,
+    multispend::{
+        Approval, MemberKey, Multispend, MultispendAccount, MultispendAccountId,
+        MultispendDepositDetails, MultispendDepositState, MultispendSweepDetails,
+        MultispendSweepState, MultispendTransferDetails, MultispendTransferState, Policy, Proposal,
+    },
+};
 pub use lightning::{
     Lightning, LightningRoute, LnFeeBreakdown, LnQuote, LnReceive, LnReceiveDetails,
     LnReceiveState, LnSendDetails, LnSendState,
 };
 pub use meta::{ConsensusMetadata, Meta};
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-pub use multisig::MultisigBackend;
-#[cfg(feature = "multisig")]
-pub use multisig::{
-    Approval, MemberKey, Multisig, MultisigAccount, MultisigAccountId, MultisigAmount,
-    MultisigDenomination, MultisigDepositDetails, MultisigDepositState, MultisigSweepDetails,
-    MultisigSweepState, MultisigTransferDetails, MultisigTransferState, Policy, Proposal,
-};
 pub use onchain::{
     Onchain, OnchainDeposits, OnchainQuote, OnchainReceiveDetails, OnchainReceiveFeeBreakdown,
     OnchainReceiveState, OnchainSendDetails, OnchainSendFeeBreakdown, OnchainSendState,

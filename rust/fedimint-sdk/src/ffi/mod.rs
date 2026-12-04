@@ -43,9 +43,9 @@
 pub(crate) mod ecash;
 pub(crate) mod error;
 pub(crate) mod federation;
+#[cfg(feature = "fedi-stability-pool")]
+pub(crate) mod fedi_stability_pool;
 pub(crate) mod lightning;
-#[cfg(feature = "multisig")]
-pub(crate) mod multisig;
 pub(crate) mod onchain;
 pub(crate) mod operation;
 pub(crate) mod quote;

@@ -38,8 +38,8 @@ use crate::{
     EcashReceiveState, EcashSendState, Error, ErrorCode, LnReceiveState, LnSendState,
     OnchainReceiveState, OnchainSendState, OperationId, RecoveryState, Result,
 };
-#[cfg(feature = "multisig")]
-use crate::{MultisigDepositState, MultisigSweepState, MultisigTransferState};
+#[cfg(feature = "fedi-stability-pool")]
+use crate::{MultispendDepositState, MultispendSweepState, MultispendTransferState};
 
 // The sealing module for `OperationState` and `OperationDetails`. `pub(crate)` so the facade
 // modules can implement `Sealed` next to each state enum and details record they define, while
@@ -107,11 +107,11 @@ pub trait OperationState: sealed::Sealed + Clone + Send + Sync + 'static {
 /// render or complete a reattached operation, [`Operation::details`] and the
 /// current state supply between them.
 #[cfg_attr(
-    feature = "multisig",
+    feature = "fedi-stability-pool",
     doc = "
 One value is in both although its state carries it for good: what a sweep moved, which
-[`MultisigSweepState::Done`](crate::MultisigSweepState::Done) announces and
-[`MultisigSweepDetails::amount`](crate::MultisigSweepDetails::amount) keeps, so that the activity
+[`MultispendSweepState::Done`](crate::MultispendSweepState::Done) announces and
+[`MultispendSweepDetails::amount`](crate::MultispendSweepDetails::amount) keeps, so that the activity
 history reads it off the record like every other figure."
 )]
 // The client's own operation log is authoritative for an operation's existence; this record is a
@@ -957,48 +957,50 @@ impl AnyOperation {
         }
     }
 
-    /// Recovers a typed handle if this is a deposit into a multisig account.
+    /// Recovers a typed handle if this is a deposit into a multispend account.
     ///
     /// `None` for any other kind, for a record this build cannot interpret,
     /// and for a record of *this* kind whose typed state this build cannot
     /// observe; see the type documentation for how to tell those apart.
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    pub fn as_multisig_deposit(&self) -> Option<Operation<MultisigDepositState>> {
+    #[cfg(feature = "fedi-stability-pool")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "fedi-stability-pool")))]
+    pub fn as_multispend_deposit(&self) -> Option<Operation<MultispendDepositState>> {
         match driver_for(self.inner.kind)? {
-            ErasedDriver::MultisigDeposit(driver) => {
-                self.typed(OperationKind::MultisigDeposit, driver)
+            ErasedDriver::MultispendDeposit(driver) => {
+                self.typed(OperationKind::MultispendDeposit, driver)
             }
             _ => None,
         }
     }
 
-    /// Recovers a typed handle if this is a payment out of a multisig account.
+    /// Recovers a typed handle if this is a payment out of a multispend account.
     ///
     /// `None` for any other kind, for a record this build cannot interpret,
     /// and for a record of *this* kind whose typed state this build cannot
     /// observe; see the type documentation for how to tell those apart.
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    pub fn as_multisig_transfer(&self) -> Option<Operation<MultisigTransferState>> {
+    #[cfg(feature = "fedi-stability-pool")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "fedi-stability-pool")))]
+    pub fn as_multispend_transfer(&self) -> Option<Operation<MultispendTransferState>> {
         match driver_for(self.inner.kind)? {
-            ErasedDriver::MultisigTransfer(driver) => {
-                self.typed(OperationKind::MultisigTransfer, driver)
+            ErasedDriver::MultispendTransfer(driver) => {
+                self.typed(OperationKind::MultispendTransfer, driver)
             }
             _ => None,
         }
     }
 
-    /// Recovers a typed handle if this is a sweep of multisig payouts.
+    /// Recovers a typed handle if this is a sweep of multispend payouts.
     ///
     /// `None` for any other kind, for a record this build cannot interpret,
     /// and for a record of *this* kind whose typed state this build cannot
     /// observe; see the type documentation for how to tell those apart.
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    pub fn as_multisig_sweep(&self) -> Option<Operation<MultisigSweepState>> {
+    #[cfg(feature = "fedi-stability-pool")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "fedi-stability-pool")))]
+    pub fn as_multispend_sweep(&self) -> Option<Operation<MultispendSweepState>> {
         match driver_for(self.inner.kind)? {
-            ErasedDriver::MultisigSweep(driver) => self.typed(OperationKind::MultisigSweep, driver),
+            ErasedDriver::MultispendSweep(driver) => {
+                self.typed(OperationKind::MultispendSweep, driver)
+            }
             _ => None,
         }
     }
@@ -1127,21 +1129,21 @@ pub enum OperationKind {
     /// Restoring a wallet from its seed, tracked by
     /// [`RecoveryState`](crate::RecoveryState).
     Recovery,
-    /// A deposit into a multisig account, tracked by
-    /// [`MultisigDepositState`](crate::MultisigDepositState).
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    MultisigDeposit,
-    /// A payment out of a multisig account, tracked by
-    /// [`MultisigTransferState`](crate::MultisigTransferState).
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    MultisigTransfer,
-    /// Moving multisig payouts into the ecash balance, tracked by
-    /// [`MultisigSweepState`](crate::MultisigSweepState).
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    MultisigSweep,
+    /// A deposit into a multispend account, tracked by
+    /// [`MultispendDepositState`](crate::MultispendDepositState).
+    #[cfg(feature = "fedi-stability-pool")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "fedi-stability-pool")))]
+    MultispendDeposit,
+    /// A payment out of a multispend account, tracked by
+    /// [`MultispendTransferState`](crate::MultispendTransferState).
+    #[cfg(feature = "fedi-stability-pool")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "fedi-stability-pool")))]
+    MultispendTransfer,
+    /// Moving multispend payouts into the ecash balance, tracked by
+    /// [`MultispendSweepState`](crate::MultispendSweepState).
+    #[cfg(feature = "fedi-stability-pool")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "fedi-stability-pool")))]
+    MultispendSweep,
     /// An operation this SDK version cannot interpret.
     ///
     /// Persisted operations outlive the version that created them: an
@@ -1235,10 +1237,10 @@ impl OperationKind {
             | OperationKind::OnchainSend
             | OperationKind::OnchainReceive
             | OperationKind::Recovery => READABLE_STATE_SCHEMA,
-            #[cfg(feature = "multisig")]
-            OperationKind::MultisigDeposit
-            | OperationKind::MultisigTransfer
-            | OperationKind::MultisigSweep => READABLE_STATE_SCHEMA,
+            #[cfg(feature = "fedi-stability-pool")]
+            OperationKind::MultispendDeposit
+            | OperationKind::MultispendTransfer
+            | OperationKind::MultispendSweep => READABLE_STATE_SCHEMA,
             OperationKind::Unknown => 0,
         }
     }
@@ -1335,12 +1337,12 @@ pub(crate) fn kind_of_tag(tag: &str) -> OperationKind {
         kinds::ONCHAIN_SEND => OperationKind::OnchainSend,
         kinds::ONCHAIN_RECEIVE => OperationKind::OnchainReceive,
         kinds::RECOVERY => OperationKind::Recovery,
-        #[cfg(feature = "multisig")]
-        kinds::MULTISIG_DEPOSIT => OperationKind::MultisigDeposit,
-        #[cfg(feature = "multisig")]
-        kinds::MULTISIG_TRANSFER => OperationKind::MultisigTransfer,
-        #[cfg(feature = "multisig")]
-        kinds::MULTISIG_SWEEP => OperationKind::MultisigSweep,
+        #[cfg(feature = "fedi-stability-pool")]
+        kinds::MULTISPEND_DEPOSIT => OperationKind::MultispendDeposit,
+        #[cfg(feature = "fedi-stability-pool")]
+        kinds::MULTISPEND_TRANSFER => OperationKind::MultispendTransfer,
+        #[cfg(feature = "fedi-stability-pool")]
+        kinds::MULTISPEND_SWEEP => OperationKind::MultispendSweep,
         _ => OperationKind::Unknown,
     }
 }
@@ -1587,15 +1589,15 @@ pub(crate) enum ErasedDriver {
     OnchainReceive(Arc<dyn Driver<OnchainReceiveState>>),
     /// Observes [`RecoveryState`](crate::RecoveryState).
     Recovery(Arc<dyn Driver<RecoveryState>>),
-    /// Observes [`MultisigDepositState`](crate::MultisigDepositState).
-    #[cfg(feature = "multisig")]
-    MultisigDeposit(Arc<dyn Driver<MultisigDepositState>>),
-    /// Observes [`MultisigTransferState`](crate::MultisigTransferState).
-    #[cfg(feature = "multisig")]
-    MultisigTransfer(Arc<dyn Driver<MultisigTransferState>>),
-    /// Observes [`MultisigSweepState`](crate::MultisigSweepState).
-    #[cfg(feature = "multisig")]
-    MultisigSweep(Arc<dyn Driver<MultisigSweepState>>),
+    /// Observes [`MultispendDepositState`](crate::MultispendDepositState).
+    #[cfg(feature = "fedi-stability-pool")]
+    MultispendDeposit(Arc<dyn Driver<MultispendDepositState>>),
+    /// Observes [`MultispendTransferState`](crate::MultispendTransferState).
+    #[cfg(feature = "fedi-stability-pool")]
+    MultispendTransfer(Arc<dyn Driver<MultispendTransferState>>),
+    /// Observes [`MultispendSweepState`](crate::MultispendSweepState).
+    #[cfg(feature = "fedi-stability-pool")]
+    MultispendSweep(Arc<dyn Driver<MultispendSweepState>>),
 }
 
 /// The driver this build observes `kind` with, if it has one.
@@ -1616,7 +1618,7 @@ pub(crate) enum ErasedDriver {
 pub(crate) fn driver_for(kind: OperationKind) -> Option<ErasedDriver> {
     match kind {
         // One arm per `OperationKind` variant, written by the facade that owns that kind: ecash,
-        // lightning, on-chain, recovery and multisig. No wildcard: a variant added to
+        // lightning, on-chain, recovery and multispend. No wildcard: a variant added to
         // `OperationKind` does not compile until its driver is named here, which is what lets
         // `support` promise that `Observable` means a typed handle.
         OperationKind::EcashSend => Some(ErasedDriver::EcashSend(Arc::new(
@@ -1640,17 +1642,17 @@ pub(crate) fn driver_for(kind: OperationKind) -> Option<ErasedDriver> {
         OperationKind::Recovery => Some(ErasedDriver::Recovery(Arc::new(
             crate::recovery::RecoveryDriver,
         ))),
-        #[cfg(feature = "multisig")]
-        OperationKind::MultisigDeposit => Some(ErasedDriver::MultisigDeposit(Arc::new(
-            crate::multisig::MultisigDepositDriver::default(),
+        #[cfg(feature = "fedi-stability-pool")]
+        OperationKind::MultispendDeposit => Some(ErasedDriver::MultispendDeposit(Arc::new(
+            crate::fedi_stability_pool::multispend::MultispendDepositDriver::default(),
         ))),
-        #[cfg(feature = "multisig")]
-        OperationKind::MultisigTransfer => Some(ErasedDriver::MultisigTransfer(Arc::new(
-            crate::multisig::MultisigTransferDriver::default(),
+        #[cfg(feature = "fedi-stability-pool")]
+        OperationKind::MultispendTransfer => Some(ErasedDriver::MultispendTransfer(Arc::new(
+            crate::fedi_stability_pool::multispend::MultispendTransferDriver::default(),
         ))),
-        #[cfg(feature = "multisig")]
-        OperationKind::MultisigSweep => Some(ErasedDriver::MultisigSweep(Arc::new(
-            crate::multisig::MultisigSweepDriver::default(),
+        #[cfg(feature = "fedi-stability-pool")]
+        OperationKind::MultispendSweep => Some(ErasedDriver::MultispendSweep(Arc::new(
+            crate::fedi_stability_pool::multispend::MultispendSweepDriver::default(),
         ))),
         // No driver, by construction: an unrecognised kind has nothing to observe.
         OperationKind::Unknown => None,

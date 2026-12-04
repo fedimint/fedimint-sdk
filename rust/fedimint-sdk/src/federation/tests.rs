@@ -360,8 +360,8 @@ fn a_closed_federation_still_describes_itself() {
             ecash: true,
             lightning: true,
             onchain: true,
-            #[cfg(feature = "multisig")]
-            multisig: false,
+            #[cfg(feature = "fedi-stability-pool")]
+            fedi_stability_pool: false,
         }
     );
     assert_eq!(
@@ -1051,174 +1051,11 @@ fn recovery_progress_is_read_back_only_for_the_attempt_it_was_published_for() {
     assert_eq!(federation.recovery_progress_of(attempt), None);
 }
 
-#[cfg(feature = "extension-api")]
-#[test]
-fn extensions_are_told_once_about_each_client() {
-    let db = federation_namespace(&in_memory_root(), [1u8; 32]);
-    let federation = FederationInner::detached(db, true);
-
-    // A recovery's swap and the end of the bring-up it happened in both reach for the
-    // extensions with one client.
-    assert!(federation.mark_told());
-    assert!(!federation.mark_told(), "one client is announced once");
-
-    // The client a later swap puts in place is announced in turn.
-    federation.bump_client_identity();
-    assert!(federation.mark_told(), "a fresh client is announced");
-}
-
-/// Runs extension work that holds `handle` for as long as it runs and never ends on its own.
-#[cfg(feature = "extension-api")]
-fn run_work_holding(
-    handle: &std::sync::Arc<()>,
-    client_stop: tokio::sync::watch::Receiver<bool>,
-    instance: tokio::sync::watch::Receiver<bool>,
-) {
-    let held = handle.clone();
-    let work = Box::pin(async move {
-        let _held = held;
-        futures::future::pending::<()>().await;
-    });
-    run_extension_work(work, told_to_stop(client_stop), instance);
-}
-
-#[cfg(feature = "extension-api")]
+#[cfg(feature = "fedi-stability-pool")]
 #[tokio::test(flavor = "multi_thread")]
-async fn extension_work_ends_when_the_instance_is_dropped() {
-    let handle = std::sync::Arc::new(());
-    let (_client_stop, client_stop_rx) = tokio::sync::watch::channel(false);
-    let (instance, instance_rx) = tokio::sync::watch::channel(false);
-    run_work_holding(&handle, client_stop_rx, instance_rx);
-
-    fedimint_core::runtime::sleep(core::time::Duration::from_millis(50)).await;
-    assert_eq!(
-        std::sync::Arc::strong_count(&handle),
-        2,
-        "the work runs until something stops it"
-    );
-
-    // What dropping the last handle on an instance does to its shutdown watch.
-    drop(instance);
-    assert!(
-        handle_released(&handle).await,
-        "the work kept the client after the instance was dropped"
-    );
-}
-
-#[cfg(feature = "extension-api")]
-#[tokio::test(flavor = "multi_thread")]
-async fn extension_work_ends_when_the_instance_shuts_down() {
-    let handle = std::sync::Arc::new(());
-    let (_client_stop, client_stop_rx) = tokio::sync::watch::channel(false);
-    let (instance, instance_rx) = tokio::sync::watch::channel(false);
-    run_work_holding(&handle, client_stop_rx, instance_rx);
-
-    instance.send_replace(true);
-    assert!(
-        handle_released(&handle).await,
-        "the work kept the client after the instance shut down"
-    );
-}
-
-#[cfg(feature = "extension-api")]
-#[tokio::test(flavor = "multi_thread")]
-async fn extension_work_ends_when_its_client_is_told_to_stop() {
-    let handle = std::sync::Arc::new(());
-    let (client_stop, client_stop_rx) = tokio::sync::watch::channel(false);
-    let (_instance, instance_rx) = tokio::sync::watch::channel(false);
-    run_work_holding(&handle, client_stop_rx, instance_rx);
-
-    client_stop.send_replace(true);
-    assert!(
-        handle_released(&handle).await,
-        "the work kept the client after it was told to stop"
-    );
-}
-
-#[cfg(feature = "extension-api")]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_recovering_federation_is_awaited_until_it_runs_or_stops() {
-    use futures::FutureExt as _;
-
+async fn multispend_is_offered_where_the_stability_pool_runs() {
     let sdk = crate::Sdk::builder()
         .storage(crate::Storage::in_memory())
-        .build()
-        .await
-        .expect("an instance opens");
-    let inner = FederationInner::detached_in(
-        Arc::downgrade(sdk.inner()),
-        federation_namespace(&in_memory_root(), [1u8; 32]),
-        true,
-    );
-    let federation = Federation::new(inner.clone());
-    federation
-        .await_running()
-        .await
-        .expect("a running federation is running already");
-
-    inner.set_status(FederationStatus::Recovering);
-    let mut running = Box::pin(federation.await_running());
-    assert!(
-        running.as_mut().now_or_never().is_none(),
-        "still recovering"
-    );
-    inner.set_status(FederationStatus::Running);
-    running.await.expect("the recovery is done");
-
-    inner.set_status(FederationStatus::Recovering);
-    let mut running = Box::pin(federation.await_running());
-    assert!(
-        running.as_mut().now_or_never().is_none(),
-        "still recovering"
-    );
-    inner.set_status(FederationStatus::Closed);
-    let err = running.await.expect_err("closed before it ran");
-    assert_eq!(err.code, ErrorCode::FederationClosed);
-
-    inner.set_status(FederationStatus::Recovering);
-    let mut running = Box::pin(federation.await_running());
-    assert!(
-        running.as_mut().now_or_never().is_none(),
-        "still recovering"
-    );
-    drop(sdk);
-    let err = tokio::time::timeout(core::time::Duration::from_secs(5), running)
-        .await
-        .expect("the wait ends with the instance")
-        .expect_err("the instance went away");
-    assert_eq!(err.code, ErrorCode::FederationClosed);
-}
-
-#[cfg(feature = "extension-api")]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_federation_without_a_client_hands_none_out() {
-    let db = federation_namespace(&in_memory_root(), [1u8; 32]);
-    let federation = Federation::new(FederationInner::detached(db, true));
-
-    let err = federation
-        .client()
-        .await
-        .expect_err("there is no client to hand out");
-    assert_eq!(err.code, ErrorCode::FederationClosed);
-}
-
-/// Backs multisig with a backend that is never reached.
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-struct MultisigExtension;
-
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-impl crate::Extension for MultisigExtension {
-    fn multisig(&self) -> Option<Arc<dyn crate::MultisigBackend>> {
-        Some(Arc::new(crate::multisig::UnreachableBackend))
-    }
-}
-
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-#[tokio::test(flavor = "multi_thread")]
-async fn multisig_is_offered_where_the_backends_module_runs() {
-    let sdk = crate::Sdk::builder()
-        .storage(crate::Storage::in_memory())
-        .extension(Arc::new(MultisigExtension))
         .build()
         .await
         .expect("an instance opens");
@@ -1230,31 +1067,34 @@ async fn multisig_is_offered_where_the_backends_module_runs() {
     let federation = Federation::new(inner.clone());
 
     // Until it comes up, no configuration has been read.
-    assert!(federation.multisig().is_none());
-    assert!(!federation.capabilities().multisig);
+    assert!(federation.fedi_stability_pool().is_none());
+    assert!(!federation.capabilities().fedi_stability_pool);
 
     inner.set_module_kinds(&["mint".to_owned()]);
-    assert!(federation.multisig().is_none(), "the module is not run");
-    assert!(!federation.capabilities().multisig);
+    assert!(
+        federation.fedi_stability_pool().is_none(),
+        "the module is not run"
+    );
+    assert!(!federation.capabilities().fedi_stability_pool);
 
     inner.set_module_kinds(&[
         "mint".to_owned(),
-        crate::multisig::UnreachableBackend::MODULE.to_owned(),
+        crate::fedi_stability_pool::MODULE_KIND.to_owned(),
     ]);
-    assert!(federation.multisig().is_some());
-    assert!(federation.capabilities().multisig);
+    assert!(federation.fedi_stability_pool().is_some());
+    assert!(federation.capabilities().fedi_stability_pool);
     // The other capabilities still come from the record.
     assert!(federation.capabilities().ecash);
 
     // A handle that outlives its instance still answers the same.
     drop(sdk);
-    assert!(federation.multisig().is_some());
-    assert!(federation.capabilities().multisig);
+    assert!(federation.fedi_stability_pool().is_some());
+    assert!(federation.capabilities().fedi_stability_pool);
 }
 
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
+#[cfg(feature = "fedi-stability-pool")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_federation_not_running_offers_multisig_from_its_stored_configuration() {
+async fn a_federation_not_running_offers_multispend_from_its_stored_configuration() {
     use std::collections::BTreeMap;
 
     use fedimint_core::config::{ClientConfig, ClientModuleConfig, GlobalClientConfig};
@@ -1264,12 +1104,11 @@ async fn a_federation_not_running_offers_multisig_from_its_stored_configuration(
 
     let sdk = crate::Sdk::builder()
         .storage(crate::Storage::in_memory())
-        .extension(Arc::new(MultisigExtension))
         .build()
         .await
         .expect("an instance opens");
     let db = federation_namespace(&in_memory_root(), [1u8; 32]);
-    // What a client keeps in the store: a configuration declaring the backend's module.
+    // What a client keeps in the store: a configuration declaring the stability pool.
     let config = ClientConfig {
         global: GlobalClientConfig {
             api_endpoints: BTreeMap::new(),
@@ -1280,7 +1119,7 @@ async fn a_federation_not_running_offers_multisig_from_its_stored_configuration(
         modules: BTreeMap::from([(
             0,
             ClientModuleConfig {
-                kind: ModuleKind::clone_from_str(crate::multisig::UnreachableBackend::MODULE),
+                kind: ModuleKind::clone_from_str(crate::fedi_stability_pool::MODULE_KIND),
                 version: ModuleConsensusVersion::new(0, 0),
                 config: DynRawFallback::Raw {
                     module_instance_id: 0,
@@ -1295,28 +1134,9 @@ async fn a_federation_not_running_offers_multisig_from_its_stored_configuration(
     dbtx.commit_tx().await;
     let inner = FederationInner::detached_in(Arc::downgrade(sdk.inner()), db, false);
     let federation = Federation::new(inner.clone());
-    assert!(federation.multisig().is_none());
+    assert!(federation.fedi_stability_pool().is_none());
 
     reconcile_on_open(&inner).await;
-    assert!(federation.multisig().is_some());
-    assert!(federation.capabilities().multisig);
-}
-
-#[cfg(all(feature = "extension-api", feature = "multisig"))]
-#[tokio::test(flavor = "multi_thread")]
-async fn multisig_is_not_offered_without_a_backend() {
-    let sdk = crate::Sdk::builder()
-        .storage(crate::Storage::in_memory())
-        .build()
-        .await
-        .expect("an instance opens");
-    let inner = FederationInner::detached_in(
-        Arc::downgrade(sdk.inner()),
-        federation_namespace(&in_memory_root(), [1u8; 32]),
-        true,
-    );
-    inner.set_module_kinds(&[crate::multisig::UnreachableBackend::MODULE.to_owned()]);
-    let federation = Federation::new(inner);
-    assert!(federation.multisig().is_none());
-    assert!(!federation.capabilities().multisig);
+    assert!(federation.fedi_stability_pool().is_some());
+    assert!(federation.capabilities().fedi_stability_pool);
 }
