@@ -15,10 +15,10 @@ Opens the SDK on a data directory and gives you a session.
 
 **Parameters**
 
-| Name               | Type       | Description                                                                                                         |
-| ------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------- |
-| `options.dataDir`  | `string`   | The directory where the SDK keeps its data.                                                                         |
-| `options.mnemonic` | `string[]` | Optional. Seed `words` to establish. Omit it to use the stored seed, or to make a new seed over an empty directory. |
+| Name               | Type       | Description                                                                                                                                                                                           |
+| ------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `options.dataDir`  | `string`   | The directory where the SDK keeps its data.                                                                                                                                                           |
+| `options.mnemonic` | `string[]` | Optional. Seed `words` to establish. Released 0.1.0: omit to load or generate a seed. Unreleased source API: omit to load an existing seed or open seedless storage; see [migration](./migration.md). |
 
 **Returns.** `SdkSession`. An open session. It holds `sdk`, `InviteCode.parse`, `Notes.parse`, `Mnemonic.fromWords`, `Mnemonic.generate` and `close()`.
 

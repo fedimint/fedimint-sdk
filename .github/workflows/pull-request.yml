@@ -127,7 +127,7 @@ jobs:
               .github/workflows/pull-request.yml|.github/workflows/verify.yml|.github/actions/*)
                 enable_all
                 ;;
-              js/react-native/react-native/*|js/react-native/react-native-bindings/*|js/examples/react-native/*|js/examples/expo-app/*|scripts/generate-sdk-rn-bindings.sh|scripts/build-sdk-rn-ios.sh|Justfile)
+              docs/react-native/migration.md|js/react-native/react-native/*|js/react-native/react-native-bindings/*|js/examples/react-native/*|js/examples/expo-app/*|scripts/generate-sdk-rn-bindings.sh|scripts/build-sdk-rn-ios.sh|Justfile)
                 react_native=true
                 # The Justfile also holds the web binding recipe.
                 web=true

@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.fedimint.sdk.AnyOperation
@@ -137,8 +138,8 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Opens the SDK over the app-private directory. With no words, `null`
-     * loads the seed already there or generates and persists one over an
-     * empty directory; with words, `Mnemonic.fromWords` restores that seed
+     * loads the seed already there. This wallet action initializes an empty
+     * directory explicitly; with words, `Mnemonic.fromWords` restores that seed
      * (and fails with SEED_MISMATCH if the directory already holds another).
      *
      * Once open, it reattaches to the first federation this storage has
@@ -150,7 +151,24 @@ class MainActivity : AppCompatActivity() {
             if (sdk != null) return@section "already open"
             val mnemonic = if (words.isEmpty()) null else Mnemonic.fromWords(words)
             val opened = createFedimintSdk(filesDir.path, mnemonic)
-            val existing = opened.federations().firstOrNull()
+            val existing = try {
+                if (!opened.hasMnemonic()) opened.setMnemonic(Mnemonic.generate())
+                opened.federations().firstOrNull()
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    try {
+                        opened.shutdown()
+                    } catch (cleanup: Throwable) {
+                        error.addSuppressed(cleanup)
+                    }
+                    try {
+                        opened.close()
+                    } catch (cleanup: Throwable) {
+                        error.addSuppressed(cleanup)
+                    }
+                }
+                throw error
+            }
             withContext(Dispatchers.Main) {
                 sdk = opened
                 existing?.let { attach(it) }
