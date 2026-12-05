@@ -1,5 +1,10 @@
 # @fedimint/web-sdk
 
+> The explicit setup methods below are unreleased. Use matching source-built packages;
+> published `0.1.0` does not provide `hasMnemonic` or `setMnemonic`.
+
+In the unreleased source API, opening empty storage does not create a seed. See the [explicit setup migration note](../../../docs/react-native/migration.md).
+
 The Fedimint SDK for browsers: [`rust/fedimint-sdk`](https://github.com/fedimint/fedimint-sdk/tree/main/rust/fedimint-sdk)
 compiled to WebAssembly and hosted in a dedicated worker, so every call from the main thread is
 asynchronous, including the ones that are synchronous in Rust. The API is generated from the
@@ -8,10 +13,10 @@ Rust one, so it is a view of that API and not a copy of it.
 ## Install
 
 ```sh
-npm install @fedimint/web-sdk
+npm install --save-exact @fedimint/web-sdk@0.1.0
 ```
 
-## Usage
+## Released 0.1.0 usage
 
 ```ts
 import { openSdk, LnReceiveState_Tags } from '@fedimint/web-sdk'
@@ -126,3 +131,34 @@ thread. The package ships it as `dist/generated/fedimint_sdk.d.ts`.
 ## License
 
 MIT
+
+## Unreleased source-build setup
+
+The registry examples above target released `0.1.0`, where opening empty storage
+creates a seed. Offer Create or Restore before opening; pass Restore words as
+`mnemonic` in the opening options. Do not mix that release with source bindings.
+
+For the new seedless API, clone the repository and check out the source commit you
+are integrating. Build every package and native artifact from that same commit:
+
+```sh
+git clone https://github.com/fedimint/fedimint-sdk.git
+cd fedimint-sdk
+# git checkout <your-source-commit>
+pnpm --dir js install --frozen-lockfile
+```
+
+Use the repository's Nix development shells for the generator prerequisites, then:
+
+```sh
+just generate-sdk-web-bindings
+pnpm --dir js --filter @fedimint/web-sdk build
+```
+
+Use the built local web package, including its worker and WASM assets. After the
+user chooses Create, call `await sdk.setMnemonic(await session.Mnemonic.generate())`.
+For Restore, always call `setMnemonic` with the parsed supplied words.
+
+See the [migration note](../../../docs/react-native/migration.md) for setup
+persistence, backup verification and interrupted recovery. A stored seed alone
+does not mean setup is complete.

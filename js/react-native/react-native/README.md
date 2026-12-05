@@ -1,5 +1,10 @@
 # @fedimint/react-native
 
+> The explicit setup methods below are unreleased. Use matching source-built packages;
+> published `0.1.0` does not provide `hasMnemonic` or `setMnemonic`.
+
+In the unreleased source API, opening empty storage does not create a seed. See the [explicit setup migration note](../../../docs/react-native/migration.md).
+
 The Fedimint SDK for React Native: `rust/fedimint-sdk` through its JSI turbo-module bindings
 (`@fedimint/react-native-bindings`), the same API `@fedimint/web-sdk` exposes over a worker, but
 called directly since there is no worker boundary to cross here.
@@ -14,11 +19,11 @@ below that fits your environment.
 #### Installation
 
 ```bash
-npm install @fedimint/react-native @fedimint/react-native-bindings
+npm install @fedimint/react-native@0.1.0 @fedimint/react-native-bindings@0.1.0
 # or
-yarn add @fedimint/react-native @fedimint/react-native-bindings
+yarn add @fedimint/react-native@0.1.0 @fedimint/react-native-bindings@0.1.0
 # or
-pnpm add @fedimint/react-native @fedimint/react-native-bindings
+pnpm add @fedimint/react-native@0.1.0 @fedimint/react-native-bindings@0.1.0
 ```
 
 Install both. `@fedimint/react-native-bindings` is the native module, and React Native only links
@@ -38,14 +43,14 @@ You'll also need `react-native-fs` for a documents directory to store data in:
 npm install react-native-fs
 ```
 
-#### Usage
+#### Released 0.1.0 usage
 
 ```typescript
 import { openSdk, Exception } from '@fedimint/react-native'
 import RNFS from 'react-native-fs'
 
 const dataDir = `${RNFS.DocumentDirectoryPath}/fedimint`
-const { sdk, InviteCode, close } = await openSdk({ dataDir })
+const { sdk, InviteCode, Mnemonic, close } = await openSdk({ dataDir })
 
 try {
   const federation = await sdk.join(InviteCode.parse(inviteCode))
@@ -72,7 +77,7 @@ take the invoice or the address out of it first.
 #### Installation
 
 ```bash
-npm install @fedimint/react-native @fedimint/react-native-bindings
+npm install @fedimint/react-native@0.1.0 @fedimint/react-native-bindings@0.1.0
 npx expo install expo-file-system
 ```
 
@@ -107,7 +112,7 @@ import { Paths } from 'expo-file-system'
 // filesystem path for Rust.
 const dataDir = Paths.document.uri.replace(/^file:\/\//, '') + 'fedimint'
 
-const { sdk, InviteCode, close } = await openSdk({ dataDir })
+const { sdk, InviteCode, Mnemonic, close } = await openSdk({ dataDir })
 const federation = await sdk.join(InviteCode.parse(inviteCode))
 ```
 
@@ -266,3 +271,36 @@ reader of its own: the client keeps it already merged with the configuration met
 ## License
 
 MIT
+
+## Unreleased source-build setup
+
+The registry examples above target released `0.1.0`, where opening empty storage
+creates a seed. Offer Create or Restore before opening; pass Restore words as
+`mnemonic` in the opening options. Do not mix that release with source bindings.
+
+For the new seedless API, clone the repository and check out the source commit you
+are integrating. Build every package and native artifact from that same commit:
+
+```sh
+git clone https://github.com/fedimint/fedimint-sdk.git
+cd fedimint-sdk
+# git checkout <your-source-commit>
+pnpm --dir js install --frozen-lockfile
+```
+
+Use the repository's Nix development shells for the generator prerequisites, then:
+
+```sh
+just generate-sdk-rn-bindings
+pnpm --dir js build:reactnative
+```
+
+Use the matching local React Native packages and build their native library for
+your target platform using the repository's native build instructions; generation
+alone does not build a native runtime. After the user chooses Create, call
+`await sdk.setMnemonic(Mnemonic.generate())`. For Restore, always call
+`setMnemonic(Mnemonic.fromWords(words))` on that session.
+
+See the [migration note](../../../docs/react-native/migration.md) for setup
+persistence, backup verification and interrupted recovery. A stored seed alone
+does not mean setup is complete.
