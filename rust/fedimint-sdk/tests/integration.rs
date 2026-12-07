@@ -726,6 +726,50 @@ async fn lightning_send_pays_an_invoice_from_outside_the_federation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ecash_send_carries_the_federation_invite() {
+    use fedimint_sdk::Amount;
+
+    let devimint = devimint!();
+    if devimint.shape == "mixed" {
+        eprintln!("skipping: the mixed shape is covered by its own test");
+        return;
+    }
+    pin_lnv2_gateway_to_lnd(&devimint);
+    let (_storage, _path, sdk, federation) = joined(&devimint).await;
+    let lightning = federation
+        .lightning()
+        .expect("devimint runs a lightning module");
+    fund(&lightning, 200_000).await;
+    let ecash = federation.ecash().expect("devimint runs a mint module");
+
+    // Only amounts the funded notes cover exactly can be sent; mintv2 sends multiples of 512 msat.
+    let candidates: &[u64] = if devimint.shape == "v2" {
+        &[10_240, 8_192, 4_096, 1_024, 512]
+    } else {
+        &[10_000, 8_192, 4_096, 1_024]
+    };
+    let mut quote = None;
+    for &msats in candidates {
+        match ecash.quote(Amount::from_msats(msats)).await {
+            Ok(found) => {
+                quote = Some(found);
+                break;
+            }
+            Err(err) if err.code == ErrorCode::NotSupported => {}
+            Err(err) => panic!("quoting {msats} msat failed: {err:?}"),
+        }
+    }
+    let quote = quote.expect("one candidate amount is covered exactly");
+
+    let sent = ecash.send(quote).await.expect("the notes are issued");
+    let invite = sent.notes.invite_code().expect("the notes carry an invite");
+    assert_eq!(invite.federation_id(), federation.id());
+    assert_eq!(sent.notes.federation_id(), Some(federation.id()));
+
+    sdk.shutdown().await.expect("shuts down");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lightning_quote_refuses_what_cannot_be_paid() {
     use fedimint_sdk::{Amount, Network};
 
