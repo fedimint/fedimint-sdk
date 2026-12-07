@@ -509,7 +509,7 @@ impl Ecash {
                 // The same shape of remainder is documented on the lightning facade's v2 send
                 // (fedimint/fedimint#9098).
                 let (operation_id, ecash) = mint
-                    .send(upstream_notes_val, extra_meta, false)
+                    .send(upstream_notes_val, extra_meta, true)
                     .await
                     .map_err(map_mintv2_send_error)?;
                 (operation_id, Notes::from_mintv2(ecash), "mintv2")
