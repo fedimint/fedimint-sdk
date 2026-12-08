@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { Alert } from 'react-native'
 import {
   ActivityItem,
   Capabilities,
@@ -319,11 +320,11 @@ async function inFlightRefusal(sdk: SdkLike): Promise<string | undefined> {
   return `Not yet: deleting this wallet now could lose ${list}. Replace it once that is done.`
 }
 
-/** How long a failed close may still hold `dataDir`: well past the SDK's few seconds. */
-const releaseWindow = 30_000
-
+// A relaunch ends the process, and its hold with it.
 function stillClosing(): Error {
-  return new Error('the wallet is still closing. Try again in a moment.')
+  return new Error(
+    'the wallet is still closing. Try again in a moment, or close and reopen the app.',
+  )
 }
 
 /** Why a replace's old wallet is not back in place, for the launch screen. */
@@ -361,6 +362,8 @@ export class DemoModel {
   private activityRefresh?: AbortController
   /** Background refreshes landed, so a user load can tell one came in while it ran. */
   private activityRefreshes = 0
+  /** Background refreshes failed, so a user load does not clear a failure newer than its page. */
+  private activityRefreshFailures = 0
   private revealGeneration = 0
   private lastFederationId?: string
 
@@ -481,7 +484,14 @@ export class DemoModel {
       throw new Error(leftOverText(error))
     }
     try {
-      await moveLegacyWallet()
+      if (await moveLegacyWallet())
+        Alert.alert(
+          'Two wallets on this device',
+          'A wallet from the previous version of this app was found beside the one in use. The ' +
+            'one in use stays open. The other was moved out of the iCloud-backed Documents ' +
+            'folder and kept on this device, unchanged. To use it instead, replace this wallet ' +
+            'with its recovery phrase.',
+        )
     } catch (error) {
       throw new Error(
         `Couldn't set up your wallet from the previous version: ${reason(error)}`,
@@ -520,7 +530,6 @@ export class DemoModel {
         session = await this.openDataDir()
       } catch (error) {
         if (this.mayBeHeld(error)) throw stillClosing()
-        this.releaseFailedAt = undefined
       }
       if (session) {
         try {
@@ -529,7 +538,7 @@ export class DemoModel {
           return true
         } catch (error) {
           // It opens but will not set up: still replaced, unless its close left it held.
-          if (this.releaseFailedAt !== undefined) throw error
+          if (this.releaseFailed) throw error
         }
       }
       let restored: SdkSession | undefined
@@ -625,7 +634,7 @@ export class DemoModel {
   /** Makes an opened session the wallet: its origin, its statuses, and the federation used last. */
   private async adopt(session: SdkSession, origin: WalletOrigin) {
     // It opened, so no earlier session holds the directory any more.
-    this.releaseFailedAt = undefined
+    this.releaseFailed = false
     this.session = session
     this.lastFederationId = await readLastFederationId()
     this.set({
@@ -807,36 +816,37 @@ export class DemoModel {
     try {
       await session.close()
     } catch (error) {
-      this.releaseFailedAt = Date.now()
+      this.releaseFailed = true
       throw error
     }
   }
-  /** When a close last failed, while it may still hold `dataDir`. */
-  private releaseFailedAt?: number
+  /** Whether a close failed and may still hold `dataDir`. */
+  private releaseFailed = false
 
-  /** Throws unless `dataDir` is free after a failed close: an open that closes cleanly proves it. */
+  /**
+   * Throws unless `dataDir` is free after a failed close. Only an open that closes cleanly proves
+   * it: a failed one does not.
+   */
   private async ensureReleased() {
-    if (this.releaseFailedAt === undefined) return
+    if (!this.releaseFailed) return
     let probe: SdkSession
     try {
       probe = await this.openDataDir()
-    } catch (error) {
-      if (this.mayBeHeld(error)) throw stillClosing()
-      this.releaseFailedAt = undefined
-      return
+    } catch {
+      throw stillClosing()
     }
     await this.release(probe)
-    this.releaseFailedAt = undefined
+    this.releaseFailed = false
   }
 
   /**
-   * Whether a failed open may be a failed close's hold. Soon after one, any failure may be: some
-   * come before the SDK checks the hold.
+   * Whether a failed open may be a failed close's hold. After one, any failure may be: some come
+   * before the SDK checks the hold.
    */
   private mayBeHeld(error: unknown): boolean {
-    if (sdkError(error)?.code === ErrorCode.StorageInUse) return true
-    const failedAt = this.releaseFailedAt
-    return failedAt !== undefined && Date.now() - failedAt < releaseWindow
+    return (
+      this.releaseFailed || sdkError(error)?.code === ErrorCode.StorageInUse
+    )
   }
 
   /** Opens `dataDir`, after a failed close waiting about eight seconds for it to come free. */
@@ -846,8 +856,7 @@ export class DemoModel {
         return await openSdk({ dataDir: await prepareDataDir() })
       } catch (error) {
         const busy = sdkError(error)?.code === ErrorCode.StorageInUse
-        if (this.releaseFailedAt === undefined || !busy || wait > 4000)
-          throw error
+        if (!this.releaseFailed || !busy || wait > 4000) throw error
         await new Promise<void>((resolve) => setTimeout(resolve, wait))
       }
     }
@@ -1444,6 +1453,7 @@ export class DemoModel {
       const federation = this.federation
       if (!federation) return 'join a federation first'
       const refreshes = this.activityRefreshes
+      const refreshFailures = this.activityRefreshFailures
       let page: Awaited<ReturnType<typeof federation.activity>>
       try {
         page = await federation.activity(undefined, activityPageSize, {
@@ -1457,7 +1467,9 @@ export class DemoModel {
       // A refresh that started during this load and landed first holds a newer page.
       if (this.activityRefreshes === refreshes)
         this.set({ activityItems: page.items, activityNext: page.next })
-      this.set({ olderActivityFailed: false, latestActivityFailed: undefined })
+      this.set({ olderActivityFailed: false })
+      if (this.activityRefreshFailures === refreshFailures)
+        this.set({ latestActivityFailed: undefined })
       return page.items.length
         ? `loaded ${page.items.length}`
         : 'no activity yet'
@@ -1541,6 +1553,7 @@ export class DemoModel {
           this.federation !== federation
         )
           return
+        this.activityRefreshFailures++
         this.set({ latestActivityFailed: describe(error) })
       })
   }
