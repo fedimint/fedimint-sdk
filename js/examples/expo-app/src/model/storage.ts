@@ -31,26 +31,36 @@ async function dataDirState(): Promise<DataDirState> {
   }
 }
 
+/** Legacy wallets found beside one already in `dataDir`, each kept as it was, out of backups. */
+const keptDir = `${root}/fedimint-kept`
+
 /**
  * Moves a wallet the earlier example left in Documents on iOS to `dataDir`, once, before anything
  * looks for one: otherwise the new location reads as empty, Welcome offers a fresh wallet, and the
  * old seed stays in the iCloud-backed folder. Android's location has not changed.
  *
- * A wallet already in `dataDir` wins. An empty or absent one is filled from the legacy wallet. One
- * that cannot be read is left untouched and the launch stops with its reason: it may be a wallet,
- * locked or damaged, that a move would destroy, so the launch screen offers Try again instead.
+ * An empty or absent `dataDir` is filled from the legacy wallet. One that cannot be read is left
+ * untouched and the launch stops with its reason: it may be a wallet, locked or damaged, that a
+ * move would destroy, so the launch screen offers Try again instead. A wallet already in `dataDir`
+ * stays the one opened, and a legacy wallet beside it is moved to `keptDir`, out of Documents but
+ * not deleted. Resolves whether it was.
  */
-export async function moveLegacyWallet(): Promise<void> {
-  if (Platform.OS !== 'ios') return
+export async function moveLegacyWallet(): Promise<boolean> {
+  if (Platform.OS !== 'ios') return false
   const legacy = `${RNFS.DocumentDirectoryPath}/fedimint`
-  if (!(await RNFS.exists(legacy))) return
+  if (!(await RNFS.exists(legacy))) return false
   const dest = await dataDirState()
-  if (dest === 'wallet') return
+  if (dest === 'wallet') {
+    await RNFS.mkdir(keptDir, { NSURLIsExcludedFromBackupKey: true })
+    await RNFS.moveFile(legacy, `${keptDir}/${Date.now()}`)
+    return true
+  }
   if (dest === 'unreadable')
     throw new Error('the wallet storage already in place could not be read')
   await RNFS.mkdir(root)
   if (dest === 'empty') await RNFS.unlink(dataDir)
   await RNFS.moveFile(legacy, dataDir)
+  return false
 }
 
 /** Creates the data directory, kept out of backups. */
