@@ -185,6 +185,9 @@
 //! this crate exposes as facades. A configuration this SDK cannot reason
 //! about completely is not one it is willing to hold funds in.
 //!
+//! The v1 modules are behind the `v1-modules` feature. A build without it
+//! runs v2 federations only and refuses an all-v1 one the same way.
+//!
 //! ## Handles, threads, and the runtime
 //!
 //! [`Sdk`], [`Federation`], the facades, and [`Operation`] are cheap clones

@@ -365,6 +365,18 @@ fn a_description_longer_than_bolt11_allows_is_invalid_input() {
     );
 }
 
+/// Terms for a plan whose terms nothing here reads.
+fn v2_terms() -> Terms {
+    Terms::V2 {
+        gateway: "https://gateway.example".parse().expect("a gateway url"),
+        send_fee: PaymentFee {
+            base: fedimint_core::Amount::ZERO,
+            parts_per_million: 0,
+        },
+        expiration_delta: 0,
+    }
+}
+
 #[test]
 fn the_fee_breakdown_is_built_from_the_shared_fee_quote() {
     use fedimint_client_module::transaction::FeeQuote;
@@ -381,7 +393,7 @@ fn the_fee_breakdown_is_built_from_the_shared_fee_quote() {
         &quote,
         Amount::from_msats(100_000),
         LightningRoute::Internal,
-        Terms::V1 { gateway: None },
+        v2_terms(),
     )
     .expect("a plan");
     assert_eq!(
@@ -407,7 +419,7 @@ fn a_fee_quote_below_the_modules_own_fee_is_internal() {
         &FeeQuote::ZERO,
         Amount::from_msats(1),
         LightningRoute::Internal,
-        Terms::V1 { gateway: None },
+        v2_terms(),
     )
     .expect_err("inconsistent");
     assert_eq!(err.code, crate::ErrorCode::Internal);
@@ -428,7 +440,7 @@ fn a_quote(expires_at: u64) -> LnQuoteInner {
             fee: Amount::from_msats(0),
             total: Amount::from_msats(100_000),
             route: LightningRoute::Internal,
-            terms: Terms::V1 { gateway: None },
+            terms: v2_terms(),
         },
         expires_at: Timestamp::from_epoch_millis(expires_at),
     }
@@ -642,7 +654,7 @@ async fn a_recorded_send_reads_its_details_back_through_the_engine() {
         .create_operation(
             id,
             kinds::LN_SEND,
-            "ln",
+            "lnv2",
             &wire::LnSendDetailsWire::from(&details),
             Arc::new(LnSendDriver) as Arc<dyn Driver<LnSendState>>,
         )

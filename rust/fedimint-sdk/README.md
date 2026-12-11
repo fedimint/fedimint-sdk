@@ -33,6 +33,15 @@ The design is tracked in
 [fedimint-sdk#344](https://github.com/fedimint/fedimint-sdk/issues/344), the
 RFC this crate implements.
 
+## Module generations
+
+Fedimint has two generations of its mint, wallet and lightning modules. By
+default this crate has the V2 ones only (`mintv2`, `walletv2`, `lnv2`), and it
+refuses a federation that runs the V1 ones (`mint`, `wallet`, `ln`) with
+`UnsupportedFederation`. The `v1-modules` feature adds the V1 modules; a
+federation must still run one generation, not both. The language bindings are
+built with it.
+
 ## Extensions
 
 With the `extension-api` feature, off by default, another crate can add
@@ -113,4 +122,5 @@ the invite code, a fresh data directory and the counterparty commands in the env
 scripts/run-sdk-examples.sh v2 shell
 ```
 
-The default and recommended shape is `v2`.
+The default and recommended shape is `v2`. On the `v1` shape the examples are built with the
+`v1-modules` feature.

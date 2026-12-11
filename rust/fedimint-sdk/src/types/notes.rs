@@ -2,7 +2,9 @@
 
 use core::hash::{Hash, Hasher};
 
+#[cfg(feature = "v1-modules")]
 use fedimint_core::encoding::Encodable;
+#[cfg(feature = "v1-modules")]
 use fedimint_mint_client::OOBNotes;
 use fedimint_mintv2_client::ECash;
 
@@ -47,8 +49,12 @@ pub struct Notes {
 
 #[derive(Clone)]
 enum NotesInner {
+    #[cfg(feature = "v1-modules")]
     V1(OOBNotes),
-    V2 { ecash: ECash, encoded: String },
+    V2 {
+        ecash: ECash,
+        encoded: String,
+    },
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -61,6 +67,7 @@ impl Notes {
     /// a receive call does that.
     pub fn value(&self) -> Amount {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => Amount::from_msats(notes.total_amount().msats),
             NotesInner::V2 { ecash, .. } => Amount::from_msats(ecash.amount().msats),
         }
@@ -76,6 +83,9 @@ impl Notes {
     /// # Errors
     ///
     /// [`InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value.
+    // A build without the `v1-modules` feature reads mintv2 notes only, and refuses a v1 token as
+    // InvalidInput too. Not in the doc comment: the bindings carry it, and it would differ by
+    // build.
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn parse(notes: String) -> crate::Result<Notes> {
         notes.parse()
@@ -98,6 +108,7 @@ impl Notes {
     /// either as the verified issuer.
     pub fn federation_id(&self) -> Option<FederationId> {
         let id = match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => notes.federation_invite()?.federation_id(),
             NotesInner::V2 { ecash, .. } => ecash.mint()?,
         };
@@ -112,6 +123,7 @@ impl Notes {
     /// part of the public API. Validation belongs in
     /// [`FromStr`](core::str::FromStr), which is the only way a caller
     /// outside this crate can build one.
+    #[cfg(feature = "v1-modules")]
     pub(crate) fn from_upstream(notes: OOBNotes) -> Self {
         Self {
             notes: NotesInner::V1(notes),
@@ -135,6 +147,7 @@ impl Notes {
     /// lowercase hex characters, the upstream `FederationIdPrefix` form.
     pub(crate) fn federation_id_prefix(&self) -> String {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => notes.federation_id_prefix().to_string(),
             NotesInner::V2 { ecash, .. } => {
                 if let Some(mint) = ecash.mint() {
@@ -158,6 +171,7 @@ impl Notes {
     /// like the notes.
     pub fn invite_code(&self) -> Option<InviteCode> {
         let code = match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => notes.federation_invite(),
             NotesInner::V2 { ecash, .. } => ecash.federation_invite(),
         }?;
@@ -165,6 +179,7 @@ impl Notes {
     }
 
     /// Returns a clone of the underlying upstream `OOBNotes` if this is a v1 token.
+    #[cfg(feature = "v1-modules")]
     pub(crate) fn to_upstream(&self) -> Option<OOBNotes> {
         match &self.notes {
             NotesInner::V1(notes) => Some(notes.clone()),
@@ -173,6 +188,7 @@ impl Notes {
     }
 
     /// Borrows the underlying upstream `OOBNotes` if this is a v1 token.
+    #[cfg(feature = "v1-modules")]
     pub(crate) fn as_upstream(&self) -> Option<&OOBNotes> {
         match &self.notes {
             NotesInner::V1(notes) => Some(notes),
@@ -183,6 +199,7 @@ impl Notes {
     /// Returns a clone of the underlying mintv2 `ECash` if this is a v2 token.
     pub(crate) fn to_mintv2(&self) -> Option<ECash> {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(_) => None,
             NotesInner::V2 { ecash, .. } => Some(ecash.clone()),
         }
@@ -191,6 +208,7 @@ impl Notes {
     /// Borrows the underlying mintv2 `ECash` if this is a v2 token.
     pub(crate) fn as_mintv2(&self) -> Option<&ECash> {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(_) => None,
             NotesInner::V2 { ecash, .. } => Some(ecash),
         }
@@ -200,8 +218,10 @@ impl Notes {
 impl PartialEq for Notes {
     fn eq(&self, other: &Self) -> bool {
         match (&self.notes, &other.notes) {
+            #[cfg(feature = "v1-modules")]
             (NotesInner::V1(a), NotesInner::V1(b)) => a == b,
             (NotesInner::V2 { encoded: a, .. }, NotesInner::V2 { encoded: b, .. }) => a == b,
+            #[cfg(feature = "v1-modules")]
             _ => false,
         }
     }
@@ -215,6 +235,7 @@ impl Hash for Notes {
         H: Hasher,
     {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => {
                 0u8.hash(state);
                 notes.consensus_encode_to_vec().hash(state);
@@ -242,6 +263,7 @@ impl core::fmt::Display for Notes {
     /// documentation for why [`Debug`] is not.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => core::fmt::Display::fmt(notes, f),
             NotesInner::V2 { encoded, .. } => f.write_str(encoded),
         }
@@ -256,6 +278,7 @@ impl core::str::FromStr for Notes {
     /// [`ErrorCode::InvalidInput`](crate::ErrorCode::InvalidInput) for a
     /// malformed value.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
+        #[cfg(feature = "v1-modules")]
         if let Ok(notes) = s.parse::<OOBNotes>() {
             return Ok(Self {
                 notes: NotesInner::V1(notes),
@@ -272,7 +295,13 @@ impl core::str::FromStr for Notes {
         ) {
             return Ok(Self::from_mintv2(ecash));
         }
-        Err(Error::new(ErrorCode::InvalidInput, "invalid ecash notes"))
+        // Without the v1 modules a v1 token is refused here too, and the message says why.
+        let message = if cfg!(feature = "v1-modules") {
+            "invalid ecash notes"
+        } else {
+            "invalid ecash notes: this build reads mintv2 notes only"
+        };
+        Err(Error::new(ErrorCode::InvalidInput, message))
     }
 }
 

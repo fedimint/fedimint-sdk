@@ -6,6 +6,7 @@ use super::*;
 /// encoding, so a stand-in string no longer works here.
 const TOKEN: &str = "AgEEKioqKgBVAf0D6AGl3T66ytG8SL2HGO7VqNodaPkTI77yhIrE-i5vju1xDzF4_UrvBHzCNOaxEnCG8zzECLOYGHgdlSFHU2DeayBfMyjkkKbZnV4lU6RVMgfIvQ==";
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn debug_prints_the_marker_and_nothing_else() {
     let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
@@ -17,6 +18,7 @@ fn debug_prints_the_marker_and_nothing_else() {
     assert!(!rendered.contains(TOKEN));
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn debug_stays_redacted_when_nested_in_another_value() {
     // The transitive case is the dangerous one: a `Notes` inside a struct
@@ -28,12 +30,14 @@ fn debug_stays_redacted_when_nested_in_another_value() {
     assert!(!rendered.contains(TOKEN));
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn notes_round_trip_through_display_and_from_str() {
     let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
     assert_eq!(notes.to_string(), TOKEN);
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn parsing_tolerates_a_wrapped_token() {
     // A token copied out of an email or a chat message arrives with line
@@ -96,18 +100,21 @@ fn parsing_an_uppercase_mintv2_token_stores_the_canonical_one() {
     );
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn value_is_read_out_of_the_notes_themselves() {
     let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
     assert_eq!(notes.value(), Amount::from_msats(1_000));
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn federation_id_prefix_names_the_issuing_federation() {
     let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
     assert_eq!(notes.federation_id_prefix(), "2a2a2a2a");
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn equal_notes_hash_equally() {
     use std::collections::HashSet;
@@ -131,8 +138,27 @@ fn a_malformed_token_is_invalid_input_and_is_not_echoed() {
         // The value is the money: a rejected token must not reach a log
         // through the error message: the message is fixed, not built from
         // the rejected string.
+        #[cfg(feature = "v1-modules")]
         assert_eq!(error.message, "invalid ecash notes");
+        #[cfg(not(feature = "v1-modules"))]
+        assert_eq!(
+            error.message,
+            "invalid ecash notes: this build reads mintv2 notes only"
+        );
     }
+}
+
+#[cfg(not(feature = "v1-modules"))]
+#[test]
+fn a_v1_token_is_refused_without_the_v1_modules() {
+    let error = Notes::parse(TOKEN.to_owned()).expect_err("a v1 token is refused");
+    assert_eq!(error.code, crate::ErrorCode::InvalidInput);
+    assert!(
+        error.message.contains("mintv2 notes only"),
+        "{}",
+        error.message
+    );
+    assert!(!error.message.contains(TOKEN));
 }
 
 /// An invite to the upstream dummy federation, the same code the invite tests use.
@@ -145,6 +171,7 @@ fn upstream_invite() -> fedimint_core::invite_code::InviteCode {
     INVITE.parse().expect("a valid invite code")
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn a_v1_token_without_an_invite_names_no_federation_or_invite() {
     let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
@@ -152,6 +179,7 @@ fn a_v1_token_without_an_invite_names_no_federation_or_invite() {
     assert!(notes.invite_code().is_none());
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn a_v1_token_with_an_invite_names_its_federation_and_invite() {
     let token = TOKEN.parse::<OOBNotes>().expect("a valid ecash token");
@@ -188,6 +216,7 @@ fn a_mintv2_token_with_an_invite_names_its_federation_and_invite() {
     assert_eq!(invite.display(), INVITE);
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn v1_notes_accessors() {
     let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
@@ -204,7 +233,9 @@ fn mintv2_notes_accessors() {
     let encoded =
         fedimint_core::base32::encode_prefixed(fedimint_core::base32::FEDIMINT_PREFIX, &ecash);
     let notes = Notes::from_mintv2(ecash);
+    #[cfg(feature = "v1-modules")]
     assert!(notes.as_upstream().is_none());
+    #[cfg(feature = "v1-modules")]
     assert!(notes.to_upstream().is_none());
     assert!(notes.as_mintv2().is_some());
     assert!(notes.to_mintv2().is_some());

@@ -23,6 +23,7 @@ use crate::{
 
 mod deposits;
 mod driver;
+#[cfg(feature = "v1-modules")]
 mod v1;
 mod v2;
 mod wire;
@@ -152,6 +153,7 @@ impl Onchain {
         // own doc.
         let client = self.inner.federation.client(true).await?;
         match module(&client)? {
+            #[cfg(feature = "v1-modules")]
             WalletModule::V1(module) => v1::receive(&module).await,
             WalletModule::V2(module) => v2::receive(&module).await,
         }
@@ -250,6 +252,7 @@ impl Onchain {
         let client = federation.client(true).await?;
         let available = balance_of(&client, federation.status()).await?;
         let plan = match module(&client)? {
+            #[cfg(feature = "v1-modules")]
             WalletModule::V1(module) => {
                 v1::plan(&client, &module, address, amount, available).await?
             }
@@ -329,6 +332,7 @@ impl Onchain {
         // what `create_operation` requires of its caller.
         let client = federation.client(true).await?;
         match (module(&client)?, &quote.plan.terms) {
+            #[cfg(feature = "v1-modules")]
             (
                 WalletModule::V1(module),
                 Terms::V1 {
@@ -367,6 +371,7 @@ impl Onchain {
             }
             // The federation changed wallet generation between the quote and now, which the
             // generation rule makes a different federation for every practical purpose.
+            #[cfg(feature = "v1-modules")]
             _ => Err(Error::new(
                 ErrorCode::QuoteChanged,
                 "this federation's wallet module changed since the quote was issued",
@@ -1041,6 +1046,7 @@ pub(super) struct Plan {
 pub(super) enum Terms {
     /// v1: the on-chain fee `get_withdraw_fees` quoted for the destination output, and the fee
     /// quote `send_fee_quote` returned for funding it.
+    #[cfg(feature = "v1-modules")]
     V1 {
         fees: fedimint_wallet_common::PegOutFees,
         quote: FeeQuote,
@@ -1058,6 +1064,7 @@ pub(super) const QUOTE_VALIDITY_MILLIS: u64 = 30_000;
 
 /// The wallet module the live client has, whichever generation it is.
 enum WalletModule<'a> {
+    #[cfg(feature = "v1-modules")]
     V1(ClientModuleInstance<'a, fedimint_wallet_client::WalletClientModule>),
     V2(ClientModuleInstance<'a, fedimint_walletv2_client::WalletClientModule>),
 }
@@ -1068,6 +1075,7 @@ fn module(client: &Client) -> Result<WalletModule<'_>> {
     if let Ok(module) = client.get_first_module::<fedimint_walletv2_client::WalletClientModule>() {
         return Ok(WalletModule::V2(module));
     }
+    #[cfg(feature = "v1-modules")]
     if let Ok(module) = client.get_first_module::<fedimint_wallet_client::WalletClientModule>() {
         return Ok(WalletModule::V1(module));
     }
@@ -1347,6 +1355,7 @@ async fn claim_transaction(client: &Client, operation_id: OperationId) -> Result
 /// module instance that owns `output`, so an output this build cannot read as a mint output is
 /// refused naming the module instance rather than skipped.
 fn mint_output_amount(output: &DynOutput, instance_id: ModuleInstanceId) -> Result<Amount> {
+    #[cfg(feature = "v1-modules")]
     if let Some(v1) = output
         .as_any()
         .downcast_ref::<fedimint_mint_common::MintOutput>()
@@ -1375,6 +1384,7 @@ fn mint_output_amount(output: &DynOutput, instance_id: ModuleInstanceId) -> Resu
 /// module instance that owns `input`, so an input that is neither the wallet input nor readable
 /// as a mint input here is refused naming the module instance rather than skipped.
 fn mint_input_amount(input: &DynInput, instance_id: ModuleInstanceId) -> Result<Amount> {
+    #[cfg(feature = "v1-modules")]
     if let Some(v1) = input
         .as_any()
         .downcast_ref::<fedimint_mint_common::MintInput>()
@@ -1406,6 +1416,7 @@ fn mint_input_amount(input: &DynInput, instance_id: ModuleInstanceId) -> Result<
 /// (`$FM/modules/fedimint-mint-client/src/lib.rs:1027-1044`,
 /// `$FM/modules/fedimint-mintv2-client/src/lib.rs:460-472`).
 enum MintFeeConsensus {
+    #[cfg(feature = "v1-modules")]
     V1(fedimint_mint_common::config::FeeConsensus),
     V2(fedimint_mintv2_common::config::FeeConsensus),
 }
@@ -1413,6 +1424,7 @@ enum MintFeeConsensus {
 impl MintFeeConsensus {
     fn fee(&self, amount: fedimint_core::Amount) -> fedimint_core::Amount {
         match self {
+            #[cfg(feature = "v1-modules")]
             MintFeeConsensus::V1(fee_consensus) => fee_consensus.fee(amount),
             MintFeeConsensus::V2(fee_consensus) => fee_consensus.fee(amount),
         }
@@ -1428,6 +1440,7 @@ async fn mint_fee_consensus(client: &Client, id: ModuleInstanceId) -> Result<Min
         .await
         .get_module_cfg(id)
         .map_err(|err| internal(err.fmt_compact()))?;
+    #[cfg(feature = "v1-modules")]
     if let Ok(cfg) = module_cfg.cast::<fedimint_mint_common::config::MintClientConfig>() {
         return Ok(MintFeeConsensus::V1(cfg.fee_consensus.clone()));
     }

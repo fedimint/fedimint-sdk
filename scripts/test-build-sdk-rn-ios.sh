@@ -348,7 +348,7 @@ expect_ok "ubrn gets exactly the triples that were built" \
     "aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios" -- ubrn_targets "$r"
 expect_ok "the target directory is asked for first, ubrn runs once and last" \
     "metadata rustc rustc rustc ubrn" -- calls "$r"
-for option in --locked --lib --release "--features uniffi" "--crate-type lib" \
+for option in --locked --lib --release "--features uniffi,v1-modules" "--crate-type lib" \
     "--crate-type staticlib"; do
     expect_ok "every cargo rustc call has $option" "$builds" -- \
         calls_with "$r" "cargo rustc" "$option"

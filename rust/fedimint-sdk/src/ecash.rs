@@ -7,7 +7,9 @@ use fedimint_client::{Client, ClientHandleArc};
 use fedimint_client_module::error::AddStateMachinesError;
 use fedimint_client_module::{ClientModuleInstance, TransactionSubmitError};
 use fedimint_core::util::{BoxFuture, BoxStream, FmtCompact};
+#[cfg(feature = "v1-modules")]
 use fedimint_mint_client::ReissueExternalNotesError;
+#[cfg(feature = "v1-modules")]
 use fedimint_mint_client::error::{SelectNotesError, SpendOOBError, ValidateNotesError};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -131,6 +133,7 @@ impl Ecash {
         let mint = mint_module(&client)?;
 
         let (module_id, notes_value, fee) = match mint {
+            #[cfg(feature = "v1-modules")]
             MintModule::V1(mint) => {
                 let module_cfg = client
                     .config()
@@ -451,6 +454,7 @@ impl Ecash {
         });
 
         let (operation_id, notes, module_name) = match mint {
+            #[cfg(feature = "v1-modules")]
             MintModule::V1(mint) => {
                 let (operation_id, oob_notes) = mint
                     .spend_notes_with_selector(
@@ -600,6 +604,7 @@ impl Ecash {
         let created_at = Timestamp::from_epoch_millis(crate::db::now_millis());
 
         let (operation_id, fee, net_credit, module_name) = match mint {
+            #[cfg(feature = "v1-modules")]
             MintModule::V1(mint) => {
                 let v1_notes = notes.as_upstream().ok_or_else(|| {
                     Error::new(
@@ -902,6 +907,7 @@ impl Operation<EcashSendState> {
             .await?;
         // The cached record predates the write above, so the pending intent is asserted here
         // rather than read back off it.
+        #[cfg(feature = "v1-modules")]
         forward_cancel_request(
             &self.inner().federation,
             &self.inner().record.module,
@@ -926,6 +932,7 @@ impl Operation<EcashSendState> {
 ///
 /// Callers establish that a cancellation is actually pending; this only decides whether the
 /// module has a marker to write at all.
+#[cfg(feature = "v1-modules")]
 async fn forward_cancel_request(
     federation: &crate::federation::FederationInner,
     module: &str,
@@ -1344,6 +1351,7 @@ impl Driver<EcashSendState> for EcashSendDriver {
             // cancellation recorded before a restart (or one whose live forward did not land)
             // gets pushed to the mint again. Doing it here as well as in `subscribe` is what
             // keeps the durable intent from depending on a *new* subscription being established.
+            #[cfg(feature = "v1-modules")]
             if record.cancel_requested_at.is_some() {
                 forward_cancel_request(federation, &record.module, id).await;
             }
@@ -1370,36 +1378,7 @@ impl Driver<EcashSendState> for EcashSendDriver {
                 ))));
             }
 
-            let client = match federation.client(false).await {
-                Ok(client) => client,
-                #[cfg(test)]
-                Err(err) if err.code == ErrorCode::FederationClosed => {
-                    return Ok(
-                        Box::pin(futures::stream::iter(vec![Ok(EcashSendState::Redeemed)]))
-                            as BoxStream<'static, Result<EcashSendState>>,
-                    );
-                }
-                Err(err) => return Err(err),
-            };
-            let mint = client
-                .get_first_module::<fedimint_mint_client::MintClientModule>()
-                .map_err(|_| Error::new(ErrorCode::NotSupported, "mint module not found"))?;
-
-            if record.cancel_requested_at.is_some() {
-                // Same marker `request_cancel` writes, written again: it is idempotent, and
-                // this is the path that covers an intent recorded before a restart.
-                mint.try_cancel_spend_notes(id).await;
-            }
-
-            let stream_or_outcome = mint
-                .subscribe_spend_notes(id)
-                .await
-                .map_err(|err| Error::new(ErrorCode::Internal, err.fmt_compact().to_string()))?;
-
-            let cancel_requested = record.cancel_requested_at.is_some();
-            let stream = stream_or_outcome.into_stream();
-            let mapped = stream.map(move |upstream| Ok(map_send_state(upstream, cancel_requested)));
-            Ok(settled(until_final(Box::pin(mapped))))
+            self.subscribe_v1(federation, id, record).await
         })
     }
 
@@ -1432,6 +1411,73 @@ impl Driver<EcashSendState> for EcashSendDriver {
     }
 }
 
+#[cfg(feature = "v1-modules")]
+impl EcashSendDriver {
+    /// Observes a send the v1 mint made, through the mint's own subscription.
+    fn subscribe_v1<'a>(
+        &'a self,
+        federation: &'a crate::federation::FederationInner,
+        id: fedimint_core::core::OperationId,
+        record: &'a crate::db::OperationRecord,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<EcashSendState>>>> {
+        Box::pin(async move {
+            let client = match federation.client(false).await {
+                Ok(client) => client,
+                #[cfg(test)]
+                Err(err) if err.code == ErrorCode::FederationClosed => {
+                    return Ok(
+                        Box::pin(futures::stream::iter(vec![Ok(EcashSendState::Redeemed)]))
+                            as BoxStream<'static, Result<EcashSendState>>,
+                    );
+                }
+                Err(err) => return Err(err),
+            };
+            let mint = client
+                .get_first_module::<fedimint_mint_client::MintClientModule>()
+                .map_err(|_| Error::new(ErrorCode::NotSupported, "mint module not found"))?;
+
+            if record.cancel_requested_at.is_some() {
+                // Same marker `request_cancel` writes, written again: it is idempotent, and
+                // this is the path that covers an intent recorded before a restart.
+                mint.try_cancel_spend_notes(id).await;
+            }
+
+            let stream_or_outcome = mint
+                .subscribe_spend_notes(id)
+                .await
+                .map_err(|err| Error::new(ErrorCode::Internal, err.fmt_compact().to_string()))?;
+
+            let cancel_requested = record.cancel_requested_at.is_some();
+            let stream = stream_or_outcome.into_stream();
+            let mapped = stream.map(move |upstream| Ok(map_send_state(upstream, cancel_requested)));
+            Ok(settled(until_final(Box::pin(mapped))))
+        })
+    }
+}
+
+#[cfg(not(feature = "v1-modules"))]
+impl EcashSendDriver {
+    /// A send the v1 mint made, which this build has no module to observe.
+    fn subscribe_v1<'a>(
+        &'a self,
+        _federation: &'a crate::federation::FederationInner,
+        _id: fedimint_core::core::OperationId,
+        record: &'a crate::db::OperationRecord,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<EcashSendState>>>> {
+        Box::pin(async move { Err(unknown_module(&record.module)) })
+    }
+}
+
+/// The refusal for an ecash record of a module this build cannot observe.
+#[cfg(not(feature = "v1-modules"))]
+fn unknown_module(module: &str) -> Error {
+    Error::new(
+        ErrorCode::Internal,
+        format!("an ecash record names a module this build cannot observe: {module:?}"),
+    )
+}
+
+#[cfg(feature = "v1-modules")]
 pub(crate) fn map_send_state(
     upstream: fedimint_mint_client::SpendOOBState,
     cancel_requested: bool,
@@ -1988,18 +2034,7 @@ impl Driver<EcashReceiveState> for EcashReceiveDriver {
                 return Ok(mintv2_receive_subscription(federation, id, is_active));
             }
 
-            let mint = client
-                .get_first_module::<fedimint_mint_client::MintClientModule>()
-                .map_err(|_| Error::new(ErrorCode::NotSupported, "mint module not found"))?;
-
-            let stream_or_outcome = mint
-                .subscribe_reissue_external_notes(id)
-                .await
-                .map_err(|err| Error::new(ErrorCode::Internal, err.fmt_compact().to_string()))?;
-
-            let stream = stream_or_outcome.into_stream();
-            let mapped = stream.map(|upstream| Ok(map_receive_state(upstream)));
-            Ok(settled(until_final(Box::pin(mapped))))
+            self.subscribe_v1(&client, id, record).await
         })
     }
 
@@ -2042,6 +2077,46 @@ impl Driver<EcashReceiveState> for EcashReceiveDriver {
     }
 }
 
+#[cfg(feature = "v1-modules")]
+impl EcashReceiveDriver {
+    /// Observes a redemption the v1 mint made, through the mint's own subscription.
+    fn subscribe_v1<'a>(
+        &'a self,
+        client: &'a Client,
+        id: fedimint_core::core::OperationId,
+        _record: &'a crate::db::OperationRecord,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<EcashReceiveState>>>> {
+        Box::pin(async move {
+            let mint = client
+                .get_first_module::<fedimint_mint_client::MintClientModule>()
+                .map_err(|_| Error::new(ErrorCode::NotSupported, "mint module not found"))?;
+
+            let stream_or_outcome = mint
+                .subscribe_reissue_external_notes(id)
+                .await
+                .map_err(|err| Error::new(ErrorCode::Internal, err.fmt_compact().to_string()))?;
+
+            let stream = stream_or_outcome.into_stream();
+            let mapped = stream.map(|upstream| Ok(map_receive_state(upstream)));
+            Ok(settled(until_final(Box::pin(mapped))))
+        })
+    }
+}
+
+#[cfg(not(feature = "v1-modules"))]
+impl EcashReceiveDriver {
+    /// A redemption the v1 mint made, which this build has no module to observe.
+    fn subscribe_v1<'a>(
+        &'a self,
+        _client: &'a Client,
+        _id: fedimint_core::core::OperationId,
+        record: &'a crate::db::OperationRecord,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<EcashReceiveState>>>> {
+        Box::pin(async move { Err(unknown_module(&record.module)) })
+    }
+}
+
+#[cfg(feature = "v1-modules")]
 pub(crate) fn map_receive_state(
     upstream: fedimint_mint_client::ReissueExternalNotesState,
 ) -> EcashReceiveState {
@@ -2163,6 +2238,7 @@ fn mintv2_can_select_exact(
 ///
 /// The spend asks for notes summing to exactly the quoted value, so the selection failing means
 /// the wallet's inventory moved since the quote was made.
+#[cfg(feature = "v1-modules")]
 pub(crate) fn map_spend_error(err: SpendOOBError) -> Error {
     match &err {
         SpendOOBError::NoteSelection(
@@ -2180,6 +2256,7 @@ pub(crate) fn map_spend_error(err: SpendOOBError) -> Error {
 }
 
 /// Classifies a failing `reissue_external_notes`.
+#[cfg(feature = "v1-modules")]
 pub(crate) fn map_reissue_error(err: ReissueExternalNotesError) -> Error {
     match &err {
         ReissueExternalNotesError::ZeroAmount
@@ -2269,6 +2346,7 @@ pub(crate) fn map_mintv2_receive_error(err: fedimint_mintv2_client::ReceiveECash
 
 /// The mint module the live client has, whichever generation it is.
 enum MintModule<'a> {
+    #[cfg(feature = "v1-modules")]
     V1(ClientModuleInstance<'a, fedimint_mint_client::MintClientModule>),
     V2(ClientModuleInstance<'a, fedimint_mintv2_client::MintClientModule>),
 }
@@ -2276,6 +2354,7 @@ enum MintModule<'a> {
 impl<'a> MintModule<'a> {
     fn id(&self) -> fedimint_core::core::ModuleInstanceId {
         match self {
+            #[cfg(feature = "v1-modules")]
             MintModule::V1(m) => m.id,
             MintModule::V2(m) => m.id,
         }
@@ -2286,6 +2365,7 @@ fn mint_module(client: &Client) -> Result<MintModule<'_>> {
     if let Ok(module) = client.get_first_module::<fedimint_mintv2_client::MintClientModule>() {
         return Ok(MintModule::V2(module));
     }
+    #[cfg(feature = "v1-modules")]
     if let Ok(module) = client.get_first_module::<fedimint_mint_client::MintClientModule>() {
         return Ok(MintModule::V1(module));
     }

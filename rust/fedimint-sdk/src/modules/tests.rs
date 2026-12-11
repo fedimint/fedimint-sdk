@@ -4,6 +4,7 @@ fn kinds(list: &[&str]) -> Vec<String> {
     list.iter().map(|kind| (*kind).to_owned()).collect()
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn an_all_v1_federation_is_generation_one() {
     let found = check_generation(&kinds(&["ln", "meta", "mint", "wallet"]))
@@ -35,6 +36,41 @@ fn mixing_lightning_generations_names_both_sides() {
     let err = check_generation(&kinds(&["ln", "lnv2", "meta", "mint", "wallet"]))
         .expect_err("a mixed federation is refused");
     assert_eq!(err.code, crate::ErrorCode::UnsupportedFederation);
+    match err.detail() {
+        Some(crate::ErrorDetails::MixedModuleGenerations { modules }) => {
+            let named: Vec<(&str, u32)> = modules
+                .iter()
+                .map(|module| (module.kind.as_str(), module.generation))
+                .collect();
+            assert_eq!(
+                named,
+                vec![("ln", 1), ("mint", 1), ("wallet", 1), ("lnv2", 2)]
+            );
+        }
+        other => panic!("expected the conflicting modules, got {other:?}"),
+    }
+}
+
+#[cfg(not(feature = "v1-modules"))]
+#[test]
+fn without_the_v1_modules_an_all_v1_federation_is_refused_and_nothing_else_changes() {
+    let err = check_generation(&kinds(&["ln", "meta", "mint", "wallet"]))
+        .expect_err("an all-v1 federation is refused");
+    assert_eq!(err.code, ErrorCode::UnsupportedFederation);
+    // Nothing conflicts, so there are no modules to name.
+    assert_eq!(err.detail(), None);
+    assert!(err.message.contains("`v1-modules`"), "{}", err.message);
+
+    let found = check_generation(&kinds(&["lnv2", "meta", "mintv2", "walletv2"]))
+        .expect("an all-v2 federation is accepted");
+    assert_eq!(found, Some(2));
+    let found = check_generation(&kinds(&["meta", "somethingelse"]))
+        .expect("a generation-less federation is accepted");
+    assert_eq!(found, None);
+
+    let err = check_generation(&kinds(&["ln", "lnv2", "meta", "mint", "wallet"]))
+        .expect_err("a mixed federation is refused");
+    assert_eq!(err.code, ErrorCode::UnsupportedFederation);
     match err.detail() {
         Some(crate::ErrorDetails::MixedModuleGenerations { modules }) => {
             let named: Vec<(&str, u32)> = modules
@@ -98,10 +134,13 @@ fn capabilities_follow_either_generation_of_each_family() {
 fn the_registry_carries_every_kind_this_build_speaks() {
     let inits = module_inits();
     let present: Vec<String> = inits.kinds().iter().map(ToString::to_string).collect();
+    #[cfg(feature = "v1-modules")]
     assert_eq!(
         present,
         vec!["ln", "lnv2", "meta", "mint", "mintv2", "wallet", "walletv2"]
     );
+    #[cfg(not(feature = "v1-modules"))]
+    assert_eq!(present, vec!["lnv2", "meta", "mintv2", "walletv2"]);
 }
 
 #[cfg(feature = "extension-api")]
@@ -112,12 +151,12 @@ fn an_extension_module_of_a_new_kind_is_attached() {
     let inits = with_new_kinds(
         &ModuleInitRegistry::new(),
         vec![DynClientModuleInit::from(
-            fedimint_mint_client::MintClientInit,
+            fedimint_mintv2_client::MintClientInit,
         )],
     )
     .expect("a kind the registry does not have is attached");
     let present: Vec<String> = inits.kinds().iter().map(ToString::to_string).collect();
-    assert_eq!(present, vec!["mint"]);
+    assert_eq!(present, vec!["mintv2"]);
 }
 
 #[cfg(feature = "extension-api")]
@@ -130,7 +169,7 @@ fn an_extension_module_of_a_registered_kind_is_refused() {
     let err = with_new_kinds(
         &module_inits(),
         vec![DynClientModuleInit::from(
-            fedimint_mint_client::MintClientInit,
+            fedimint_mintv2_client::MintClientInit,
         )],
     )
     .expect_err("a kind the SDK ships is refused");

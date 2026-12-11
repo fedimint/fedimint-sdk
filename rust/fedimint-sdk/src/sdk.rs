@@ -1033,6 +1033,8 @@ impl Sdk {
     /// retryable either way; and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) after
     /// shutdown. Never [`Recovering`](crate::ErrorCode::Recovering).
+    // A build without the `v1-modules` feature also refuses a v1 federation, as
+    // UnsupportedFederation (see below). Not in the doc comment: the bindings carry it.
     pub async fn forget_federation(&self, id: &FederationId) -> Result<()> {
         let _lifecycle = self.inner.lifecycle.lock().await;
         self.inner.alive()?;
@@ -1052,6 +1054,14 @@ impl Sdk {
         let already_committed = federation.record().status == StoredStatus::Forgetting;
         if !already_committed {
             federation.set_status(FederationStatus::Closed);
+        }
+
+        // A build without the v1 modules has no client that can read a v1 federation's balance
+        // and operations, so the guards below could not see its ecash, and it is not forgotten.
+        #[cfg(not(feature = "v1-modules"))]
+        if !already_committed && federation.record().generation == Some(1) {
+            self.persist_closed(&federation).await?;
+            return Err(crate::modules::no_v1_modules());
         }
 
         // Phase 2: refuse unless it is safe, deleting nothing. A recovery-locked federation
@@ -2287,6 +2297,12 @@ impl SdkInner {
         record: &FederationRecord,
         current_meta: BTreeMap<String, String>,
     ) -> Result<(ClientHandleArc, FederationRecord, BTreeMap<String, String>)> {
+        // A build without the v1 modules cannot run a federation it joined with them. It is
+        // refused before its client state is opened, or wiped and joined again.
+        #[cfg(not(feature = "v1-modules"))]
+        if record.generation == Some(1) {
+            return Err(crate::modules::no_v1_modules());
+        }
         let (client, opened) = if record.status == StoredStatus::Joining {
             crate::db::wipe_federation(&self.db, id).await?;
             let client = match crate::db::read_recovery(&self.db, id).await? {

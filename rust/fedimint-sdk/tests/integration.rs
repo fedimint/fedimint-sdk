@@ -130,10 +130,20 @@ fn faucet(method: &str, path: &str, body: &str) -> Option<String> {
 /// "not requested" if the wrapper had to pass `--ignored`, and this way one `cargo test --locked`
 /// covers both situations. `FM_SDK_REQUIRE_DEVIMINT` is what keeps the skip from being silent
 /// where a federation was meant to be there.
+///
+/// A build without the `v1-modules` feature also leaves early on the v1 shape, whose federation
+/// it refuses.
 macro_rules! devimint {
     () => {
         match Devimint::detect() {
-            Some(devimint) => devimint,
+            Some(devimint) => {
+                #[cfg(not(feature = "v1-modules"))]
+                if devimint.shape == "v1" {
+                    eprintln!("skipping: the v1 shape needs the `v1-modules` feature");
+                    return;
+                }
+                devimint
+            }
             None => {
                 assert!(
                     std::env::var_os("FM_SDK_REQUIRE_DEVIMINT").is_none(),

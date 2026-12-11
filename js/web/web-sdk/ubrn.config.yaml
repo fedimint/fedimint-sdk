@@ -1,9 +1,10 @@
 # Read by `ubrn build wasm2` (scripts/generate-sdk-web-bindings.sh): where the crate is and
-# where the TypeScript lands. `features` names the crate feature that holds the UniFFI surface.
+# where the TypeScript lands. `features` names the crate feature that holds the UniFFI surface,
+# and `v1-modules`, which the web SDK is built with.
 rust:
   directory: ../../../rust
   manifestPath: fedimint-sdk/Cargo.toml
 
 wasm2:
   ts: src/generated
-  features: [uniffi]
+  features: [uniffi, v1-modules]
