@@ -11,6 +11,11 @@ Rust one, so it is a view of that API and not a copy of it.
 npm install @fedimint/web-sdk
 ```
 
+This package has fedimint's v2 modules only. `@fedimint/web-sdk-legacy-compat` is the same
+package with the v1 modules as well, and `@fedimint/web-sdk-omni` with every module and every
+optional feature of the SDK, at the same versions. Import one by its own name, or install it under
+this one, as in `npm install @fedimint/web-sdk@npm:@fedimint/web-sdk-omni`.
+
 ## Usage
 
 ```ts

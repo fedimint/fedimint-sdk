@@ -39,8 +39,9 @@ Fedimint has two generations of its mint, wallet and lightning modules. By
 default this crate has the V2 ones only (`mintv2`, `walletv2`, `lnv2`), and it
 refuses a federation that runs the V1 ones (`mint`, `wallet`, `ln`) with
 `UnsupportedFederation`. The `v1-modules` feature adds the V1 modules; a
-federation must still run one generation, not both. The language bindings are
-built with it.
+federation must still run one generation, not both. The legacy-compat and omni
+flavors of the bindings are built with it ("Flavors" in
+[`RELEASING.md`](../../RELEASING.md)).
 
 ## Extensions
 
@@ -57,8 +58,10 @@ With the `multisig` feature too, an extension can back the `Multisig` facade,
 accounts that a group's members pay out of together, by providing a
 `MultisigBackend`. This crate defines the facade and ships no module behind
 it, so without such an extension `Federation::multisig` is `None`. The
-facade is off by default, and the Kotlin, Swift and JavaScript SDKs built
-from this crate do not carry it.
+facade is off by default. The `omni` feature turns it on with every other
+optional feature, and only the omni flavor of the Kotlin and JavaScript SDKs
+is built with it (see "Flavors" in [`RELEASING.md`](../../RELEASING.md)).
+No extension reaches a binding, so the facade is `None` there for now.
 
 ## Releases
 

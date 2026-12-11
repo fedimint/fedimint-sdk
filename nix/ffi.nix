@@ -10,6 +10,11 @@
 #   .#fedimint-sdk-wasm-deps               crane deps-only build (cache seed)
 #   .#fedimint-uniffi-bindgen              host build of rust/uniffi-bindgen
 #
+# Each `fedimint-sdk-*` derivation, and the Apple ones below, is the default
+# flavor of the bindings (RELEASING.md, "Flavors"), and has two twins:
+# `fedimint-sdk-legacy-compat-*`, the same build with the crate's `v1-modules`
+# feature as well, and `fedimint-sdk-omni-*`, with its `omni` feature.
+#
 # Note that nothing depends on `.#fedimint-uniffi-bindgen` today:
 # scripts/generate-android-bindings.sh builds that crate with plain cargo, since
 # its only dependency is `uniffi` and doing so keeps the whole Kotlin half free
@@ -131,15 +136,20 @@ let
       name = "fedimint-sdk-source";
     };
 
-  # Build `rust/fedimint-sdk --features uniffi,v1-modules` for one target (Android ABI or wasm32).
-  # Every binding keeps the V1 modules, which the crate leaves out by default.
+  # Build `rust/fedimint-sdk --features <features>` for one target (an Android ABI or wasm32).
   # Exposes `deps` on its own so CI can push it to Cachix: a source edit then
   # only recompiles the crate, not the whole cross-compiled dependency tree.
+  #
+  # `baseDeps` is the `deps` of another flavor's build for the same target, which this
+  # build's dependencies are built on top of: cargo compiles only what this flavor's
+  # features add to the dependency tree, such as the v1 modules, and reuses the rest.
   buildOne =
     {
       pname,
+      features,
       targetKey,
       rustTarget,
+      baseDeps ? null,
     }:
     let
       # `extraRustFlags` has no default on `wasm32-unknown`'s target function (unlike the
@@ -154,7 +164,7 @@ let
       } // {
         inherit src pname;
         version = sdkVersion;
-        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi,v1-modules";
+        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features ${features}";
         # The manifest lists no `cdylib` (rust/fedimint-sdk/Cargo.toml says why), so
         # this build asks for one, with `lib` beside it so that rustc compiles the
         # crate as it does for every other build of it. The types are part of the
@@ -177,7 +187,9 @@ let
             pkgs.go
           ];
       };
-      deps = craneLib.buildDepsOnly commonArgs;
+      deps = craneLib.buildDepsOnly (
+        commonArgs // lib.optionalAttrs (baseDeps != null) { cargoArtifacts = baseDeps; }
+      );
     in
     {
       inherit deps;
@@ -215,20 +227,22 @@ let
     ln -s /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild $out/bin/xcodebuild
   '';
 
-  # Build `rust/fedimint-sdk --features uniffi,v1-modules` for one Apple target. Same shape
+  # Build `rust/fedimint-sdk --features <features>` for one Apple target. Same shape
   # as `buildOne` above, plus the three things an impure Apple build needs.
   buildOneApple =
     {
+      pname,
+      features,
       targetKey,
       rustTarget,
+      baseDeps ? null,
     }:
     let
       target = stdTargets.${targetKey} { };
       commonArgs = target.args // {
-        inherit src;
-        pname = "fedimint-sdk-ios-${rustTarget}";
+        inherit src pname;
         version = sdkVersion;
-        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi,v1-modules";
+        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features ${features}";
         # The `staticlib` the XCFramework holds, asked for on the command line for the
         # reasons given at `cargoBuildCommand` in `buildOne` above.
         cargoBuildCommand = "cargoWithProfile rustc --crate-type lib --crate-type staticlib";
@@ -309,7 +323,9 @@ let
           pkgs.go
         ];
       };
-      deps = craneLib.buildDepsOnly commonArgs;
+      deps = craneLib.buildDepsOnly (
+        commonArgs // lib.optionalAttrs (baseDeps != null) { cargoArtifacts = baseDeps; }
+      );
     in
     {
       inherit deps;
@@ -332,9 +348,24 @@ let
     { targetKey = "default"; rustTarget = "aarch64-apple-darwin"; }
   ];
 
-  perAppleTarget = lib.listToAttrs (
-    map (t: lib.nameValuePair t.rustTarget (buildOneApple { inherit (t) targetKey rustTarget; })) appleShipped
-  );
+  # One build per slice of `appleShipped`, by triple, for the flavor `prefix`.
+  mkPerAppleTarget =
+    {
+      prefix,
+      features,
+      base ? null,
+    }:
+    lib.listToAttrs (
+      map (
+        t:
+        lib.nameValuePair t.rustTarget (buildOneApple {
+          pname = "${prefix}-ios-${t.rustTarget}";
+          inherit features;
+          inherit (t) targetKey rustTarget;
+          baseDeps = if base == null then null else base.perAppleTarget.${t.rustTarget}.deps;
+        })
+      ) appleShipped
+    );
 
   # Laid out per *triple*, deliberately not pre-lipo'd into XCFramework slices.
   # scripts/nix-build-ios-lib.sh has to reproduce exactly what the plain-cargo
@@ -342,12 +373,14 @@ let
   # actually built and is what stops a subset build from shipping stale
   # archives. A fat simulator slice cannot be mapped back to a triple, so the
   # lipo stays on the consuming side.
-  appleBundle = pkgs.runCommand "fedimint-sdk-ios-bundle" { } ''
-    ${lib.concatMapStringsSep "\n" (t: ''
-      mkdir -p "$out/lib/${t.rustTarget}"
-      cp ${perAppleTarget.${t.rustTarget}.lib}/lib/libfedimint_sdk.a "$out/lib/${t.rustTarget}/"
-    '') appleShipped}
-  '';
+  mkAppleBundle =
+    name: perAppleTarget:
+    pkgs.runCommand name { } ''
+      ${lib.concatMapStringsSep "\n" (t: ''
+        mkdir -p "$out/lib/${t.rustTarget}"
+        cp ${perAppleTarget.${t.rustTarget}.lib}/lib/libfedimint_sdk.a "$out/lib/${t.rustTarget}/"
+      '') appleShipped}
+    '';
 
   androidShipped = [
     {
@@ -364,28 +397,43 @@ let
     }
   ];
 
-  perTarget = lib.listToAttrs (
-    map (
-      t:
-      lib.nameValuePair t.rustTarget (
-        buildOne {
-          pname = "fedimint-sdk-android-${t.rustTarget}";
+  # One build per ABI of `androidShipped`, by triple, for the flavor `prefix`.
+  mkPerTarget =
+    {
+      prefix,
+      features,
+      base ? null,
+    }:
+    lib.listToAttrs (
+      map (
+        t:
+        lib.nameValuePair t.rustTarget (buildOne {
+          pname = "${prefix}-android-${t.rustTarget}";
+          inherit features;
           inherit (t) targetKey rustTarget;
-        }
-      )
-    ) androidShipped
-  );
+          baseDeps = if base == null then null else base.perTarget.${t.rustTarget}.deps;
+        })
+      ) androidShipped
+    );
 
-  # `rust/fedimint-sdk --features uniffi,v1-modules` for the browser: the module the web binding
+  # `rust/fedimint-sdk --features <features>` for the browser: the module the web binding
   # (js/web/web-sdk) is generated from and ships. Same shape as the Android targets above:
   # the costly build is cached here, and reading the bindings out of it is a separate, cheap
   # step (scripts/generate-sdk-web-bindings.sh). The crate's release profile already sets
   # `opt-level = "z"` and `panic = "abort"`.
-  wasm = buildOne {
-    pname = "fedimint-sdk-wasm";
-    targetKey = "wasm32-unknown";
-    rustTarget = "wasm32-unknown-unknown";
-  };
+  mkWasm =
+    {
+      prefix,
+      features,
+      base ? null,
+    }:
+    buildOne {
+      pname = "${prefix}-wasm";
+      inherit features;
+      targetKey = "wasm32-unknown";
+      rustTarget = "wasm32-unknown-unknown";
+      baseDeps = if base == null then null else base.wasm.deps;
+    };
 
   # The `.so` payload, ABI-laid-out for AGP's default `src/main/jniLibs`. This
   # is the artifact every binding generator reads — nothing Kotlin here.
@@ -398,7 +446,7 @@ let
   # the binding generators read: 73 MB to 33 MB on arm64. The loader only reads
   # the dynamic symbols. The unstripped library stays in the per-target package.
   mkAndroidJni =
-    name: targets:
+    perTarget: name: targets:
     pkgs.runCommand name { } ''
       ${lib.concatMapStringsSep "\n" (t: ''
         mkdir -p "$out/jniLibs/${t.abi}"
@@ -411,8 +459,6 @@ let
           "$out/jniLibs/${t.abi}/libfedimint_sdk.so"
       '') targets}
     '';
-
-  androidJni = mkAndroidJni "fedimint-sdk-android-jni" androidShipped;
 
   # Host `uniffi-bindgen` — pinned to the same `uniffi` `rust/fedimint-sdk`
   # links, so it reads the metadata baked into the `.so` correctly. A version
@@ -431,27 +477,67 @@ let
     doCheck = false;
     strictDeps = true;
   };
+
+  # The builds of one flavor: per Android ABI, per Apple slice, and for the browser.
+  mkBuilds = flavor: {
+    perTarget = mkPerTarget flavor;
+    perAppleTarget = mkPerAppleTarget flavor;
+    wasm = mkWasm flavor;
+  };
+
+  # The flavors every binding is released in (RELEASING.md, "Flavors"): the prefix
+  # of the flavor's derivations and the crate features it is built with. The other
+  # two flavors build their dependencies on top of the default flavor's, so that a
+  # cache that has the default dependency tree has all but what their features add.
+  defaultFlavor = {
+    prefix = "fedimint-sdk";
+    features = "uniffi";
+  };
+  defaultBuilds = mkBuilds defaultFlavor;
+  flavors = [
+    defaultFlavor
+    {
+      prefix = "fedimint-sdk-legacy-compat";
+      features = "uniffi,v1-modules";
+      base = defaultBuilds;
+    }
+    {
+      prefix = "fedimint-sdk-omni";
+      features = "uniffi,omni";
+      base = defaultBuilds;
+    }
+  ];
+
+  # Every derivation of one flavor, by the name the flake exposes it under.
+  mkFlavor =
+    flavor@{ prefix, ... }:
+    let
+      inherit (mkBuilds flavor) perTarget perAppleTarget wasm;
+    in
+    {
+      "${prefix}-android-jni" = mkAndroidJni perTarget "${prefix}-android-jni" androidShipped;
+      "${prefix}-wasm" = wasm.lib;
+      "${prefix}-wasm-deps" = wasm.deps;
+    }
+    // lib.listToAttrs (
+      map (
+        t:
+        lib.nameValuePair "${prefix}-android-jni-${t.abi}" (
+          mkAndroidJni perTarget "${prefix}-android-jni-${t.abi}" [ t ]
+        )
+      ) androidShipped
+    )
+    // lib.mapAttrs' (t: b: lib.nameValuePair "${prefix}-android-${t}" b.lib) perTarget
+    // lib.mapAttrs' (t: b: lib.nameValuePair "${prefix}-android-${t}-deps" b.deps) perTarget
+    // lib.optionalAttrs pkgs.stdenv.isDarwin (
+      {
+        "${prefix}-ios-bundle" = mkAppleBundle "${prefix}-ios-bundle" perAppleTarget;
+      }
+      // lib.mapAttrs' (t: b: lib.nameValuePair "${prefix}-ios-${t}" b.lib) perAppleTarget
+      // lib.mapAttrs' (t: b: lib.nameValuePair "${prefix}-ios-${t}-deps" b.deps) perAppleTarget
+    );
 in
 {
-  fedimint-sdk-android-jni = androidJni;
   fedimint-uniffi-bindgen = uniffiBindgen;
-  fedimint-sdk-wasm = wasm.lib;
-  fedimint-sdk-wasm-deps = wasm.deps;
 }
-// lib.listToAttrs (
-  map (
-    t:
-    lib.nameValuePair "fedimint-sdk-android-jni-${t.abi}" (
-      mkAndroidJni "fedimint-sdk-android-jni-${t.abi}" [ t ]
-    )
-  ) androidShipped
-)
-// lib.mapAttrs' (t: b: lib.nameValuePair "fedimint-sdk-android-${t}" b.lib) perTarget
-// lib.mapAttrs' (t: b: lib.nameValuePair "fedimint-sdk-android-${t}-deps" b.deps) perTarget
-// lib.optionalAttrs pkgs.stdenv.isDarwin (
-  {
-    fedimint-sdk-ios-bundle = appleBundle;
-  }
-  // lib.mapAttrs' (t: b: lib.nameValuePair "fedimint-sdk-ios-${t}" b.lib) perAppleTarget
-  // lib.mapAttrs' (t: b: lib.nameValuePair "fedimint-sdk-ios-${t}-deps" b.deps) perAppleTarget
-)
+// lib.foldl' (all: flavor: all // mkFlavor flavor) { } flavors

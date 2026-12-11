@@ -46,6 +46,15 @@ class SetVersion(unittest.TestCase):
         self.assertEqual(s.newest_release(tags), '0.1.0-beta.10')
         self.assertIsNone(s.newest_release(['android-sdk-v9.0.0']))
 
+    def test_a_release_without_the_default_flavor_is_not_the_newest(self):
+        text = ('# a comment\nreact-native 0.2.0-beta.2 omni\nreact-native 0.2.0-beta.1 default\n'
+                'react-native 0.2.0-beta.3 legacy-compat\nweb 0.2.0-beta.4 omni\n')
+        self.assertEqual(s.without_default(text), {'0.2.0-beta.2', '0.2.0-beta.3'})
+        tags = ['react-native-sdk-v0.2.0-beta.1', 'react-native-sdk-v0.2.0-beta.2',
+                'react-native-sdk-v0.2.0-beta.3']
+        self.assertEqual(s.newest_release(tags, s.without_default(text)), '0.2.0-beta.1')
+        self.assertEqual(s.newest_release(tags), '0.2.0-beta.3')
+
 
 if __name__ == '__main__':
     unittest.main()

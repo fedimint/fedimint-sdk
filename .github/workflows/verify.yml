@@ -213,6 +213,16 @@ jobs:
           EOF
           echo "sizes=$(<"$RUNNER_TEMP/sdk-web-wasm-size-head.txt")" >>"$GITHUB_OUTPUT"
 
+      # The tests run against a federation of the v1 shape (scripts/setup_test_shell.sh), which
+      # the default flavor, measured above, refuses. So they run the legacy-compat flavor's
+      # module, which has the v1 modules as well and the same bindings: the action builds it,
+      # checks again that the bindings it generates are the committed ones, and stages it where
+      # the build above staged the default one.
+      - name: Build SDK web bindings, legacy-compat flavor, for the tests
+        uses: ./.github/actions/build-sdk-web
+        with:
+          flavor: legacy-compat
+
       - name: Run pnpm tests
         shell: bash
         run: |
@@ -247,6 +257,47 @@ jobs:
           fi
           timeout -k 10 "$((left < 570 ? left : 570))" \
             cachix push fedimint "$RUNNER_TEMP/wasm-tests-shell"
+
+  # The omni flavor of the browser package (RELEASING.md, "Flavors"), which only its release
+  # builds otherwise: the module with the crate's `omni` feature, the bindings generated from it,
+  # which must not be the default flavor's, and the package built and packed from them, with the
+  # tarball checked as a release checks it. So a change that breaks the omni flavor alone fails
+  # here, and not in a release whose tag exists already. The legacy-compat flavor is built and
+  # tested by the `test` job above. The module's dependencies are built on top of the default
+  # flavor's (nix/ffi.nix), so little more than the crate is compiled for it.
+  omni-flavor:
+    name: Build the omni flavor
+    if: ${{ github.event_name == 'workflow_dispatch' || inputs.run_web != false }}
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 60
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+
+      - name: Setup Nix
+        uses: ./.github/actions/setup-nix
+        with:
+          cachix_auth_token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+      - name: Install JS dependencies
+        shell: bash
+        run: nix develop --accept-flake-config --command pnpm --dir js install
+
+      - name: Build SDK web bindings, omni flavor
+        uses: ./.github/actions/build-sdk-web
+        with:
+          flavor: omni
+
+      - name: Build and pack the package
+        shell: bash
+        run: |
+          nix develop --accept-flake-config .#wasm --command bash << 'EOF'
+            set -euo pipefail
+            pnpm --dir js/web/web-sdk run build
+            scripts/web-sdk-pack.sh --flavor omni "$(scripts/sdk-version.sh current web)" \
+              "$RUNNER_TEMP/omni-tarball"
+          EOF
 
   # Fails a pull request that makes the wasm module of the browser package, or the module after
   # `gzip -9`, grow by more than 5% of the base commit's (MAX_GROWTH_PERCENT in

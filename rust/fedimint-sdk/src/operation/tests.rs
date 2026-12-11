@@ -338,6 +338,20 @@ fn every_known_kind_has_an_accessor() {
 }
 
 #[test]
+fn the_kinds_every_build_has_keep_their_numbers_with_any_feature() {
+    // The bindings number the kinds in the order they are declared, and an app may store
+    // the number, so these are the same in every build, whatever its features.
+    assert_eq!(OperationKind::EcashSend as u8, 0);
+    assert_eq!(OperationKind::EcashReceive as u8, 1);
+    assert_eq!(OperationKind::LnSend as u8, 2);
+    assert_eq!(OperationKind::LnReceive as u8, 3);
+    assert_eq!(OperationKind::OnchainSend as u8, 4);
+    assert_eq!(OperationKind::OnchainReceive as u8, 5);
+    assert_eq!(OperationKind::Recovery as u8, 6);
+    assert_eq!(OperationKind::Unknown as u8, 7);
+}
+
+#[test]
 fn a_kind_this_build_knows_is_supported_at_or_below_its_schema() {
     for &kind in KNOWN_KINDS {
         for schema_version in [None, Some(0), Some(READABLE_STATE_SCHEMA)] {

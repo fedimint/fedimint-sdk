@@ -77,13 +77,21 @@ workflow:
 7. checks the documentation site in [`docs/`](../../docs) and deploys it to sdk.fedimint.org,
    through [`docs.yaml`](../../.github/workflows/docs.yaml);
 8. creates the GitHub Release from the version's section of [`CHANGELOG.md`](CHANGELOG.md), with
-   both tarballs and their checksums attached.
+   the tarballs and their checksums attached.
+
+Steps 2 to 5 run for the legacy-compat and omni flavors too (see "Flavors" in
+[`RELEASING.md`](../../RELEASING.md)). They pack only `@fedimint/react-native-bindings-<flavor>`,
+from bindings generated out of their own libraries, and the test installs it under the name of
+the default bindings beside the wrapper. Step 6 publishes them after the default bindings and
+before the wrapper. A beta can be in one flavor alone ("A release in one flavor" there): the
+steps then run for that flavor only, and a release of another flavor alone packs the wrapper
+with its bindings.
 
 A release is refused if the tag is not a `react-native-sdk-v*` tag that names the version the
 packages have in the tree, if its commit is not on `main`, if its notes are missing, if another
 component has the same version tagged on another commit, or if the version is not newer than
 every earlier release tag, of the React Native SDK or of another component, and every version of
-either package on npm, snapshots included. The header of
+any of the packages on npm, snapshots included. The header of
 [`scripts/sdk-release.sh`](../../scripts/sdk-release.sh) has the full rules.
 
 A tag cannot be moved or deleted, and a version on npm cannot be published again. A release that
@@ -148,7 +156,7 @@ scripts/react-native-sdk-smoke.sh --boot \
 The release holds no npm credential. Three settings outside this repository's files have to be
 in place before a release:
 
-- **npm trusted publishing.** Each of the two packages on npmjs.com (Settings → Trusted
+- **npm trusted publishing.** Each of the four packages on npmjs.com (Settings → Trusted
   Publisher) names this repository, the workflow file `react-native-sdk-release.yaml` and the
   environment `npm` as its publisher, with `npm publish` and "Allow npm dist-tag" among the
   allowed actions: a beta moves `latest` while no `X.Y.Z` is out. npm drops a trusted publisher

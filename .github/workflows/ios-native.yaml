@@ -24,17 +24,33 @@ name: iOS Native Library
 # leaves their outputs ordinary, substitutable store paths — hence
 # `sandbox = relaxed` below, and hence Cachix works normally. See nix/ffi.nix
 # for the one soundness caveat that comes with it.
+#
+# `flavor` says which flavor it builds (RELEASING.md, "Flavors"): `default`,
+# or `legacy-compat` or `omni` from the `fedimint-sdk-<flavor>-*` derivations,
+# uploaded as `apple-slices-<flavor>`. The React Native release calls it once per
+# flavor.
 
 on:
   # Callable so a binding workflow can build its own input rather than depending
   # on a previous run's artifacts having survived.
   workflow_call:
+    inputs:
+      flavor:
+        description: 'The flavor to build: default, legacy-compat or omni'
+        type: string
+        default: default
     outputs:
       slices-artifact:
         description: 'Name of the uploaded Apple slices artifact'
         value: ${{ jobs.build.outputs.slices-artifact }}
 
   workflow_dispatch:
+    inputs:
+      flavor:
+        description: 'The flavor to build'
+        type: choice
+        options: [default, legacy-compat, omni]
+        default: default
 
   # Deliberately no `pull_request`, `merge_group` or `push` trigger:
   # swift-sdk.yaml calls this workflow and covers the same paths, so a trigger
@@ -47,8 +63,11 @@ on:
   # invalidate this cross-compile, and main then moves to the commit the queue
   # built, so the entries the queue's run pushed are the ones main needs.
 
+# The flavor is in the key: a release builds every flavor in one run, and on the
+# run alone the second build would cancel the first.
 concurrency:
-  group: ios-native-${{ github.head_ref || github.run_id }}
+  group: >-
+    ios-native-${{ inputs.flavor || 'default' }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -56,7 +75,7 @@ permissions:
 
 jobs:
   build:
-    name: 'Cross-compile the Apple slices via Nix'
+    name: "Cross-compile the Apple slices via Nix${{ inputs.flavor && inputs.flavor != 'default' && format(' ({0})', inputs.flavor) || '' }}"
     # Apple Silicon, and it must be a macOS runner: every slice here compiles
     # against the SDK inside Xcode. Self-hosted, like android-native.yaml, for
     # the persistent /nix/store. It is android-e2e.yml's Mac; see its header
@@ -70,8 +89,10 @@ jobs:
       # install-nix-action, which skips its config where Nix is installed;
       # the runner's user is trusted, so the daemon takes it.
       NIX_CONFIG: sandbox = relaxed
+      # The prefix of the flavor's derivations in nix/ffi.nix.
+      SDK: fedimint-sdk${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
     outputs:
-      slices-artifact: apple-slices
+      slices-artifact: apple-slices${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
 
     steps:
       - name: 'Checkout'
@@ -93,25 +114,25 @@ jobs:
       - name: 'Build per-target .a + deps'
         run: |
           nix build -L --accept-flake-config \
-            .#fedimint-sdk-ios-aarch64-apple-ios \
-            .#fedimint-sdk-ios-aarch64-apple-ios-sim \
-            .#fedimint-sdk-ios-x86_64-apple-ios \
-            .#fedimint-sdk-ios-aarch64-apple-darwin \
-            .#fedimint-sdk-ios-aarch64-apple-ios-deps \
-            .#fedimint-sdk-ios-aarch64-apple-ios-sim-deps \
-            .#fedimint-sdk-ios-x86_64-apple-ios-deps \
-            .#fedimint-sdk-ios-aarch64-apple-darwin-deps
+            ".#$SDK-ios-aarch64-apple-ios" \
+            ".#$SDK-ios-aarch64-apple-ios-sim" \
+            ".#$SDK-ios-x86_64-apple-ios" \
+            ".#$SDK-ios-aarch64-apple-darwin" \
+            ".#$SDK-ios-aarch64-apple-ios-deps" \
+            ".#$SDK-ios-aarch64-apple-ios-sim-deps" \
+            ".#$SDK-ios-x86_64-apple-ios-deps" \
+            ".#$SDK-ios-aarch64-apple-darwin-deps"
 
       # The shared artifact: the per-triple archives plus the lipo'd simulator
       # slice and the manifest, laid out exactly as the plain-cargo producer
       # would leave them, so the consuming job needs no special handling.
       - name: 'Assemble the slice tree'
-        run: ./scripts/nix-build-ios-lib.sh
+        run: ./scripts/nix-build-ios-lib.sh ${{ inputs.flavor && format('--flavor {0}', inputs.flavor) || '' }}
 
       - name: 'Upload Apple slices'
         uses: actions/upload-artifact@v4
         with:
-          name: apple-slices
+          name: apple-slices${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
           path: |
             rust/fedimint-sdk/target/*/release/libfedimint_sdk.a
             rust/fedimint-sdk/target/apple-slices.txt
@@ -124,13 +145,13 @@ jobs:
         continue-on-error: true
         run: |
           nix build --accept-flake-config --no-link --print-out-paths \
-            .#fedimint-sdk-ios-aarch64-apple-ios \
-            .#fedimint-sdk-ios-aarch64-apple-ios-sim \
-            .#fedimint-sdk-ios-x86_64-apple-ios \
-            .#fedimint-sdk-ios-aarch64-apple-darwin \
-            .#fedimint-sdk-ios-aarch64-apple-ios-deps \
-            .#fedimint-sdk-ios-aarch64-apple-ios-sim-deps \
-            .#fedimint-sdk-ios-x86_64-apple-ios-deps \
-            .#fedimint-sdk-ios-aarch64-apple-darwin-deps \
-            .#fedimint-sdk-ios-bundle \
+            ".#$SDK-ios-aarch64-apple-ios" \
+            ".#$SDK-ios-aarch64-apple-ios-sim" \
+            ".#$SDK-ios-x86_64-apple-ios" \
+            ".#$SDK-ios-aarch64-apple-darwin" \
+            ".#$SDK-ios-aarch64-apple-ios-deps" \
+            ".#$SDK-ios-aarch64-apple-ios-sim-deps" \
+            ".#$SDK-ios-x86_64-apple-ios-deps" \
+            ".#$SDK-ios-aarch64-apple-darwin-deps" \
+            ".#$SDK-ios-bundle" \
             | cachix push fedimint

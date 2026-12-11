@@ -16,7 +16,11 @@
 #   them would let the app find packages it did not install.
 # - Its `package.json` lists `@fedimint/react-native-bindings` and `@fedimint/react-native` as
 #   `file:` dependencies on the tarballs, both directly, which is how an app has to list them. The
-#   example lists them as `workspace:*`.
+#   example lists them as `workspace:*`. The bindings tarball may be another flavor's,
+#   `@fedimint/react-native-bindings-<flavor>` (RELEASING.md, "Flavors"): npm installs it under the
+#   name of the default bindings, as an app does with the alias
+#   `npm:@fedimint/react-native-bindings-<flavor>@<version>`, and that is where the wrapper finds
+#   them.
 # - Every other dependency is pinned to the exact version the workspace lockfile
 #   `js/pnpm-lock.yaml` records for the example. The example's ranges (`react` is `>=19.2.4`)
 #   mean what the lockfile fixes, while outside the workspace npm would pick the newest match,
@@ -226,9 +230,10 @@ bindings_identity="$(identity "$bindings_tarball")"
 wrapper_identity="$(identity "$wrapper_tarball")"
 read -r bindings_name bindings_version <<<"$bindings_identity"
 read -r wrapper_name wrapper_version <<<"$wrapper_identity"
-[[ "$bindings_name" == "$BINDINGS_NAME" ]] ||
-    die "$bindings_tarball holds $bindings_name, not $BINDINGS_NAME; pass the bindings tarball" \
-        "first and the wrapper tarball second"
+[[ "$bindings_name" == "$BINDINGS_NAME" || "$bindings_name" == "$BINDINGS_NAME-legacy-compat" ||
+    "$bindings_name" == "$BINDINGS_NAME-omni" ]] ||
+    die "$bindings_tarball holds $bindings_name, not $BINDINGS_NAME or one of its flavors;" \
+        "pass the bindings tarball first and the wrapper tarball second"
 [[ "$wrapper_name" == "$WRAPPER_NAME" ]] ||
     die "$wrapper_tarball holds $wrapper_name, not $WRAPPER_NAME; pass the bindings tarball" \
         "first and the wrapper tarball second"
