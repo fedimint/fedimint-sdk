@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod driver;
+#[cfg(feature = "v1-modules")]
 mod v1;
 mod v2;
 mod wire;
@@ -113,6 +114,7 @@ impl Lightning {
             return Err(insufficient(invoice_amount, available));
         }
         let plan = match module(&client)? {
+            #[cfg(feature = "v1-modules")]
             LnModule::V1(module) => v1::plan(&client, &module, invoice, invoice_amount).await?,
             LnModule::V2(module) => v2::plan(&client, &module, invoice, invoice_amount).await?,
         };
@@ -192,6 +194,7 @@ impl Lightning {
         // `create_operation` requires of its caller.
         let client = federation.client(true).await?;
         match (module(&client)?, &quote.plan.terms) {
+            #[cfg(feature = "v1-modules")]
             (LnModule::V1(module), Terms::V1 { gateway }) => {
                 v1::send(federation, &client, &module, quote, gateway.clone()).await
             }
@@ -216,6 +219,7 @@ impl Lightning {
             }
             // The federation changed generation between the quote and now, which the
             // generation rule makes a different federation for every practical purpose.
+            #[cfg(feature = "v1-modules")]
             _ => Err(Error::new(
                 ErrorCode::QuoteChanged,
                 "this federation's lightning module changed since the quote was issued",
@@ -268,6 +272,7 @@ impl Lightning {
         let federation = &self.inner.federation;
         let client = federation.client(true).await?;
         match module(&client)? {
+            #[cfg(feature = "v1-modules")]
             LnModule::V1(module) => {
                 v1::receive(federation, &client, &module, amount, description).await
             }
@@ -796,6 +801,7 @@ pub(super) enum Terms {
     /// Boxed: `LightningGateway` is large enough on its own to make this the dominant variant,
     /// which `clippy::large_enum_variant` flags across every `Terms` value, most of which carry
     /// no gateway at all.
+    #[cfg(feature = "v1-modules")]
     V1 {
         gateway: Option<Box<fedimint_ln_common::LightningGateway>>,
     },
@@ -820,6 +826,7 @@ const MAX_DESCRIPTION_BYTES: usize = 639;
 
 /// The lightning module the live client has, whichever generation it is.
 enum LnModule<'a> {
+    #[cfg(feature = "v1-modules")]
     V1(ClientModuleInstance<'a, fedimint_ln_client::LightningClientModule>),
     V2(ClientModuleInstance<'a, fedimint_lnv2_client::LightningClientModule>),
 }
@@ -830,6 +837,7 @@ fn module(client: &Client) -> Result<LnModule<'_>> {
     if let Ok(module) = client.get_first_module::<fedimint_lnv2_client::LightningClientModule>() {
         return Ok(LnModule::V2(module));
     }
+    #[cfg(feature = "v1-modules")]
     if let Ok(module) = client.get_first_module::<fedimint_ln_client::LightningClientModule>() {
         return Ok(LnModule::V1(module));
     }

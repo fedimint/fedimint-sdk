@@ -29,6 +29,13 @@ fi
 # shellcheck source=scripts/devimint-shape.sh
 . "$(dirname "${BASH_SOURCE[0]}")/devimint-shape.sh" "$shape"
 
+# The crate has the V2 modules only unless `v1-modules` adds the V1 ones, which a federation of
+# the v1 shape runs. Read by scripts/run-sdk-examples-inner.sh as well.
+export FM_SDK_EXAMPLE_FEATURES=""
+if [ "$shape" = v1 ]; then
+  FM_SDK_EXAMPLE_FEATURES=v1-modules
+fi
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # devimint missing from PATH means this is a plain shell: re-run this script, with the same
@@ -51,6 +58,6 @@ grep -m1 '^fedimint-client = ' Cargo.toml
 
 # Build before devimint starts, so build time is not charged to the federation's
 # uptime and a compile error does not cost a full DKG.
-cargo build --locked --examples
+cargo build --locked ${FM_SDK_EXAMPLE_FEATURES:+--features "$FM_SDK_EXAMPLE_FEATURES"} --examples
 
 devimint wasm-test-setup --exec bash "$repo_root/scripts/run-sdk-examples-inner.sh" "$@"

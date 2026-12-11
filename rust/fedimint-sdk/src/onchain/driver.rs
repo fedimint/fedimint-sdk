@@ -9,7 +9,9 @@ use fedimint_core::task::MaybeSend;
 use fedimint_core::util::{BoxFuture, BoxStream};
 use futures::StreamExt as _;
 
-use super::{v1, v2, wire};
+#[cfg(feature = "v1-modules")]
+use super::v1;
+use super::{v2, wire};
 use crate::db::OperationRecord;
 use crate::federation::FederationInner;
 use crate::inputs::Restoration;
@@ -128,6 +130,7 @@ impl Driver<OnchainSendState> for OnchainSendDriver {
     ) -> BoxFuture<'a, Result<BoxStream<'static, Result<OnchainSendState>>>> {
         Box::pin(async move {
             let stream = match record.module.as_str() {
+                #[cfg(feature = "v1-modules")]
                 "wallet" => v1::subscribe_withdraw(federation, id).await,
                 "walletv2" => v2::subscribe_send(federation, id).await,
                 other => Err(unknown_module(other)),
@@ -168,6 +171,7 @@ impl Driver<OnchainReceiveState> for OnchainReceiveDriver {
                 return wire::decode_receive_state(encoded);
             }
             match record.module.as_str() {
+                #[cfg(feature = "v1-modules")]
                 "wallet" => first_state(self.subscribe(federation, id, record).await?).await,
                 "walletv2" => v2::current_receive(federation, id).await,
                 other => Err(unknown_module(other)),
@@ -183,6 +187,7 @@ impl Driver<OnchainReceiveState> for OnchainReceiveDriver {
     ) -> BoxFuture<'a, Result<BoxStream<'static, Result<OnchainReceiveState>>>> {
         Box::pin(async move {
             let stream = match record.module.as_str() {
+                #[cfg(feature = "v1-modules")]
                 "wallet" => v1::subscribe_deposit(federation, id).await,
                 "walletv2" => v2::subscribe_receive(federation, id).await,
                 other => Err(unknown_module(other)),
@@ -220,6 +225,7 @@ impl Backfiller for OnchainBackfiller {
         created_at: u64,
     ) -> Option<Backfilled> {
         match module_kind {
+            #[cfg(feature = "v1-modules")]
             "wallet" => v1::backfill(id, meta, created_at),
             "walletv2" => v2::backfill(id, meta, created_at),
             _ => None,
