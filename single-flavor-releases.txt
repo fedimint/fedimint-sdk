@@ -1,0 +1,8 @@
+# The releases that are published in one flavor only (RELEASING.md, "Flavors"). A release with no
+# line here is published in every flavor, and only a beta can have one. The SDK Version Bump
+# workflow adds the lines, one for each binding of the bump:
+#
+#   <component> <version> <flavor>
+#
+# where <component> is android, react-native or web, and <flavor> is default, legacy-compat or
+# omni.

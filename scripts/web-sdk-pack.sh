@@ -3,13 +3,20 @@
 # Packs `@fedimint/web-sdk` into the tarball a release publishes, and refuses tarballs that are
 # not fit to publish.
 #
-#   scripts/web-sdk-pack.sh <version> <out dir>
-#   scripts/web-sdk-pack.sh verify <version> <dir>
+#   scripts/web-sdk-pack.sh [--flavor <flavor>] <version> <out dir>
+#   scripts/web-sdk-pack.sh verify [--flavor <flavor>] <version> <dir>
 #
 # In the tree the package is private and at version 0.0.0, which keeps every other way of
 # publishing away from it. A pack writes <version> into the manifest, drops `private`, runs
 # `pnpm pack` into <out dir> and checks the result with `verify`. The manifest is restored to
 # its original state when the script exits, however it exits.
+#
+# `--flavor legacy-compat` and `--flavor omni` pack another flavor than the default one
+# (RELEASING.md, "Flavors"): the package as it is on disk, which for a release holds the module
+# built with that flavor's features and the bindings generated from it, under the name
+# `@fedimint/web-sdk-<flavor>`. Its tarball is
+# fedimint-web-sdk-<flavor>-<version>.tgz, and a pack of one flavor leaves the tarballs of the
+# others in <out dir> alone.
 #
 # A pack builds nothing. Everything the tarball consists of must already be on disk, and the
 # script lists all that is missing, with the command that produces it. It needs `pnpm`, `node`
@@ -20,15 +27,21 @@
 # it finds, so a release can fix them in one go. The rules are the ones whose breaking a user
 # finds out about only after the release, or npm only at the very end of it: the manifest and
 # what it points at, the files an app needs to load and run the worker, and the absence of
-# development files or duplicate wasm binaries.
+# development files or duplicate wasm binaries. Every enum of the bindings must also be exported
+# as a value: the index exports the bindings as types only, so an enum that `dist/enums.js` leaves
+# out is one an app can name and not use.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/sdk-components.sh
+. "$ROOT/scripts/sdk-components.sh"
 VERSION_SCRIPT="$ROOT/scripts/sdk-version.sh"
 PACKAGE_NAME="@fedimint/web-sdk"
 PACKAGE_DIR="js/web/web-sdk"
 MANIFEST="$ROOT/$PACKAGE_DIR/package.json"
 TARBALL_BASE="fedimint-web-sdk"
+# What the description of the flavor that is packed ends with.
+FLAVOR_DESCRIPTION=""
 
 # What must be on disk before a pack, relative to the repository, each group with the command
 # that produces it.
@@ -53,6 +66,8 @@ REQUIRED_ENTRIES=(
     package/dist/index.d.ts
     package/dist/worker.js
     package/dist/worker.d.ts
+    package/dist/enums.js
+    package/dist/generated/fedimint_sdk.d.ts
     package/dist/generated/fedimint_sdk_bg.js
     package/dist/generated/fedimint_sdk.wasm
     package/README.md
@@ -222,9 +237,39 @@ verify_wasm_module() {
     '
 }
 
+# Prints a problem for every enum that the bindings in the tarball $1 declare and its
+# `dist/enums.js` does not export, one per line. A tarball without either file prints nothing:
+# tarball_problems reports the missing entry.
+verify_enums() {
+    local tarball="$1" scratch="$SCRATCH/enums"
+    rm -rf "$scratch"
+    mkdir -p "$scratch"
+    tar -xzf "$tarball" -C "$scratch" package/dist/enums.js \
+        package/dist/generated/fedimint_sdk.d.ts 2>/dev/null || return 0
+    node -e '
+        const fs = require("fs");
+        const [declared, exported] = process.argv.slice(1).map((file) => fs.readFileSync(file, "utf8"));
+        const names = new Set();
+        for (const list of exported.matchAll(/export\s*\{([^}]*)\}/g)) {
+            for (const item of list[1].split(",")) {
+                const name = item.trim().split(/\s+as\s+/).pop();
+                if (name) names.add(name);
+            }
+        }
+        for (const match of declared.matchAll(/^export declare enum (\w+)/gm)) {
+            if (!names.has(match[1])) {
+                console.log(
+                    "dist/enums.js does not export the enum " + match[1] + " of the bindings," +
+                        " so an app cannot use it as a value; generate the bindings again"
+                );
+            }
+        }
+    ' "$scratch/package/dist/generated/fedimint_sdk.d.ts" "$scratch/package/dist/enums.js"
+}
+
 # verify <version> <dir>: checks the tarball for <version> in <dir>.
 verify() {
-    local version="$1" dir="$2" file entries count total=0 line wasm_problems
+    local version="$1" dir="$2" file entries count total=0 line wasm_problems enum_problems
     [[ -d "$dir" ]] || die "$dir is not a directory; pass the directory the tarball is in"
     dir="$(cd "$dir" && pwd)"
     file="$TARBALL_BASE-$version.tgz"
@@ -259,6 +304,14 @@ verify() {
             echo "$file: $line" >&2
             count=$((count + 1))
         done <<<"$wasm_problems"
+    fi
+
+    enum_problems="$(verify_enums "$dir/$file")"
+    if [[ -n "$enum_problems" ]]; then
+        while IFS= read -r line; do
+            echo "$file: $line" >&2
+            count=$((count + 1))
+        done <<<"$enum_problems"
     fi
 
     total=$((total + count))
@@ -345,7 +398,7 @@ pack() {
 
     mkdir -p "$out"
     out="$(cd "$out" && pwd)"
-    rm -f "$out"/$TARBALL_BASE-*.tgz
+    rm -f "$out"/$TARBALL_BASE-[0-9]*.tgz
 
     # Save original manifest before mutation
     cp "$MANIFEST" "$SCRATCH/manifest.json"
@@ -353,12 +406,16 @@ pack() {
 
     node -e '
         const fs = require("fs");
-        const [version, file] = process.argv.slice(1);
+        const [version, file, name, description] = process.argv.slice(1);
         const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
         manifest.version = version;
         delete manifest.private;
+        if (manifest.name !== name) {
+            manifest.name = name;
+            manifest.description += description;
+        }
         fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
-    ' "$version" "$MANIFEST"
+    ' "$version" "$MANIFEST" "$PACKAGE_NAME" "$FLAVOR_DESCRIPTION"
 
     pnpm --dir "$ROOT/$PACKAGE_DIR" pack --pack-destination "$out"
 
@@ -373,14 +430,21 @@ pack() {
     report "$out/$TARBALL_BASE-$version.tgz"
 }
 
+mode=pack
 if [[ "${1:-}" == verify ]]; then
-    [[ $# -eq 3 ]] || usage
     mode=verify
-elif [[ $# -eq 2 ]]; then
-    mode=pack
-else
-    usage
+    shift
 fi
+if [[ "${1:-}" == --flavor ]]; then
+    [[ $# -ge 2 ]] || usage
+    is_flavor "$2" || exit 2
+    suffix="$(flavor_suffix "$2")"
+    PACKAGE_NAME="$PACKAGE_NAME$suffix"
+    TARBALL_BASE="$TARBALL_BASE$suffix"
+    FLAVOR_DESCRIPTION="$(flavor_description "$2")"
+    shift 2
+fi
+[[ $# -eq 2 && "$1" != -* && "$2" != -* ]] || usage
 
 need node "it checks the manifest"
 need tar "it reads the tarball"
@@ -389,7 +453,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 if [[ "$mode" == verify ]]; then
-    verify "$2" "$3"
+    verify "$1" "$2"
 else
     pack "$1" "$2"
 fi

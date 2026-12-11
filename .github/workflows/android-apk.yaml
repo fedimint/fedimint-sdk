@@ -41,6 +41,12 @@ on:
         description: 'Name of the generated Kotlin artifact from android-sdk.yaml'
         required: true
         type: string
+      flavor:
+        description: >-
+          The flavor the artifacts are of: default, legacy-compat or omni. It names the APK
+          artifact.
+        type: string
+        default: default
     outputs:
       apk-artifact:
         description: 'Name of the uploaded debug APK artifact'
@@ -51,7 +57,7 @@ permissions:
 
 jobs:
   build:
-    name: 'Assemble the Android example APK'
+    name: "Assemble the Android example APK${{ inputs.flavor && inputs.flavor != 'default' && format(' ({0})', inputs.flavor) || '' }}"
     # Hosted, unlike the native library: there is no cross-compile here to
     # want a persistent /nix/store for. What it does download is the `.#android`
     # shell, the Android SDK included. The build-rn-android action pushes that
@@ -60,7 +66,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
-      apk-artifact: android-example-apk
+      apk-artifact: android-example-apk${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
 
     steps:
       - name: 'Checkout'
@@ -99,6 +105,6 @@ jobs:
       - name: 'Upload the APK'
         uses: actions/upload-artifact@v4
         with:
-          name: android-example-apk
+          name: android-example-apk${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

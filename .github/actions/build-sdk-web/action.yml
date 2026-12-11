@@ -13,6 +13,14 @@ inputs:
       module is built with Nix.
     required: false
     default: ''
+  flavor:
+    description:
+      'The flavor (RELEASING.md, "Flavors"): `default`, `legacy-compat` or `omni`. The module is
+      built with that flavor''s features. The committed bindings are the default flavor''s, and
+      legacy-compat has the same API, so the bindings generated for either must be the committed
+      ones. omni adds to the API, so its bindings must differ from them.'
+    required: false
+    default: 'default'
 
 runs:
   using: 'composite'
@@ -20,7 +28,9 @@ runs:
     - name: Build the SDK wasm module
       if: inputs.wasm == ''
       shell: bash
-      run: nix build -L .#fedimint-sdk-wasm -o sdk-wasm
+      env:
+        ATTR: fedimint-sdk${{ inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}-wasm
+      run: nix build -L ".#$ATTR" -o sdk-wasm
 
     - name: Push the module to Cachix
       if: inputs.wasm == ''
@@ -45,7 +55,9 @@ runs:
           scripts/generate-sdk-web-bindings.sh "$WASM"
 
     - name: The committed bindings must match the crate
-      # Only the three files ubrn writes from the UniFFI metadata. The three wasm-bindgen glue
+      if: inputs.flavor != 'omni'
+      # Only the three files ubrn writes from the UniFFI metadata, and the list of their enums
+      # written from them. The three wasm-bindgen glue
       # files (`_bg.js`, `_bg.d.ts`, `_bg.wasm.d.ts`) are regenerated here for the build and
       # test steps but not compared: wasm-bindgen 0.2.106 orders the closure exports in the
       # first and last of them differently from run to run.
@@ -53,8 +65,22 @@ runs:
       run: |
         if ! git diff --exit-code -- js/web/web-sdk/src/generated/index.ts \
             js/web/web-sdk/src/generated/fedimint_sdk.ts \
-            js/web/web-sdk/src/generated/fedimint_sdk-ffi.ts; then
+            js/web/web-sdk/src/generated/fedimint_sdk-ffi.ts \
+            js/web/web-sdk/src/enums.ts; then
           echo "::error::js/web/web-sdk/src/generated is stale; run" \
             "scripts/generate-sdk-web-bindings.sh" >&2
+          exit 1
+        fi
+
+    - name: The omni flavor's bindings must not be the default flavor's
+      if: inputs.flavor == 'omni'
+      # The committed bindings are the default flavor's, and a feature in `omni` adds to the API
+      # of the bindings. So bindings that come out as the committed ones were generated from a
+      # module without it, which must not be packed under the omni flavor's name.
+      shell: bash
+      run: |
+        if git diff --quiet -- js/web/web-sdk/src/generated/fedimint_sdk.ts; then
+          echo "::error::the bindings generated for the omni flavor are the committed ones, the" \
+            "default flavor's: this module was not built with the crate's omni feature" >&2
           exit 1
         fi
