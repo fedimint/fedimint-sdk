@@ -119,6 +119,8 @@ REQUIRED_FILES=(
     dist/index.d.ts
     dist/worker.js
     dist/worker.d.ts
+    dist/enums.js
+    dist/generated/fedimint_sdk.d.ts
     dist/generated/fedimint_sdk_bg.js
     dist/generated/fedimint_sdk.wasm
     README.md
@@ -215,6 +217,14 @@ fill() {
         mkdir -p "$dir/$(dirname "$file")"
         if [[ "$file" == "dist/generated/fedimint_sdk.wasm" ]]; then
             make_mock_wasm "$dir/$file" 120000 0
+        elif [[ "$file" == "dist/generated/fedimint_sdk.d.ts" ]]; then
+            # Two enums, as the bindings declare them, and a class, which is no enum.
+            printf '%s\n' 'export declare enum Network {' '    Bitcoin = 0' '}' \
+                'export declare enum RecoveryState_Tags {' '    Done = "Done"' '}' \
+                'export declare class Sdk {' '}' >"$dir/$file"
+        elif [[ "$file" == "dist/enums.js" ]]; then
+            echo "export { Network, RecoveryState_Tags, } from './generated/fedimint_sdk';" \
+                >"$dir/$file"
         else
             echo "mock content for $file" >"$dir/$file"
         fi
@@ -384,6 +394,28 @@ for entry in "${REQUIRED_FILES[@]}"; do
         drop "$entry"
 done
 
+# Every enum of the bindings has to be exported as a value, in whatever form the list is written.
+write_file() {
+    printf '%b' "$2" >"$3/$1"
+}
+break_entries "an enum of the bindings that is not exported as a value is refused" \
+    "dist/enums.js does not export the enum RecoveryState_Tags of the bindings" \
+    write_file dist/enums.js "export { Network } from './generated/fedimint_sdk';\n"
+break_entries "an enum that only the omni flavor's bindings have must be exported too" \
+    "dist/enums.js does not export the enum Multispend_Tags of the bindings" \
+    write_file dist/generated/fedimint_sdk.d.ts \
+    'export declare enum Network {\n}\nexport declare enum RecoveryState_Tags {\n}\nexport declare enum Multispend_Tags {\n}\n'
+d="$(valid_dir)"
+rewrite "$d/$TARBALL" write_file dist/enums.js \
+    "export {\n    Network,\n    RecoveryState_Tags,\n} from './generated/fedimint_sdk';\n"
+expect_ok "a list of enums written over several lines is accepted" \
+    "$TARBALL: fit to publish" -- "$PACK" verify "$VERSION" "$d"
+d="$(valid_dir)"
+rewrite "$d/$TARBALL" write_file dist/enums.js \
+    "export { Network } from './a';\nexport { Tags as RecoveryState_Tags } from './b';\n"
+expect_ok "enums exported by several lists, or under their name with as, are accepted" \
+    "$TARBALL: fit to publish" -- "$PACK" verify "$VERSION" "$d"
+
 break_entries "source ts file in package/src is refused" \
     "contains package/src/index.ts: source files must not be in the published package" \
     add "src/index.ts"
@@ -467,6 +499,13 @@ expect_usage "a version without an output directory" -- "$PACK" 0.1.0-beta.1
 expect_usage "three arguments" -- "$PACK" 0.1.0-beta.1 "$WORK/out" extra
 expect_usage "verify without a directory" -- "$PACK" verify 0.1.0-beta.1
 expect_usage "verify with four arguments" -- "$PACK" verify 0.1.0-beta.1 "$WORK/out" extra
+expect_usage "--flavor after the version" -- "$PACK" 0.1.0-beta.1 --flavor omni
+expect_usage "--flavor before verify" -- "$PACK" --flavor omni verify 0.1.0-beta.1 "$WORK/out"
+expect_usage "--flavor without an output directory" -- "$PACK" --flavor omni 0.1.0-beta.1
+expect_usage "--flavor without a flavor" -- "$PACK" --flavor
+expect_fail "a flavor that does not exist is refused" "full is not a flavor" -- \
+    "$PACK" --flavor full 0.1.0-beta.1 "$WORK/out"
+expect_usage "an option other than --flavor" -- "$PACK" --full 0.1.0-beta.1 "$WORK/out"
 
 # Setup throwaway pack tree
 pack_tree() {
@@ -511,6 +550,7 @@ out="$WORK/packed/tarballs"
 mkdir -p "$out"
 echo old >"$out/$TARBALL_BASE-0.0.9.tgz"
 echo keep >"$out/notes.txt"
+echo keep >"$out/$TARBALL_BASE-omni-$VERSION.tgz"
 
 run env PATH="$WORK/pnpm-bin:$PATH" "$tree_pack" "$VERSION" "$out"
 expect_equal "a pack of a complete tree succeeds" 0 "$STATUS"
@@ -522,10 +562,57 @@ expect_contains "the report lists the wasm module" "fedimint_sdk.wasm" "$OUT"
 expect_equal "earlier tarballs are pruned from out dir" "" \
     "$(ls "$out/$TARBALL_BASE-0.0.9.tgz" 2>/dev/null || true)"
 expect_equal "other files in out dir are kept" keep "$(cat "$out/notes.txt")"
+expect_equal "the omni flavor's tarball in out dir is kept" keep \
+    "$(cat "$out/$TARBALL_BASE-omni-$VERSION.tgz")"
 expect_equal "the tree manifest is restored to 0.0.0 and private: true" same \
     "$(same "$tree_web/package.json" "$WORK/saved-package.json")"
 expect_ok "the tarball written passes verify" "$TARBALL: fit to publish" -- \
     "$PACK" verify "$VERSION" "$out"
+
+# The other flavors: the same package under its own name, beside the default tarball.
+for flavor in legacy-compat omni; do
+    FLAVOR_TARBALL="$TARBALL_BASE-$flavor-$VERSION.tgz"
+    tree="$(pack_tree)"
+    tree_web="$tree/js/web/web-sdk"
+    tree_pack="$tree/scripts/web-sdk-pack.sh"
+    cp "$tree_web/package.json" "$WORK/saved-package.json"
+    out="$WORK/packed/$flavor"
+    mkdir -p "$out"
+    cp "$WORK/packed/tarballs/$TARBALL" "$out/"
+    echo old >"$out/$TARBALL_BASE-$flavor-0.0.9.tgz"
+    run env PATH="$WORK/pnpm-bin:$PATH" "$tree_pack" --flavor "$flavor" "$VERSION" "$out"
+    expect_equal "a pack of the $flavor flavor succeeds" 0 "$STATUS"
+    expect_contains "the $flavor pack runs verify on its tarball" \
+        "$FLAVOR_TARBALL: fit to publish" "$OUT"
+    expect_equal "the $flavor package carries the name of its flavor" "$PACKAGE_NAME-$flavor" \
+        "$(tar -xzOf "$out/$FLAVOR_TARBALL" package/package.json | node -e '
+            console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).name)')"
+    expect_contains "the $flavor package's description names its flavor" "(the $flavor flavor, " \
+        "$(tar -xzOf "$out/$FLAVOR_TARBALL" package/package.json | node -e '
+            console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).description)')"
+    expect_equal "the default tarball in out dir is kept by the $flavor pack" same \
+        "$(same "$out/$TARBALL" "$WORK/packed/tarballs/$TARBALL")"
+    expect_equal "an earlier $flavor tarball is pruned from out dir" "" \
+        "$(ls "$out/$TARBALL_BASE-$flavor-0.0.9.tgz" 2>/dev/null || true)"
+    expect_equal "the tree manifest is restored after a $flavor pack" same \
+        "$(same "$tree_web/package.json" "$WORK/saved-package.json")"
+    expect_ok "the $flavor tarball passes verify --flavor $flavor" \
+        "$FLAVOR_TARBALL: fit to publish" -- "$PACK" verify --flavor "$flavor" "$VERSION" "$out"
+    mkdir -p "$WORK/packed/$flavor-only"
+    cp "$out/$FLAVOR_TARBALL" "$WORK/packed/$flavor-only/"
+    expect_fail "verify does not take the $flavor tarball for the default one" \
+        "$TARBALL: not found" -- "$PACK" verify "$VERSION" "$WORK/packed/$flavor-only"
+    mkdir -p "$WORK/packed/renamed-$flavor"
+    cp "$WORK/packed/tarballs/$TARBALL" "$WORK/packed/renamed-$flavor/$FLAVOR_TARBALL"
+    expect_fail "verify --flavor $flavor refuses the default package under its file name" \
+        "$FLAVOR_TARBALL: name is \"$PACKAGE_NAME\", expected \"$PACKAGE_NAME-$flavor\"" -- \
+        "$PACK" verify --flavor "$flavor" "$VERSION" "$WORK/packed/renamed-$flavor"
+done
+expect_fail "verify --flavor legacy-compat does not take the omni tarball" \
+    "$TARBALL_BASE-legacy-compat-$VERSION.tgz: not found" -- \
+    "$PACK" verify --flavor legacy-compat "$VERSION" "$WORK/packed/omni-only"
+expect_equal "a default pack keeps the tarballs of the other flavors" keep \
+    "$(cat "$WORK/packed/tarballs/$TARBALL_BASE-omni-$VERSION.tgz")"
 
 # Test tarball verification failure restores manifest
 tree="$(pack_tree)"

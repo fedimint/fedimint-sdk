@@ -13,6 +13,9 @@ Usage, from docs/:
     python3 tools/set_version.py --check        # fail if a page pins another version, or VERSION
                                                 # is older than the newest react-native-sdk-v* tag
 
+A release that ../single-flavor-releases.txt names as in a flavor other than the default one has
+no default bindings on npm for the guide to install, so it does not count as the newest release.
+
 After a rewrite it runs tools/build_llms.py and tools/extract_snippets.py, so the derived
 files and the fixtures match the pages.
 """
@@ -25,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG_PREFIX = 'react-native-sdk-v'
 SITE = ROOT / 'react-native'
 VERSION_FILE = SITE / 'VERSION'
+# The releases that are published in one flavor only: `<component> <version> <flavor>` lines.
+FLAVOR_FILE = ROOT.parent / 'single-flavor-releases.txt'
 CONVENTIONS = SITE / 'CONVENTIONS.md'
 
 # The grammar the release workflow accepts: X.Y.Z or X.Y.Z-beta.N.
@@ -68,10 +73,16 @@ def release_key(version):
     return (*map(int, core.split('.')), 0 if beta else 1, int(beta or 0))
 
 
-def newest_release(tags):
-    """The newest version among the release tags, or None."""
+def without_default(text):
+    """The versions the flavor file's text names as in a flavor other than the default one."""
+    lines = (line.split() for line in text.splitlines() if not line.startswith('#'))
+    return {f[1] for f in lines if len(f) == 3 and f[0] == 'react-native' and f[2] != 'default'}
+
+
+def newest_release(tags, skipped=()):
+    """The newest version among the release tags, or None, leaving out the `skipped` ones."""
     versions = [t[len(TAG_PREFIX):] for t in tags if t.startswith(TAG_PREFIX)]
-    versions = [v for v in versions if GRAMMAR.fullmatch(v)]
+    versions = [v for v in versions if GRAMMAR.fullmatch(v) and v not in skipped]
     return max(versions, key=release_key, default=None)
 
 
@@ -93,7 +104,8 @@ def main(argv):
             raise SystemExit(f'pages disagree with VERSION ({current}):\n  ' + '\n  '.join(wrong))
         count = sum(len(pins(p.read_text())) for p in pages())
         print(f'every pin is {current}: {count} pin(s)')
-        newest = newest_release(release_tags())
+        skipped = without_default(FLAVOR_FILE.read_text()) if FLAVOR_FILE.exists() else set()
+        newest = newest_release(release_tags(), skipped)
         if newest is None:
             raise SystemExit(f'no {TAG_PREFIX}* tag found: fetch the tags, then run again')
         if release_key(current) < release_key(newest):

@@ -6,6 +6,7 @@
 #   scripts/generate-sdk-web-bindings.sh [fedimint_sdk.wasm]
 #     -> js/web/web-sdk/src/generated/{index.ts,fedimint_sdk.ts,fedimint_sdk-ffi.ts,
 #                                       fedimint_sdk_bg.js,*.d.ts,fedimint_sdk.wasm}
+#        js/web/web-sdk/src/enums.ts, the enums of those bindings re-exported as values
 #
 # The module defaults to the Nix build (scripts/nix-build-sdk-wasm.sh), which is what CI reads
 # and what the committed TypeScript must match: `wasm-bindgen`'s glue depends on which imports
@@ -56,8 +57,12 @@ rm -rf "$PKG/src/generated"
 cd "$PKG"
 CARGO_TARGET_DIR="$TARGET" ubrn build wasm2 --config ubrn.config.yaml --release --no-wasm-build
 
+echo "==> Writing $PKG/src/enums.ts from the enums of the bindings"
+node "$PKG/scripts/write-enums.mjs"
+
 echo "==> Formatting wasm-bindgen glue with prettier"
 pnpm --dir "$ROOT/js" exec prettier --write \
+  "$PKG/src/enums.ts" \
   "$PKG/src/generated/fedimint_sdk_bg.js" \
   "$PKG/src/generated/fedimint_sdk_bg.d.ts" \
   "$PKG/src/generated/fedimint_sdk_bg.wasm.d.ts"

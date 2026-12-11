@@ -25,7 +25,9 @@ name: SDK Release Scripts
 #     whether a release still has to publish the crate, and stops one whose
 #     version another commit published;
 #   * the browser SDK's packaging: scripts/web-sdk-pack.sh (what the web
-#     SDK npm tarball must contain, and its WebAssembly verification).
+#     SDK npm tarball must contain, and its WebAssembly verification);
+#   * the Android SDK's upload: scripts/android-sdk-central.sh (what goes to
+#     Maven Central as one deployment, and how the release waits for it).
 #
 # The release workflows only run these scripts once something is being
 # released, so this is what checks them on a pull request. It needs no build
@@ -68,6 +70,9 @@ on:
       - 'scripts/test-sdk-release-scripts.sh'
       - 'scripts/react-native-sdk-*'
       - 'scripts/rust-sdk-publish.sh'
+      - 'scripts/android-sdk-central.sh'
+      - 'scripts/test-android-sdk-central.sh'
+      - 'single-flavor-releases.txt'
       - 'scripts/test-react-native-sdk-scripts.sh'
       - 'scripts/web-sdk-*'
       - 'scripts/test-web-sdk-scripts.sh'
@@ -138,6 +143,9 @@ jobs:
 
       - name: 'Run the browser SDK size check tests'
         run: scripts/test-sdk-web-wasm-size.sh
+
+      - name: 'Run the Android SDK upload tests'
+        run: scripts/test-android-sdk-central.sh
 
       - name: 'Check the committed versions and their notes'
         run: |
