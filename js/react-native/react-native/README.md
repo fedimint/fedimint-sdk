@@ -156,7 +156,7 @@ fails with `StorageInUse`.
 
 ## React hooks
 
-`useBalance(federation, onError?)` and `useOperation(operation, onError?)` pull a generated
+`useBalance(federation, onError?, sessionKey?)` and `useOperation(operation, onError?, sessionKey?)` pull a generated
 `…Updates` cursor for a component and return the latest value, or `undefined` before the first
 one. They take the generated objects directly (`FederationLike`, and any operation such as
 `LnReceiveOperationLike` or `RecoveryOperationLike`) and need no provider.
@@ -188,13 +188,16 @@ function Invoice({ operation }: { operation: LnReceiveOperationLike }) {
 }
 ```
 
-- Each hook keeps one subscription per `id()`. A new handle for the same federation or operation
-  does not restart it; a different id does, and the old value is dropped.
-- Unmounting, or a new id, aborts the pending `next()` through its `signal`.
+- Each hook keeps one subscription per `id()` and optional session key. A new handle for the same federation or operation
+  does not restart it within the same session; a different id or session key does, and the old value is dropped.
+- Unmounting, a new id or a new session key aborts the pending `next()` through its `signal`.
 - An operation's final state stays after its stream ends.
 - A failure to observe goes to `onError` once and is not retried, as the SDK reports a stream it
   cannot re-establish rather than spinning on it. `FederationClosed` means the handle is dead: after
-  reopening, remount the component (for example with a React `key`) to watch the new one.
+  reopening, change the optional third argument `sessionKey` to watch the new handle.
+  Use the open session object or a reset counter, for example `useBalance(federation, onError, session)`.
+  A changed key clears the previous value, aborts the old cursor and releases it.
+  Keep the key stable during the session; omitting it preserves the existing id-only behavior.
 
 ## Recovering a wallet
 
