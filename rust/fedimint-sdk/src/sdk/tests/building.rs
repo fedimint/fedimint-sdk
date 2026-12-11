@@ -488,7 +488,7 @@ struct SecondMint;
 #[cfg(feature = "extension-api")]
 impl crate::Extension for SecondMint {
     fn module_inits(&self) -> Vec<fedimint_client::module_init::DynClientModuleInit> {
-        vec![fedimint_mint_client::MintClientInit.into()]
+        vec![fedimint_mintv2_client::MintClientInit.into()]
     }
 }
 
@@ -869,6 +869,7 @@ async fn forget_refuses_repeatedly_with_unsettled_ecash_send() {
 /// A deposit the wallet found while nothing was reading its announcements has no record
 /// yet. The erase guard reads them first, so the claim in progress still blocks the
 /// erase.
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn forget_refuses_a_deposit_the_wallet_found_and_nothing_recorded() {
     use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;

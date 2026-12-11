@@ -1,12 +1,14 @@
 use fedimint_core::bitcoin;
 
-use super::fixtures::{
-    ADDRESS, LOGGED_AT, a_paid_v1_address, a_walletv2_claim, log, txid, write_log_entry,
-};
+use super::fixtures::{ADDRESS, a_walletv2_claim, log, txid, write_log_entry};
+#[cfg(feature = "v1-modules")]
+use super::fixtures::{LOGGED_AT, a_paid_v1_address};
 use super::*;
+use crate::FederationStatus;
+#[cfg(feature = "v1-modules")]
+use crate::OperationKind;
 use crate::db::{OperationRecord, OperationRecordKey, federation_namespace, in_memory_root};
 use crate::onchain::wire;
-use crate::{FederationStatus, OperationKind};
 
 fn a_federation() -> (Database, Arc<FederationInner>) {
     let db = federation_namespace(&in_memory_root(), [1u8; 32]);
@@ -66,6 +68,7 @@ async fn until_waiting(subscription: &Subscription) {
     }
 }
 
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_v1_address_is_an_operation_only_once_its_payment_is_announced() {
     let (db, federation) = a_federation();
@@ -127,6 +130,7 @@ async fn a_v1_address_is_an_operation_only_once_its_payment_is_announced() {
     assert!(found.as_onchain_receive().is_some());
 }
 
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_payment_to_a_v1_address_is_not_a_second_deposit() {
     let (db, federation) = a_federation();
@@ -152,6 +156,7 @@ async fn a_second_payment_to_a_v1_address_is_not_a_second_deposit() {
     assert_eq!(details.gross_deposited, crate::Sats::from_sats(70_000));
 }
 
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_announcement_of_something_that_is_not_an_address_records_nothing() {
     let (db, federation) = a_federation();
@@ -196,6 +201,7 @@ async fn an_announcement_of_something_that_is_not_an_address_records_nothing() {
     assert_eq!(record(&db, withdrawal).await, None);
 }
 
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_resumes_where_the_last_one_stopped_and_changes_nothing_it_already_wrote() {
     let (db, federation) = a_federation();
@@ -238,6 +244,7 @@ async fn a_pass_resumes_where_the_last_one_stopped_and_changes_nothing_it_alread
 
 /// A pass starts at the stored position, not at the start of the log: what lies before it
 /// is not read again.
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pass_reads_nothing_before_the_stored_position() {
     let (db, federation) = a_federation();
@@ -269,6 +276,7 @@ async fn the_stored_position_never_moves_backwards() {
 
 /// A record that cannot be read is left alone, and the deposits announced after it still
 /// get theirs.
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_record_does_not_hold_up_the_deposits_after_it() {
     let (db, federation) = a_federation();
@@ -313,6 +321,7 @@ async fn an_unreadable_walletv2_record_does_not_hold_up_the_deposits_after_it() 
 
 /// Coming up is when a deposit the wallet found in an earlier run, with nothing reading its
 /// announcements, gets its record.
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_federation_coming_up_records_the_deposits_found_before() {
     let (db, federation) = a_federation();
@@ -479,6 +488,7 @@ async fn reconciliation_never_records_one_walletv2_deposit_twice() {
     assert_eq!(count, 1);
 }
 
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_subscription_hands_out_only_what_is_announced_after_it_was_opened() {
     let (db, federation) = a_federation();
@@ -528,6 +538,7 @@ async fn a_later_claim_of_a_deposit_found_before_a_subscription_is_not_handed_ou
 }
 
 /// A call already waiting is woken by the announcement, not only answered by the next call.
+#[cfg(feature = "v1-modules")]
 #[tokio::test(start_paused = true)]
 async fn a_waiting_subscription_is_woken_by_the_announcement() {
     let (db, federation) = a_federation();
@@ -558,6 +569,7 @@ async fn a_waiting_subscription_is_woken_by_the_announcement() {
 
 /// A v1 address paid by two outputs of one transaction is announced once per output, under
 /// the one operation and the one transaction. It is one deposit, handed out once.
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deposit_announced_twice_is_handed_out_once() {
     let (db, federation) = a_federation();

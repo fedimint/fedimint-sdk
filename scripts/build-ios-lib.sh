@@ -100,13 +100,13 @@ for triple in $TARGETS; do
     # The manifest lists no `staticlib` (rust/fedimint-sdk/Cargo.toml says why), so
     # this build asks for one, with `lib` beside it so that rustc compiles the crate
     # as it does for every other build of it.
-    echo "==> cargo rustc --locked --release --lib --features uniffi --target $triple" \
+    echo "==> cargo rustc --locked --release --lib --features uniffi,v1-modules --target $triple" \
         "--crate-type lib --crate-type staticlib"
     (cd "$CRATE_DIR" && cargo rustc \
         --locked \
         --release \
         --lib \
-        --features uniffi \
+        --features uniffi,v1-modules \
         --target "$triple" \
         --crate-type lib \
         --crate-type staticlib)

@@ -9,7 +9,9 @@ use fedimint_core::task::MaybeSend;
 use fedimint_core::util::{BoxFuture, BoxStream};
 use futures::StreamExt as _;
 
-use super::{v1, v2, wire};
+#[cfg(feature = "v1-modules")]
+use super::v1;
+use super::{v2, wire};
 use crate::db::OperationRecord;
 use crate::federation::FederationInner;
 use crate::inputs::Restoration;
@@ -106,6 +108,7 @@ impl Driver<LnSendState> for LnSendDriver {
         Box::pin(async move {
             let details = wire::decode_send_details(&record.details)?;
             let stream = match record.module.as_str() {
+                #[cfg(feature = "v1-modules")]
                 "ln" => v1::subscribe_send(federation, id, &details).await,
                 "lnv2" => {
                     v2::subscribe_send(federation, id, record.phase.unwrap_or(0), &details).await
@@ -160,6 +163,7 @@ impl Driver<LnReceiveState> for LnReceiveDriver {
         Box::pin(async move {
             let phase = record.phase.unwrap_or(0);
             let stream = match record.module.as_str() {
+                #[cfg(feature = "v1-modules")]
                 "ln" => v1::subscribe_receive(federation, id, phase, &record.details).await,
                 "lnv2" => v2::subscribe_receive(federation, id, phase).await,
                 other => Err(unknown_module(other)),
@@ -197,6 +201,7 @@ impl Backfiller for LnBackfiller {
         created_at: u64,
     ) -> Option<Backfilled> {
         match module_kind {
+            #[cfg(feature = "v1-modules")]
             "ln" => v1::backfill(meta, created_at),
             "lnv2" => v2::backfill(meta, created_at),
             _ => None,

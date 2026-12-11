@@ -23,11 +23,14 @@ use crate::{
 /// up with.
 pub(crate) fn module_inits() -> ClientModuleInitRegistry {
     let mut inits = ModuleInitRegistry::new();
+    #[cfg(feature = "v1-modules")]
     inits.attach(fedimint_ln_client::LightningClientInit::default());
     inits.attach(fedimint_lnv2_client::LightningClientInit::default());
     inits.attach(fedimint_meta_client::MetaClientInit);
+    #[cfg(feature = "v1-modules")]
     inits.attach(fedimint_mint_client::MintClientInit);
     inits.attach(fedimint_mintv2_client::MintClientInit);
+    #[cfg(feature = "v1-modules")]
     inits.attach(fedimint_wallet_client::WalletClientInit::default());
     inits.attach(fedimint_walletv2_client::WalletClientInit);
     inits
@@ -108,6 +111,9 @@ pub(crate) fn generation_of(kind: &str) -> Option<u8> {
 /// The rule is federation-wide and covers every module, not only the facaded ones. A
 /// configuration carrying both generations is one this SDK cannot reason about completely, and it
 /// will not hold funds in one.
+///
+/// A build without the `v1-modules` feature also refuses an all-v1 configuration, whose modules it
+/// does not have.
 pub(crate) fn check_generation(kinds: &[String]) -> Result<Option<u8>> {
     let mut generations: Vec<(&str, u8)> = kinds
         .iter()
@@ -122,6 +128,10 @@ pub(crate) fn check_generation(kinds: &[String]) -> Result<Option<u8>> {
         .iter()
         .all(|(_, generation)| *generation == first)
     {
+        #[cfg(not(feature = "v1-modules"))]
+        if first == 1 {
+            return Err(no_v1_modules());
+        }
         return Ok(Some(first));
     }
 
@@ -139,6 +149,16 @@ pub(crate) fn check_generation(kinds: &[String]) -> Result<Option<u8>> {
         format!("modules {named}"),
         ErrorDetails::MixedModuleGenerations { modules },
     ))
+}
+
+/// The refusal of a federation that runs the v1 modules, in a build without them.
+#[cfg(not(feature = "v1-modules"))]
+pub(crate) fn no_v1_modules() -> Error {
+    Error::new(
+        ErrorCode::UnsupportedFederation,
+        "this federation runs v1 modules, and this build has none: it was built without the \
+         `v1-modules` feature",
+    )
 }
 
 /// What the SDK can do with a federation running `kinds`.
@@ -214,6 +234,7 @@ pub(crate) fn network_of(
     // and the lightning modules are what is left when a federation has no wallet. Every one of
     // the four is read out of the same redecoded configuration by the same call.
     let mut candidates: Vec<(&str, fedimint_core::bitcoin::Network)> = Vec::new();
+    #[cfg(feature = "v1-modules")]
     if let Ok((_, wallet)) = decoded
         .get_first_module_by_kind::<fedimint_wallet_client::common::config::WalletClientConfig>(
             "wallet",
@@ -228,6 +249,7 @@ pub(crate) fn network_of(
     {
         candidates.push(("walletv2", wallet.network));
     }
+    #[cfg(feature = "v1-modules")]
     if let Ok((_, lightning)) = decoded
         .get_first_module_by_kind::<fedimint_ln_client::common::config::LightningClientConfig>("ln")
     {

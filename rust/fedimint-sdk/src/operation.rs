@@ -1848,10 +1848,18 @@ impl Backfiller for EcashBackfiller {
             };
         }
 
-        if module_kind != "mint" {
-            return None;
+        #[cfg(feature = "v1-modules")]
+        if module_kind == "mint" {
+            return Self::backfill_mint(meta, created_at);
         }
+        None
+    }
+}
 
+#[cfg(feature = "v1-modules")]
+impl EcashBackfiller {
+    /// [`Backfiller::backfill`] for an entry of the v1 mint.
+    fn backfill_mint(meta: &serde_json::Value, created_at: u64) -> Option<Backfilled> {
         let op_meta: fedimint_mint_client::MintOperationMeta =
             serde_json::from_value(meta.clone()).ok()?;
         match op_meta.variant {

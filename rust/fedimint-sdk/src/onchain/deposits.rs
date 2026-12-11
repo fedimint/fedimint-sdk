@@ -54,7 +54,9 @@ use fedimint_core::db::{Database, IDatabaseTransactionOpsCoreTyped};
 use fedimint_eventlog::{DBTransactionEventLogExt as _, EventLogId};
 use futures::StreamExt as _;
 
-use super::{internal, v1, v2};
+#[cfg(feature = "v1-modules")]
+use super::v1;
+use super::{internal, v2};
 use crate::db::{DepositCursorKey, OperationRecordKeyPrefix};
 use crate::federation::FederationInner;
 use crate::operation::kinds;
@@ -101,6 +103,7 @@ pub(crate) async fn log_entry_is_not_an_operation(
     meta: &serde_json::Value,
 ) -> bool {
     match module {
+        #[cfg(feature = "v1-modules")]
         "wallet" => v1::is_address_allocation(meta),
         "walletv2" => {
             let Some(paid) = v2::paid_by(meta) else {
@@ -259,10 +262,17 @@ async fn scan(
         }
         for entry in &page {
             position = u64::from(entry.id().saturating_add(1));
+            #[cfg(feature = "v1-modules")]
             let deposit = if let Some(found) = v2::deposit_found(entry) {
                 v2::adopt(federation, found).await?
             } else if let Some(found) = v1::deposit_found(entry) {
                 v1::adopt(federation, &found).await?
+            } else {
+                None
+            };
+            #[cfg(not(feature = "v1-modules"))]
+            let deposit = if let Some(found) = v2::deposit_found(entry) {
+                v2::adopt(federation, found).await?
             } else {
                 None
             };

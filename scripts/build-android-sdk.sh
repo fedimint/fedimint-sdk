@@ -81,7 +81,7 @@ else
         --target x86_64 \
         --platform "$MIN_SDK" \
         --output-dir "$JNI_LIBS" \
-        rustc --release --lib --features uniffi --crate-type lib --crate-type cdylib)
+        rustc --release --lib --features uniffi,v1-modules --crate-type lib --crate-type cdylib)
 
     # cargo-ndk copies every cdylib it finds in the target dir, which sweeps up
     # a few dependency cdylibs (iroh's, at the time of writing) alongside ours.

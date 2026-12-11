@@ -63,14 +63,14 @@ target_dir="$(cd "$ROOT/rust" && cargo metadata --manifest-path "$MANIFEST" --fo
 
 # Run from rust/, the directory ubrn.config.yaml names as the crate's.
 for triple in "${triples[@]}"; do
-  echo "==> cargo rustc --locked --lib --release --features uniffi --target $triple" \
+  echo "==> cargo rustc --locked --lib --release --features uniffi,v1-modules --target $triple" \
     "--crate-type lib --crate-type staticlib"
   (cd "$ROOT/rust" && cargo rustc \
     --manifest-path "$MANIFEST" \
     --locked \
     --lib \
     --release \
-    --features uniffi \
+    --features uniffi,v1-modules \
     --target "$triple" \
     --crate-type lib \
     --crate-type staticlib)

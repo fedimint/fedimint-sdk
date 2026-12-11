@@ -523,9 +523,17 @@ async fn a_record_this_build_knows_becomes_a_typed_handle() {
         .as_ecash_send()
         .expect("the kind matches and is supported");
     assert_eq!(typed.id(), any.id());
+    #[cfg(feature = "v1-modules")]
     assert_eq!(
         typed.state().await.expect("state"),
         EcashSendState::Redeemed
+    );
+    // A record the v1 mint wrote reads, in a build without it, as one of a module this build
+    // does not know.
+    #[cfg(not(feature = "v1-modules"))]
+    assert_eq!(
+        typed.state().await.expect_err("no v1 mint").code,
+        ErrorCode::Internal
     );
     // And only that one: the accessors do not guess.
     assert!(any.as_ecash_receive().is_none());
@@ -767,6 +775,7 @@ fn this_build_observes_the_kinds_it_has_a_driver_for_and_no_others() {
     }));
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn ecash_backfiller_reconstructs_spend_oob_and_reissuance_entries() {
     // Real `SpendOOB`/`Reissuance` meta, not a stand-in shape: this is what
@@ -843,6 +852,19 @@ fn ecash_backfiller_reconstructs_spend_oob_and_reissuance_entries() {
         serde_json::from_str(&backfilled.details).expect("valid wire json");
     assert_eq!(wire.notes, None);
     assert_eq!(wire.notes_value_msats, 1_000);
+
+    // A module kind this backfiller does not own claims nothing, even with a
+    // shape it would otherwise recognise.
+    assert!(
+        backfiller
+            .backfill(UpstreamOperationId([0u8; 32]), "wallet", &spend_json, 0)
+            .is_none()
+    );
+}
+
+#[test]
+fn ecash_backfiller_reconstructs_mintv2_send_and_receive_entries() {
+    let backfiller = EcashBackfiller;
 
     // mintv2 Send: the notes are already out of the balance by the time this log entry
     // exists at all, so a crash before the SDK's own record was written must not leave them
@@ -1020,11 +1042,17 @@ fn ecash_backfiller_reconstructs_spend_oob_and_reissuance_entries() {
     // shape it would otherwise recognise.
     assert!(
         backfiller
-            .backfill(UpstreamOperationId([0u8; 32]), "wallet", &spend_json, 0)
+            .backfill(
+                UpstreamOperationId([0u8; 32]),
+                "walletv2",
+                &mintv2_send_json,
+                0
+            )
             .is_none()
     );
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn ecash_backfiller_restores_quote_terms_and_receive_details_from_extra_meta() {
     const TOKEN: &str = "AgEEKioqKgBVAf0D6AGl3T66ytG8SL2HGO7VqNodaPkTI77yhIrE-i5vju1xDzF4_UrvBHzCNOaxEnCG8zzECLOYGHgdlSFHU2DeayBfMyjkkKbZnV4lU6RVMgfIvQ==";

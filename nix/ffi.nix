@@ -131,7 +131,8 @@ let
       name = "fedimint-sdk-source";
     };
 
-  # Build `rust/fedimint-sdk --features uniffi` for one target (an Android ABI or wasm32).
+  # Build `rust/fedimint-sdk --features uniffi,v1-modules` for one target (Android ABI or wasm32).
+  # Every binding keeps the V1 modules, which the crate leaves out by default.
   # Exposes `deps` on its own so CI can push it to Cachix: a source edit then
   # only recompiles the crate, not the whole cross-compiled dependency tree.
   buildOne =
@@ -153,7 +154,7 @@ let
       } // {
         inherit src pname;
         version = sdkVersion;
-        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi";
+        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi,v1-modules";
         # The manifest lists no `cdylib` (rust/fedimint-sdk/Cargo.toml says why), so
         # this build asks for one, with `lib` beside it so that rustc compiles the
         # crate as it does for every other build of it. The types are part of the
@@ -214,7 +215,7 @@ let
     ln -s /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild $out/bin/xcodebuild
   '';
 
-  # Build `rust/fedimint-sdk --features uniffi` for one Apple target. Same shape
+  # Build `rust/fedimint-sdk --features uniffi,v1-modules` for one Apple target. Same shape
   # as `buildOne` above, plus the three things an impure Apple build needs.
   buildOneApple =
     {
@@ -227,7 +228,7 @@ let
         inherit src;
         pname = "fedimint-sdk-ios-${rustTarget}";
         version = sdkVersion;
-        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi";
+        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi,v1-modules";
         # The `staticlib` the XCFramework holds, asked for on the command line for the
         # reasons given at `cargoBuildCommand` in `buildOne` above.
         cargoBuildCommand = "cargoWithProfile rustc --crate-type lib --crate-type staticlib";
@@ -375,7 +376,7 @@ let
     ) androidShipped
   );
 
-  # `rust/fedimint-sdk --features uniffi` for the browser: the module the web binding
+  # `rust/fedimint-sdk --features uniffi,v1-modules` for the browser: the module the web binding
   # (js/web/web-sdk) is generated from and ships. Same shape as the Android targets above:
   # the costly build is cached here, and reading the bindings out of it is a separate, cheap
   # step (scripts/generate-sdk-web-bindings.sh). The crate's release profile already sets

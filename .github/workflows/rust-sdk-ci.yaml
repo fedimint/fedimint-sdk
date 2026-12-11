@@ -3,7 +3,8 @@ name: Rust SDK Continuous Integration
 # Continuous integration for the fedimint-sdk crate: build, test, ast-grep, clippy
 # (default, `--features uniffi`, `--features extension-api`, `--features multisig`
 # and their combinations), rustfmt, doc, and the wasm-target check, with each
-# feature and all of them.
+# feature and all of them. The default build has the V2 modules only, so every
+# kind of check also runs with `--features v1-modules`, which adds the V1 ones.
 # The `--features uniffi` clippy is the cheap Android-surface gate: it
 # compiles the `#[uniffi::export]` blocks and type derives on the host, no
 # cross-compile. The real Android build (2 ABIs) lives in android-native.yaml,
@@ -309,6 +310,11 @@ jobs:
         # Off by default, so the default test run above compiles none of it.
         run: cargo test --locked --lib --features extension-api,multisig
 
+      - name: 'Test the V1 modules'
+        # Off by default, so the default test run above compiles none of their code. With the
+        # other features too, which add V1 code paths of their own.
+        run: cargo test --locked --lib --features v1-modules,extension-api,multisig
+
   check:
     name: 'Run clippy, fmt, docs and wasm'
     needs: changes
@@ -362,6 +368,18 @@ jobs:
         # All three add fields and methods to the same types, so they are compiled together too.
         run: cargo clippy --locked --lib --features uniffi,extension-api,multisig -- -D warnings
 
+      - name: 'Check clippy (v1-modules feature)'
+        run: cargo clippy --locked --all-targets --features v1-modules -- -D warnings
+
+      - name: 'Check clippy (uniffi and v1-modules features)'
+        # What every binding is built with.
+        run: cargo clippy --locked --lib --features uniffi,v1-modules -- -D warnings
+
+      - name: 'Check clippy (every feature)'
+        run: >-
+          cargo clippy --locked --all-targets
+          --features uniffi,extension-api,multisig,v1-modules -- -D warnings
+
       - name: 'Check docs'
         run: cargo doc --no-deps --locked
         env:
@@ -372,14 +390,21 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+      - name: 'Check docs (v1-modules feature)'
+        run: cargo doc --no-deps --locked --features v1-modules,extension-api,multisig
+        env:
+          RUSTDOCFLAGS: -D warnings
+
       - name: 'Check wasm'
         run: cargo check --locked --target wasm32-unknown-unknown
 
       - name: 'Check wasm (uniffi feature)'
-        # The same surface the browser binding is generated from; see js/web/web-sdk. The
-        # Android build of it is also what js/react-native/react-native-bindings is generated
-        # from.
         run: cargo check --locked --target wasm32-unknown-unknown --features uniffi
+
+      - name: 'Check wasm (uniffi and v1-modules features)'
+        # What the browser binding is built with; see js/web/web-sdk. The Android build of it
+        # is also what js/react-native/react-native-bindings is generated from.
+        run: cargo check --locked --target wasm32-unknown-unknown --features uniffi,v1-modules
 
       - name: 'Check wasm (extension-api feature)'
         run: cargo check --locked --target wasm32-unknown-unknown --features extension-api
@@ -388,6 +413,11 @@ jobs:
         run: >-
           cargo check --locked --target wasm32-unknown-unknown
           --features uniffi,extension-api,multisig
+
+      - name: 'Check wasm (every feature)'
+        run: >-
+          cargo check --locked --target wasm32-unknown-unknown
+          --features uniffi,extension-api,multisig,v1-modules
 
   # The one check of this workflow for branch protection to require. It runs on
   # every pull request and merge group whatever they touched, so the check
