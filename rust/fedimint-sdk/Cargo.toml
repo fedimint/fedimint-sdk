@@ -33,7 +33,8 @@ exclude = ["/AGENTS.md"]
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]
 # The extension API and the multisig facade are documented too, marked as needing their features.
-features = ["extension-api", "multisig"]
+# `v1-modules` changes no public item; it is on so the documented build has every module.
+features = ["extension-api", "multisig", "v1-modules"]
 cargo-args = ["--config", 'env.ROCKSDB_LIB_DIR="/nonexistent"']
 
 [features]
@@ -62,6 +63,16 @@ extension-api = []
 # so it is only of use to a build that also carries one, through `extension-api`. Off by
 # default, so the facade is in no build that cannot back it.
 multisig = []
+# The first-generation mint, wallet and lightning modules (`mint`, `wallet`, `ln`). Off by
+# default: a build without them runs v2 federations only, and refuses an all-v1 one as
+# `UnsupportedFederation`. The public API is the same either way.
+v1-modules = [
+    "dep:fedimint-mint-client",
+    "dep:fedimint-mint-common",
+    "dep:fedimint-ln-client",
+    "dep:fedimint-wallet-client",
+    "dep:fedimint-wallet-common",
+]
 
 [dependencies]
 # Every fedimint crate below is required at one exact version, the same for
@@ -90,20 +101,20 @@ fedimint-core = "=0.13.0"
 # to scan for a walletv2 deposit's `ReceivePaymentEvent`; nothing already listed here re-exports
 # it (`fedimint-client` only re-exports `EventHandlerError` from this crate).
 fedimint-eventlog = "=0.13.0"
-fedimint-ln-client = "=0.13.0"
+fedimint-ln-client = { version = "=0.13.0", optional = true }
 fedimint-ln-common = "=0.13.0"
 fedimint-lnv2-client = "=0.13.0"
 fedimint-lnv2-common = "=0.13.0"
 fedimint-meta-client = "=0.13.0"
 fedimint-meta-common = "=0.13.0"
-fedimint-mint-client = "=0.13.0"
+fedimint-mint-client = { version = "=0.13.0", optional = true }
 # `MintClientModule` keeps its `MintClientConfig` (and the `FeeConsensus`/denomination
 # rounding on it) private, and re-exports nothing that names the type from
 # `fedimint-mint-client` itself, so reading the fee schedule at all means naming
 # `MintClientConfig` at its own defining crate. Already resolved at the identical
 # version as a transitive dependency of `fedimint-mint-client`; this only makes it
 # directly nameable, it does not change what's compiled.
-fedimint-mint-common = "=0.13.0"
+fedimint-mint-common = { version = "=0.13.0", optional = true }
 fedimint-mintv2-client = "=0.13.0"
 # Named directly for the same reason as `fedimint-mint-common` above: a claim transaction's
 # output amount is read off the concrete `mintv2_common::MintOutput` the client's own state
@@ -111,8 +122,8 @@ fedimint-mintv2-client = "=0.13.0"
 # Already resolved at the identical version as a transitive dependency of
 # `fedimint-mintv2-client`.
 fedimint-mintv2-common = "=0.13.0"
-fedimint-wallet-client = "=0.13.0"
-fedimint-wallet-common = "=0.13.0"
+fedimint-wallet-client = { version = "=0.13.0", optional = true }
+fedimint-wallet-common = { version = "=0.13.0", optional = true }
 fedimint-walletv2-client = "=0.13.0"
 fedimint-walletv2-common = "=0.13.0"
 

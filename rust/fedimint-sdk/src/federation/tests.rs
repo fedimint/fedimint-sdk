@@ -727,6 +727,8 @@ async fn an_operation_is_found_again_through_a_fresh_handle_over_the_same_store(
     // The whole record, unchanged: the id is all it takes to pick an operation back up.
     let typed = found.as_ecash_send().expect("a typed handle");
     assert_eq!(typed.inner().record, created);
+    // Its state is the v1 mint's to report.
+    #[cfg(feature = "v1-modules")]
     assert_eq!(
         typed.state().await.expect("state"),
         crate::EcashSendState::Redeemed

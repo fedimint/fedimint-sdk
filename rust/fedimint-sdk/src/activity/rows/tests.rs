@@ -12,6 +12,19 @@ use crate::{Address, LightningRoute, OnchainReceiveFeeBreakdown, Sats, Timestamp
 /// part of it may appear in a `Debug` output, but nothing here prints one.
 const TOKEN: &str = "AgEEKioqKgBVAf0D6AGl3T66ytG8SL2HGO7VqNodaPkTI77yhIrE-i5vju1xDzF4_UrvBHzCNOaxEnCG8zzECLOYGHgdlSFHU2DeayBfMyjkkKbZnV4lU6RVMgfIvQ==";
 
+/// The notes the ecash fixtures carry: [`TOKEN`] where this build reads v1 notes, and an empty
+/// mintv2 token where it does not.
+fn fixture_notes() -> crate::Notes {
+    use fedimint_core::config::FederationId;
+    use fedimint_mintv2_client::ECash;
+
+    if cfg!(feature = "v1-modules") {
+        TOKEN.parse().expect("a valid ecash token")
+    } else {
+        crate::Notes::from_mintv2(ECash::new(FederationId::dummy(), vec![]))
+    }
+}
+
 /// A real regtest invoice for 100_000 msat, copied from `lightning/wire.rs`'s own tests.
 const INVOICE: &str = "lnbcrt1u1pj48ugqdq2vdhkven9v5pp5g3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zqsp5242424242424242424242424242424242424242424242424242s9qrsgqcqzys2reg4wsryjt5w8z33ugydecgfmgyvtttwa7e0yzlm803z203j9hqspa4lr6m09cd808xkw9uh4sxc8wf3w6k0gaf5zrqm7zhcxug0vqqpdkpja";
 
@@ -31,7 +44,7 @@ fn a_txid() -> Txid {
 
 fn ecash_send_details() -> EcashSendDetails {
     EcashSendDetails {
-        notes: TOKEN.parse().expect("a valid ecash token"),
+        notes: fixture_notes(),
         requested_amount: Amount::from_msats(750),
         notes_value: Amount::from_msats(1_000),
         fee: Amount::from_msats(50),
@@ -43,7 +56,7 @@ fn ecash_send_details() -> EcashSendDetails {
 
 fn ecash_receive_details() -> EcashReceiveDetails {
     EcashReceiveDetails {
-        notes: Some(TOKEN.parse().expect("a valid ecash token")),
+        notes: Some(fixture_notes()),
         notes_value: Amount::from_msats(1_000),
         fee: Amount::from_msats(36),
         net_credit: Amount::from_msats(964),
