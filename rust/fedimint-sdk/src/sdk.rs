@@ -1033,8 +1033,8 @@ impl Sdk {
     /// retryable either way; and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) after
     /// shutdown. Never [`Recovering`](crate::ErrorCode::Recovering).
-    /// [`UnsupportedFederation`](crate::ErrorCode::UnsupportedFederation) for a federation that
-    /// runs the v1 modules, in a build without the `v1-modules` feature.
+    // A build without the `v1-modules` feature also refuses a v1 federation, as
+    // UnsupportedFederation (see below). Not in the doc comment: the bindings carry it.
     pub async fn forget_federation(&self, id: &FederationId) -> Result<()> {
         let _lifecycle = self.inner.lifecycle.lock().await;
         self.inner.alive()?;
