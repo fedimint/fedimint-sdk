@@ -51,7 +51,10 @@ pub struct Notes {
 enum NotesInner {
     #[cfg(feature = "v1-modules")]
     V1(OOBNotes),
-    V2 { ecash: ECash, encoded: String },
+    V2 {
+        ecash: ECash,
+        encoded: String,
+    },
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -79,8 +82,10 @@ impl Notes {
     ///
     /// # Errors
     ///
-    /// [`InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value, and for a v1
-    /// token in a build without the `v1-modules` feature.
+    /// [`InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value.
+    // A build without the `v1-modules` feature reads mintv2 notes only, and refuses a v1 token as
+    // InvalidInput too. Not in the doc comment: the bindings carry it, and it would differ by
+    // build.
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn parse(notes: String) -> crate::Result<Notes> {
         notes.parse()

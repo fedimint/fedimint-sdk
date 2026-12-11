@@ -651,6 +651,15 @@ async fn a_subscriber_drains_the_current_state_of_every_federation_first() {
 /// Puts a closed federation into an instance without a live federation to
 /// join, so the lifecycle calls that need no client can be tested natively.
 async fn plant_closed_federation(sdk: &Sdk, id: fedimint_core::config::FederationId) {
+    plant_closed_federation_of(sdk, id, Some(2)).await;
+}
+
+/// [`plant_closed_federation`], of the module generation `generation`.
+async fn plant_closed_federation_of(
+    sdk: &Sdk,
+    id: fedimint_core::config::FederationId,
+    generation: Option<u8>,
+) {
     use crate::db::{FederationRecord, StoredCapabilities, StoredNetwork, StoredStatus};
 
     let record = FederationRecord {
@@ -668,7 +677,7 @@ async fn plant_closed_federation(sdk: &Sdk, id: fedimint_core::config::Federatio
             lightning: false,
             onchain: false,
         },
-        generation: Some(1),
+        generation,
         name: Some("Planted".to_owned()),
     };
     crate::db::write_federation(&sdk.inner().db, &id, &record)
@@ -717,6 +726,31 @@ async fn an_erase_arrives_as_an_ordinary_update_carrying_forgotten() {
     let gone = updates.next().await.expect("the completion is announced");
     assert_eq!(gone.id, public);
     assert_eq!(gone.status, FederationStatus::Forgotten);
+}
+
+#[cfg(not(feature = "v1-modules"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_v1_federation_is_not_forgotten_by_a_build_without_the_v1_modules() {
+    // No client of this build can read a v1 federation's balance, so the guards that keep its
+    // ecash from being deleted could not see any.
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    plant_closed_federation_of(&sdk, id, Some(1)).await;
+
+    let public = crate::FederationId::from_upstream(id);
+    let refused = sdk.forget_federation(&public).await;
+    assert_eq!(
+        refused.map_err(|err| err.code),
+        Err(crate::ErrorCode::UnsupportedFederation)
+    );
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
