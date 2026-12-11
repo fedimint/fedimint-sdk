@@ -7,7 +7,7 @@ import { useBalance, useOperation, type ObservableOperation } from '../react'
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
-function cursor<T>() {
+function cursor<T>(ignoreAbort = false) {
   const signals: AbortSignal[] = []
   const queued: Array<{ value?: T; error?: unknown }> = []
   let waiting: ((step: { value?: T; error?: unknown }) => void) | undefined
@@ -31,7 +31,10 @@ function cursor<T>() {
         const first = queued.shift()
         if (first) settle(first)
         else waiting = settle
-        signal.addEventListener('abort', () => reject(new Error('AbortError')))
+        if (!ignoreAbort)
+          signal.addEventListener('abort', () =>
+            reject(new Error('AbortError')),
+          )
       })
     }),
   }
@@ -294,4 +297,140 @@ describe('useOperation', () => {
     expect(op.updates).toHaveBeenCalledTimes(1)
     expect(c.uniffiDestroy).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('session changes', () => {
+  for (const kind of ['balance', 'operation'] as const) {
+    it(`ignores a late ${kind} value from the old session`, async () => {
+      const old = cursor<bigint>(true)
+      const current = cursor<bigint>()
+      const sessions = [{}, {}]
+      const seen: Array<bigint | undefined> = []
+      const Probe = ({ index }: { index: number }) => {
+        const c = index === 0 ? old : current
+        seen.push(
+          kind === 'balance'
+            ? useBalance(federation('same-id', c), undefined, sessions[index])
+            : useOperation(operation('same-id', c), undefined, sessions[index]),
+        )
+        return null
+      }
+      let root!: ReactTestRenderer
+      await act(async () => {
+        root = create(createElement(Probe, { index: 0 }))
+      })
+      await old.push(1n)
+      await act(async () => {
+        root.update(createElement(Probe, { index: 1 }))
+      })
+      await current.push(2n)
+      await old.push(99n)
+      expect(seen[seen.length - 1]).toBe(2n)
+      expect(old.uniffiDestroy).toHaveBeenCalledTimes(1)
+      await act(async () => root.unmount())
+    })
+
+    it(`restarts ${kind} for the same id in a new session and clears stale state`, async () => {
+      const first = cursor<bigint>()
+      const second = cursor<bigint>()
+      const firstSource =
+        kind === 'balance'
+          ? federation('same-id', first)
+          : operation('same-id', first)
+      const secondSource =
+        kind === 'balance'
+          ? federation('same-id', second)
+          : operation('same-id', second)
+      const seen: Array<bigint | undefined> = []
+      const onError = vi.fn()
+      const Probe = ({
+        source,
+        session,
+      }: {
+        source: typeof firstSource
+        session: unknown
+      }) => {
+        const value =
+          kind === 'balance'
+            ? useBalance(source as FederationLike, onError, session)
+            : useOperation(
+                source as ObservableOperation<bigint>,
+                onError,
+                session,
+              )
+        seen.push(value)
+        return null
+      }
+      let root!: ReactTestRenderer
+      await act(async () => {
+        root = create(createElement(Probe, { source: firstSource, session: 1 }))
+      })
+      await first.push(1n)
+      const replacement =
+        kind === 'balance'
+          ? federation('same-id', cursor<bigint>())
+          : operation('same-id', cursor<bigint>())
+      await act(async () => {
+        root.update(createElement(Probe, { source: replacement, session: 1 }))
+      })
+      expect(first.next).toHaveBeenCalledTimes(2)
+      const before = seen.length
+      await act(async () => {
+        root.update(createElement(Probe, { source: secondSource, session: 2 }))
+      })
+      expect(seen[before]).toBeUndefined()
+      expect(first.signals[0]?.aborted).toBe(true)
+      expect(first.uniffiDestroy).toHaveBeenCalledTimes(1)
+      expect(second.next).toHaveBeenCalledTimes(1)
+      await first.fail(new Error('late old-session failure'))
+      expect(onError).not.toHaveBeenCalled()
+      await second.push(2n)
+      expect(seen[seen.length - 1]).toBe(2n)
+      await act(async () => {
+        root.update(createElement(Probe, { source: secondSource, session: 2 }))
+      })
+      expect(second.next).toHaveBeenCalledTimes(2)
+      await act(async () => root.unmount())
+      expect(second.uniffiDestroy).toHaveBeenCalledTimes(1)
+    })
+
+    it(`restarts a failed ${kind} subscription when the session changes`, async () => {
+      const first = cursor<bigint>()
+      const second = cursor<bigint>()
+      const onError = vi.fn()
+      const seen: Array<bigint | undefined> = []
+      const Probe = ({ session }: { session: number }) => {
+        seen.push(
+          kind === 'balance'
+            ? useBalance(
+                federation('same-id', session === 1 ? first : second),
+                onError,
+                session,
+              )
+            : useOperation(
+                operation('same-id', session === 1 ? first : second),
+                onError,
+                session,
+              ),
+        )
+        return null
+      }
+      let root!: ReactTestRenderer
+      await act(async () => {
+        root = create(createElement(Probe, { session: 1 }))
+      })
+      await first.fail(new Error('closed'))
+      expect(onError).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        root.update(createElement(Probe, { session: 1 }))
+      })
+      expect(first.next).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        root.update(createElement(Probe, { session: 2 }))
+      })
+      await second.push(9n)
+      expect(seen[seen.length - 1]).toBe(9n)
+      await act(async () => root.unmount())
+    })
+  }
 })
