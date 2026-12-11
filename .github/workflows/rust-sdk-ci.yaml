@@ -356,6 +356,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: 'Check clippy (uniffi feature)'
+        # What the default flavor of every binding is built with.
         run: cargo clippy --locked --lib --features uniffi -- -D warnings
 
       - name: 'Check clippy (extension-api feature)'
@@ -375,8 +376,12 @@ jobs:
         run: cargo clippy --locked --all-targets --features v1-modules -- -D warnings
 
       - name: 'Check clippy (uniffi and v1-modules features)'
-        # What every binding is built with.
+        # What the legacy-compat flavor of every binding is built with.
         run: cargo clippy --locked --lib --features uniffi,v1-modules -- -D warnings
+
+      - name: 'Check clippy (uniffi and omni features)'
+        # What the omni flavor of every binding is built with.
+        run: cargo clippy --locked --lib --features uniffi,omni -- -D warnings
 
       - name: 'Check clippy (every feature)'
         run: >-
@@ -402,11 +407,12 @@ jobs:
         run: cargo check --locked --target wasm32-unknown-unknown
 
       - name: 'Check wasm (uniffi feature)'
+        # What the default flavor of the web SDK is built from; see js/web/web-sdk. The Android
+        # build of it is also what js/react-native/react-native-bindings is generated from.
         run: cargo check --locked --target wasm32-unknown-unknown --features uniffi
 
       - name: 'Check wasm (uniffi and v1-modules features)'
-        # What the browser binding is built with; see js/web/web-sdk. The Android build of it
-        # is also what js/react-native/react-native-bindings is generated from.
+        # What the legacy-compat flavor of the web SDK is built from.
         run: cargo check --locked --target wasm32-unknown-unknown --features uniffi,v1-modules
 
       - name: 'Check wasm (extension-api feature)'
@@ -416,6 +422,10 @@ jobs:
         run: >-
           cargo check --locked --target wasm32-unknown-unknown
           --features uniffi,extension-api,multisig
+
+      - name: 'Check wasm (uniffi and omni features)'
+        # What the omni flavor of the web SDK is built from.
+        run: cargo check --locked --target wasm32-unknown-unknown --features uniffi,omni
 
       - name: 'Check wasm (every feature)'
         run: >-

@@ -1127,21 +1127,6 @@ pub enum OperationKind {
     /// Restoring a wallet from its seed, tracked by
     /// [`RecoveryState`](crate::RecoveryState).
     Recovery,
-    /// A deposit into a multisig account, tracked by
-    /// [`MultisigDepositState`](crate::MultisigDepositState).
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    MultisigDeposit,
-    /// A payment out of a multisig account, tracked by
-    /// [`MultisigTransferState`](crate::MultisigTransferState).
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    MultisigTransfer,
-    /// Moving multisig payouts into the ecash balance, tracked by
-    /// [`MultisigSweepState`](crate::MultisigSweepState).
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    MultisigSweep,
     /// An operation this SDK version cannot interpret.
     ///
     /// Persisted operations outlive the version that created them: an
@@ -1161,6 +1146,24 @@ pub enum OperationKind {
     /// [`ActivityItem::is_final`](crate::ActivityItem::is_final) still
     /// answering whether it has finished.
     Unknown,
+    // A kind behind a feature is declared after every kind that is not, `Unknown` included: the
+    // bindings number the kinds in this order, and the ones every build has must keep their
+    // number in a build with the feature.
+    /// A deposit into a multisig account, tracked by
+    /// [`MultisigDepositState`](crate::MultisigDepositState).
+    #[cfg(feature = "multisig")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
+    MultisigDeposit,
+    /// A payment out of a multisig account, tracked by
+    /// [`MultisigTransferState`](crate::MultisigTransferState).
+    #[cfg(feature = "multisig")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
+    MultisigTransfer,
+    /// Moving multisig payouts into the ecash balance, tracked by
+    /// [`MultisigSweepState`](crate::MultisigSweepState).
+    #[cfg(feature = "multisig")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
+    MultisigSweep,
 }
 
 /// How far this build can go with one persisted operation, decided before any

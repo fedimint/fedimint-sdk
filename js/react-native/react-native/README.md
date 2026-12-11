@@ -25,6 +25,16 @@ Install both. `@fedimint/react-native-bindings` is the native module, and React 
 native modules that the app's own `package.json` lists. The two packages are released together
 and only work at the same version.
 
+The bindings have fedimint's v2 modules only. For the v1 modules as well, install
+`@fedimint/react-native-bindings-legacy-compat` under the name of the bindings, at the same
+version as `@fedimint/react-native`, or `@fedimint/react-native-bindings-omni` for every module
+and every optional feature of the SDK:
+
+```bash
+npm install @fedimint/react-native@<version> \
+  @fedimint/react-native-bindings@npm:@fedimint/react-native-bindings-omni@<version>
+```
+
 The native library is built for the `arm64-v8a` and `x86_64` Android ABIs. Build the app for
 those two only, in `android/gradle.properties`:
 

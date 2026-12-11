@@ -73,6 +73,13 @@ v1-modules = [
     "dep:fedimint-wallet-client",
     "dep:fedimint-wallet-common",
 ]
+# Every module and every optional feature the bindings can carry, for the `omni` flavor of each
+# binding release (RELEASING.md, "Flavors"): the default flavor is built with `uniffi` alone, the
+# legacy-compat one with `uniffi,v1-modules` and the omni one with `uniffi,omni`. A feature that
+# adds to what the bindings can do goes in here. `extension-api` does not: the bindings cannot
+# pass a Rust trait in. So `multisig` has no backend in a binding yet, and a feature that ships
+# its own module is the first one an app can use from `omni`.
+omni = ["v1-modules", "multisig"]
 
 [dependencies]
 # Every fedimint crate below is required at one exact version, the same for

@@ -7,12 +7,21 @@
 # release notes and its own release tags, and is published by its own workflow:
 #
 #   rust          the `fedimint-sdk` crate, to crates.io
-#   android       the Android SDK, `org.fedimint:sdk`, to Maven Central
-#   react-native  `@fedimint/react-native` and `@fedimint/react-native-bindings`, to npm
-#   web           `@fedimint/web-sdk`, to npm
+#   android       the Android SDK, `org.fedimint:sdk`, `org.fedimint:sdk-legacy-compat` and
+#                 `org.fedimint:sdk-omni`, to Maven Central
+#   react-native  `@fedimint/react-native` and the three flavors of
+#                 `@fedimint/react-native-bindings`, to npm
+#   web           the three flavors of `@fedimint/web-sdk`, to npm
 #
 # They share one line of versions: a release takes the next version of the line and gives it
 # to the components it publishes, which may be all of them or only some.
+#
+# Each binding goes out in three flavors at the same version, from the same tag: default, built
+# with the crate's `uniffi` feature, which has the v2 modules only, legacy-compat, with its
+# `v1-modules` feature as well, and omni, with its `omni` feature, which turns on everything. The
+# names of the other two end in `-legacy-compat` and `-omni`. The React Native wrapper is the
+# same for all three, so only its bindings have flavors. A beta can be published in one flavor
+# alone: sdk-release.sh, rule 6.
 #
 # Sourcing this file defines names only. It runs nothing and reads no file.
 
@@ -20,6 +29,49 @@ COMPONENTS=(rust android react-native web)
 # The components generated from the crate's UniFFI surface.
 # shellcheck disable=SC2034 # Read by the scripts that source this file.
 BINDINGS=(android react-native web)
+# The flavors of a binding, in the order they are built and published.
+# shellcheck disable=SC2034 # Read by the scripts that source this file.
+FLAVORS=(default legacy-compat omni)
+
+# Succeeds if $1 is a flavor. Otherwise says so on stderr and fails.
+is_flavor() {
+    case "${1:-}" in
+        default | legacy-compat | omni) return 0 ;;
+    esac
+    echo "${1:-} is not a flavor: it must be default, legacy-compat or omni" >&2
+    return 1
+}
+
+# What the names of the flavor $1 add to the default flavor's: nothing for the default flavor,
+# `-legacy-compat` and `-omni` for the others.
+flavor_suffix() {
+    is_flavor "${1:-}" || return 1
+    [[ "$1" == default ]] || echo "-$1"
+}
+
+# What a release's notes say of the flavor $1, before they show how to install it.
+flavor_summary() {
+    case "${1:-}" in
+        default) echo "The default flavor, with the v2 modules only" ;;
+        legacy-compat)
+            echo "The legacy-compat flavor, with the v1 modules as well as the v2 ones"
+            ;;
+        omni) echo "The omni flavor, with every module and every optional feature of the SDK" ;;
+        *) is_flavor "${1:-}" ;;
+    esac
+}
+
+# What the description of a package of the flavor $1 ends with: nothing for the default flavor.
+flavor_description() {
+    case "${1:-}" in
+        default) ;;
+        legacy-compat)
+            echo " (the legacy-compat flavor, with the v1 modules as well as the v2 ones)"
+            ;;
+        omni) echo " (the omni flavor, with every module and every optional feature of the SDK)" ;;
+        *) is_flavor "${1:-}" ;;
+    esac
+}
 
 # Says on stderr that $1 is not a component, and fails.
 not_a_component() {
@@ -88,16 +140,29 @@ component_workflow() {
     esac
 }
 
-# The npm packages of the component $1, one per line, in the order a release publishes them. The
-# bindings of the React Native packages come first: the wrapper names their exact version as a
-# peer, so it must never be on npm before them. The crate and the Android SDK have none.
+# The npm packages of the component $1, one per line, in the order a release publishes them. Every
+# flavor of the React Native bindings comes first: the wrapper names their exact version as a
+# peer, and an app installs another flavor under the name of the default one, so the wrapper must
+# never be on npm before any of them. The crate and the Android SDK have none.
+#
+# With a flavor as $2, only the packages that a release of that flavor alone publishes: its own,
+# and the React Native wrapper, which every release of the React Native SDK publishes.
 component_npm_packages() {
+    local only="${2:-}" flavor base
     case "${1:-}" in
-        rust | android) ;;
-        react-native) printf '%s\n' @fedimint/react-native-bindings @fedimint/react-native ;;
-        web) echo @fedimint/web-sdk ;;
-        *) not_a_component "${1:-}" ;;
+        rust | android) return 0 ;;
+        react-native) base=@fedimint/react-native-bindings ;;
+        web) base=@fedimint/web-sdk ;;
+        *)
+            not_a_component "${1:-}"
+            return
+            ;;
     esac
+    for flavor in "${FLAVORS[@]}"; do
+        [[ -z "$only" || "$flavor" == "$only" ]] || continue
+        echo "$base$(flavor_suffix "$flavor")"
+    done
+    [[ "$1" != react-native ]] || echo @fedimint/react-native
 }
 
 # What the component $1 is built from, one path per line, relative to the repository. A commit

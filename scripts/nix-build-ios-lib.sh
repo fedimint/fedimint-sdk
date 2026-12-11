@@ -3,10 +3,14 @@
 # Fetches the Apple native libraries from Nix (Cachix when warm) and drops them
 # where the rest of the iOS pipeline expects them.
 #
-#   scripts/nix-build-ios-lib.sh
+#   scripts/nix-build-ios-lib.sh [--flavor <flavor>]
 #     -> rust/fedimint-sdk/target/<triple>/release/libfedimint_sdk.a
 #     -> rust/fedimint-sdk/target/lipo-ios-sim/release/libfedimint_sdk.a
 #     -> rust/fedimint-sdk/target/apple-slices.txt
+#
+# `--flavor legacy-compat` and `--flavor omni` fetch that flavor,
+# `.#fedimint-sdk-<flavor>-ios-<triple>` (RELEASING.md, "Flavors"). It lands in the same
+# places, so the tree holds one flavor at a time.
 #
 # This is the Nix counterpart of scripts/build-ios-lib.sh and produces byte-for-
 # byte the same tree, including the manifest. That contract is deliberate:
@@ -33,10 +37,15 @@ LIB_NAME="libfedimint_sdk.a"
 DEFAULT_TARGETS="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin"
 TARGETS="${IOS_TARGETS:-$DEFAULT_TARGETS}"
 
-if [[ -n "${1:-}" ]]; then
-    echo "usage: $0" >&2
-    exit 1
-fi
+case "$*" in
+    "" | "--flavor default") prefix=fedimint-sdk ;;
+    "--flavor legacy-compat") prefix=fedimint-sdk-legacy-compat ;;
+    "--flavor omni") prefix=fedimint-sdk-omni ;;
+    *)
+        echo "usage: $0 [--flavor default|legacy-compat|omni]" >&2
+        exit 1
+        ;;
+esac
 
 SIM_OUT="$TARGET_DIR/lipo-ios-sim/release"
 MANIFEST="$TARGET_DIR/apple-slices.txt"
@@ -48,8 +57,8 @@ rm -f "$MANIFEST"
 
 built=()
 for triple in $TARGETS; do
-    echo "==> nix build .#fedimint-sdk-ios-$triple"
-    out="$(nix build "$ROOT#fedimint-sdk-ios-$triple" \
+    echo "==> nix build .#$prefix-ios-$triple"
+    out="$(nix build "$ROOT#$prefix-ios-$triple" \
         --accept-flake-config --no-link --print-out-paths)"
 
     src="$out/lib/$LIB_NAME"

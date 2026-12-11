@@ -10,16 +10,19 @@
 #   scripts/sdk-release.sh check <component> [--except-own]
 #   scripts/sdk-release.sh check-tag <tag>
 #   scripts/sdk-release.sh check-tree
+#   scripts/sdk-release.sh flavors <component> [<version>]
 #   scripts/sdk-release.sh pending <commit>
 #   scripts/sdk-release.sh untagged <component>...
 #   scripts/sdk-release.sh bump <all|bindings|component> <major|minor|patch> [--beta]
 #   scripts/sdk-release.sh bump <all|bindings|component> <beta|release>
+#   scripts/sdk-release.sh bump ... --flavor <default|legacy-compat|omni>
 #   scripts/sdk-release.sh tag <component>...
 #
 # This repository releases four components, which are built from one Rust crate and defined in
 # sdk-components.sh: `rust`, the `fedimint-sdk` crate on crates.io, `android`, the Android SDK on
-# Maven Central, `react-native`, the packages `@fedimint/react-native-bindings` and
-# `@fedimint/react-native` on npm, and `web`, the package `@fedimint/web-sdk` on npm. Each has its
+# Maven Central, `react-native`, the packages `@fedimint/react-native-bindings` (in three
+# flavors) and `@fedimint/react-native` on npm, and `web`, the
+# packages of `@fedimint/web-sdk` (in three flavors) on npm. Each has its
 # own version in the tree, its own CHANGELOG.md, its own release tags, named `<prefix><version>`,
 # and its own release workflow. A release starts when a pull request that changes the versions in
 # the tree is merged: a workflow then tags each component whose version changed, and the tag
@@ -41,15 +44,18 @@
 #      while it has no release tag at all: 0.0.0 stands for a component that has not been
 #      released yet. Such a component is never released as it is: `check` refuses 0.0.0, and
 #      a version bump gives the component a version of the line.
+#   6. A release of a binding is published in every flavor (RELEASING.md, "Flavors"), unless
+#      single-flavor-releases.txt names its component and version with one flavor. Only a beta
+#      can be named there, so every `X.Y.Z` is out in every flavor.
 #
 # `latest` prints the newest released version of a component, taken from its release tags, or
 # nothing when it has none. The version bump uses it to find the release that the next release
 # notes are written from.
 #
 # `published` prints the versions that the registries of a component list, one per line: those of
-# the crate on crates.io for `rust`, the yanked ones included, those of both npm packages for
-# `react-native`, the bindings first and each version once, and those of `@fedimint/web-sdk` for
-# `web`. It prints nothing for `android`, which has no registry, and for a package that was never
+# the crate on crates.io for `rust`, the yanked ones included, and those of the npm packages of
+# `react-native` and `web`, in the order component_npm_packages names them and each version once.
+# It prints nothing for `android`, which has no registry, and for a package that was never
 # published. These are the versions that `check` and `check-version` compare with, for a script
 # that has to know whether one is taken, such as rust-sdk-publish.sh. A registry that cannot be
 # asked fails the command, and nothing is printed, so that a list which stops short is not taken
@@ -94,6 +100,18 @@
 # is at 0.0.0 is a problem like any version that is neither released nor the line's. It reports
 # every problem it finds, not only the first.
 #
+# `flavors` is rule 6 for a release workflow, which runs it in its first job. It prints what the
+# release of a binding is published in, as lines in the form of a workflow's outputs:
+# `default=`, `legacy_compat=` and `omni=`, each `true` or `false`, `only=`, the one flavor of a
+# release that is not in all of them and otherwise empty, and `matrix=`, the flavors to build as
+# a JSON list, such as `["default","legacy-compat","omni"]`. The version is the one in the tree
+# unless it
+# is given. single-flavor-releases.txt holds one line per release that is in one flavor only,
+# `<component> <version> <flavor>`, and comments that start with `#`. A line that is not in that
+# form, names something that is not a binding or not a flavor, names a version that is not a beta
+# or repeats a release fails the command, and `check`, `check-tag` and `check-tree` report it too.
+# The crate has no flavors, so `flavors rust` fails.
+#
 # `pending` is for the workflow that tags releases after a push to main. It prints, in the order
 # of the components, each one whose version in the tree differs from its version at <commit>,
 # the commit before the push, when the new version has no release tag yet: a version bump. That
@@ -127,6 +145,8 @@
 # release, or the section of a first release when it has none. Nothing is written unless every
 # check before the first write passed, and the version files and notes of the components that were
 # not named are not touched. The progress goes to stderr, and the new version alone to stdout.
+# With `--flavor`, the release is published in that flavor only: `bump` adds a line to
+# single-flavor-releases.txt for each binding named, and refuses a version that is not a beta.
 #
 # `tag` is what the tag workflow does to the repository, without pushing. It takes the components
 # to tag, at least one. What is tagged is the commit, but the checks and the notes of the tags are
@@ -160,6 +180,10 @@ MAIN_REF=origin/main
 # The version of a component that has not been released yet, and has no release tag. It is the
 # lowest version there is, so it is never the line's unless every component is at it.
 UNRELEASED=0.0.0
+# The releases that are published in one flavor only, relative to the repository: rule 6.
+FLAVOR_FILE=single-flavor-releases.txt
+# A beta, the only kind of version that can be published in one flavor.
+BETA_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.[1-9][0-9]*$'
 # The crate of the Rust component and the page of its versions in the sparse index of crates.io.
 CRATE=fedimint-sdk
 CRATE_INDEX_URL=https://index.crates.io/fe/di/fedimint-sdk
@@ -382,6 +406,82 @@ need_same_commit() {
     done
 }
 
+# Prints what is wrong with the lines of the flavor file, one problem per line, and nothing when
+# it is well formed. A file that is not there has nothing wrong: every release is then in both
+# flavors.
+flavor_file_problems() {
+    local file="$ROOT/$FLAVOR_FILE" line number=0 component version flavor rest seen=" " name ok
+    [[ -f "$file" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        number=$((number + 1))
+        [[ -n "${line//[[:space:]]/}" && "$line" != \#* ]] || continue
+        component="" version="" flavor="" rest=""
+        read -r component version flavor rest <<<"$line"
+        if [[ -z "$flavor" || -n "$rest" ]]; then
+            echo "$FLAVOR_FILE:$number: \`$line\` is not \`<component> <version> <flavor>\`"
+            continue
+        fi
+        ok=0
+        for name in "${BINDINGS[@]}"; do
+            [[ "$component" != "$name" ]] || ok=1
+        done
+        ((ok)) ||
+            echo "$FLAVOR_FILE:$number: $component is not a binding: it must be one of" \
+                "${BINDINGS[*]}"
+        is_flavor "$flavor" 2>/dev/null ||
+            echo "$FLAVOR_FILE:$number: $flavor is not a flavor: it must be default," \
+                "legacy-compat or omni"
+        [[ "$version" =~ $BETA_RE ]] ||
+            echo "$FLAVOR_FILE:$number: $version is not a beta (X.Y.Z-beta.N): only a beta can" \
+                "be published in one flavor"
+        if [[ "$seen" == *" $component@$version "* ]]; then
+            echo "$FLAVOR_FILE:$number: $component $version is listed twice"
+        fi
+        seen="$seen$component@$version "
+    done <"$file"
+}
+
+# Stops the script when the flavor file is not well formed.
+need_flavor_file() {
+    local problems
+    problems="$(flavor_file_problems)"
+    [[ -z "$problems" ]] || die "$problems"
+}
+
+# Prints the one flavor that the release of the version $2 of the component $1 is published in,
+# or nothing when it is published in every flavor.
+single_flavor() {
+    local file="$ROOT/$FLAVOR_FILE"
+    [[ -f "$file" ]] || return 0
+    awk -v component="$1" -v version="$2" \
+        '$1 == component && $2 == version { print $3 }' "$file"
+}
+
+# Prints the flavors that the release of the version $2 of the binding $1 is published in, as the
+# header describes. The version is the one in the tree when $2 is empty.
+flavors() {
+    local component="$1" version="${2:-}" only
+    is_component "$component" || exit 1
+    [[ "$component" != rust ]] ||
+        die "the crate has no flavors: a Rust app picks its features"
+    if [[ -z "$version" ]]; then
+        version="$("$VERSION_SCRIPT" current "$component")" || exit 1
+    fi
+    need_flavor_file
+    only="$(single_flavor "$component" "$version")"
+    local flavor included matrix=""
+    for flavor in "${FLAVORS[@]}"; do
+        included=false
+        if [[ -z "$only" || "$only" == "$flavor" ]]; then
+            included=true
+            matrix="${matrix:+$matrix,}\"$flavor\""
+        fi
+        echo "${flavor//-/_}=$included"
+    done
+    echo "only=$only"
+    echo "matrix=[$matrix]"
+}
+
 # Fails unless the version $2 of the component $1 can be released from the checked out commit. It
 # must be newer than the release tags of every component, so that a release never goes out below
 # one that is out already, and than the versions on the registries of $1. The version $3 (none
@@ -394,6 +494,7 @@ check_release() {
     [[ "$version" != "$UNRELEASED" ]] ||
         die "$component is at $UNRELEASED, which stands for a component that has not been given a" \
             "version to release yet: a version bump gives it one"
+    need_flavor_file
     check_tags "$component" "$version" "$except" || exit 1
     for other in "${COMPONENTS[@]}"; do
         [[ "$other" != "$component" ]] || continue
@@ -438,6 +539,8 @@ need_committed() {
     done <<<"$names"
     changelog="$(component_changelog "$component")" || exit 1
     files+=("$changelog")
+    # Which flavors a binding's release is published in is read from the tree as well.
+    [[ "$component" == rust ]] || files+=("$FLAVOR_FILE")
     modified="$(git -C "$ROOT" diff --name-only HEAD -- "${files[@]}")" || exit 1
     untracked="$(git -C "$ROOT" ls-files --others -- "${files[@]}")" || exit 1
     while IFS= read -r file; do
@@ -531,6 +634,9 @@ check_tree() {
             problem "$component: $out"
         fi
     done <<<"$readable"
+    while IFS= read -r out; do
+        [[ -z "$out" ]] || problem "$out"
+    done < <(flavor_file_problems)
     ((PROBLEMS == 0)) ||
         die "the committed versions and notes cannot be released as they are;" \
             "fix the problems above"
@@ -594,13 +700,29 @@ untagged() {
 # Gives the next version of the line to the components of the group $1 and writes their notes, as
 # the header describes. $2 and $3 are what `sdk-version.sh next` takes. Prints the new version.
 bump() {
-    local group="$1" kind="$2" flag="${3:-}" names next component file release listed="" i
-    local -a components=() releases=()
+    local group="$1" kind="$2" flag="" flavor="" names next component file release listed="" i
+    local -a components=() releases=() flavored=()
+    shift 2
+    while (($# > 0)); do
+        case "$1" in
+            --beta)
+                [[ -z "$flag" ]] || usage
+                flag=--beta
+                shift
+                ;;
+            --flavor)
+                [[ -z "$flavor" && $# -ge 2 ]] || usage
+                flavor="$2"
+                shift 2
+                ;;
+            *) usage ;;
+        esac
+    done
     case "$kind" in
-        major | minor | patch) [[ -z "$flag" || "$flag" == --beta ]] || usage ;;
-        beta | release) ;;
+        major | minor | patch | beta | release) ;;
         *) usage ;;
     esac
+    [[ -z "$flavor" ]] || is_flavor "$flavor" || exit 1
     names="$("$VERSION_SCRIPT" components "$group")" || exit 1
     while IFS= read -r component; do
         components+=("$component")
@@ -610,6 +732,22 @@ bump() {
     echo "Bumping $listed to $next." >&2
     check_version "$next" >&2
     # Everything that can refuse the bump comes before the first write.
+    if [[ -n "$flavor" ]]; then
+        [[ "$next" =~ $BETA_RE ]] ||
+            die "$next is not a beta, and only a beta can be published in one flavor: a" \
+                "release goes out in every flavor, so bump without --flavor"
+        for component in "${components[@]}"; do
+            [[ "$component" == rust ]] || flavored+=("$component")
+        done
+        ((${#flavored[@]} > 0)) ||
+            die "the crate has no flavors: --flavor needs a binding among the components"
+        [[ -f "$ROOT/$FLAVOR_FILE" ]] || die "no $ROOT/$FLAVOR_FILE"
+        need_flavor_file
+        for component in "${flavored[@]}"; do
+            [[ -z "$(single_flavor "$component" "$next")" ]] ||
+                die "$FLAVOR_FILE already has a line for $component $next"
+        done
+    fi
     for component in "${components[@]}"; do
         release="$(latest "$component")" || exit 1
         releases+=("$release")
@@ -624,6 +762,10 @@ bump() {
         # `write` says on stderr which commits the notes are made from.
         "$CHANGELOG_SCRIPT" write "${components[i]}" "$next" ${releases[i]:+"${releases[i]}"} >&2
         echo "${components[i]}: set to $next" >&2
+    done
+    for component in ${flavored[@]+"${flavored[@]}"}; do
+        printf '%s %s %s\n' "$component" "$next" "$flavor" >>"$ROOT/$FLAVOR_FILE"
+        echo "$component: $next is published in the $flavor flavor only" >&2
     done
     echo "$next"
 }
@@ -696,6 +838,10 @@ case "${1:-}" in
         [[ $# -eq 1 ]] || usage
         check_tree
         ;;
+    flavors)
+        [[ ($# -eq 2 || $# -eq 3) && "$2" != -* ]] || usage
+        flavors "${@:2}"
+        ;;
     pending)
         [[ $# -eq 2 && -n "$2" && "$2" != -* ]] || usage
         pending "$2"
@@ -706,7 +852,7 @@ case "${1:-}" in
         untagged "$@"
         ;;
     bump)
-        [[ $# -eq 3 || $# -eq 4 ]] || usage
+        [[ $# -ge 3 && $# -le 6 ]] || usage
         bump "${@:2}"
         ;;
     tag)

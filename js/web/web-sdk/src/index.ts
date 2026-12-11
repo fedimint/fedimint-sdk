@@ -13,25 +13,9 @@ import type { Proxied, ProxiedValue } from './types'
 export { SdkError, SessionClosed, WorkerCrashed } from './errors'
 export type { Proxied, ProxiedValue } from './types'
 export type * from './generated/fedimint_sdk'
-export {
-  ActivityStatus,
-  Direction,
-  DiscoverySource,
-  DiscoverySource_Tags,
-  EcashReceiveState_Tags,
-  EcashSendState,
-  ErrorCode,
-  FederationStatus_Tags,
-  LightningRoute_Tags,
-  LnReceiveState_Tags,
-  LnSendState_Tags,
-  Network,
-  OnchainReceiveState_Tags,
-  OnchainSendState_Tags,
-  OperationKind,
-  OperationSupport,
-  RecoveryState_Tags,
-} from './generated/fedimint_sdk'
+// Every enum of the bindings, as a value: generated, so that each flavor exports its own.
+export * from './enums'
+export { DiscoverySource } from './generated/fedimint_sdk'
 
 export interface OpenOptions {
   /**

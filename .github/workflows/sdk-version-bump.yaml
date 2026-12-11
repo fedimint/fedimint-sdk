@@ -26,6 +26,13 @@ name: SDK Version Bump
 #   beta                  from a beta, the next beta.
 #   release               from a beta, release it: X.Y.Z-beta.N -> X.Y.Z.
 #
+# and in which flavors the bindings are published (RELEASING.md, "Flavors"):
+#
+#   all                   the usual.
+#   default, legacy-compat, omni
+#                         that flavor alone, which only a beta can be: the bump
+#                         then lists the release in single-flavor-releases.txt.
+#
 # RELEASING.md, "Versions", says which bump a change calls for.
 #
 # scripts/sdk-release.sh bump works the new version out and refuses a bump
@@ -86,6 +93,16 @@ on:
         description: 'For patch, minor or major: start the new version at -beta.1'
         type: boolean
         default: true
+      flavors:
+        description: >-
+          The flavors the bindings are published in. all: the usual. default, legacy-compat or
+          omni: that flavor alone, for a beta only.
+        type: choice
+        options:
+          - all
+          - default
+          - legacy-compat
+          - omni
 
 # One bump at a time: two in flight would both start from the same version.
 concurrency:
@@ -155,6 +172,7 @@ jobs:
           GROUP: ${{ inputs.components }}
           BUMP: ${{ inputs.bump }}
           START_AS_BETA: ${{ inputs.beta }}
+          RELEASE_FLAVORS: ${{ inputs.flavors }}
         run: |
           args=("$GROUP" "$BUMP")
           case "$BUMP" in
@@ -164,6 +182,9 @@ jobs:
               fi
               ;;
           esac
+          if [[ "$RELEASE_FLAVORS" != all ]]; then
+            args+=(--flavor "$RELEASE_FLAVORS")
+          fi
           next="$(scripts/sdk-release.sh bump "${args[@]}")"
           echo "next=$next" >>"$GITHUB_OUTPUT"
 
@@ -176,6 +197,7 @@ jobs:
           GROUP: ${{ inputs.components }}
           NEXT: ${{ steps.bump.outputs.next }}
           BUMP: ${{ inputs.bump }}
+          RELEASE_FLAVORS: ${{ inputs.flavors }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           . scripts/sdk-components.sh
@@ -239,6 +261,12 @@ jobs:
             echo
             printf '%s' "$bumped"
             echo
+            if [[ "$RELEASE_FLAVORS" != all ]]; then
+              echo "**The bindings are released in the \`$RELEASE_FLAVORS\` flavor only**, as" \
+                "\`single-flavor-releases.txt\` now lists them. Remove those lines here to" \
+                "release every flavor."
+              echo
+            fi
             echo "The \`## $NEXT\` notes in these files are written from the breaking," \
               "\`feat\` and \`fix\` commits since each component's last release:"
             echo
