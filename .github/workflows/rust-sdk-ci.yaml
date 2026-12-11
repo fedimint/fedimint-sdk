@@ -198,8 +198,11 @@ jobs:
               | sed -nE 's/^[[:space:]]*url[[:space:]]*=[[:space:]]*"([^"]*)";[[:space:]]*$/\1/p'
           }
 
-          # Only an exact requirement keeps every later `cargo update` on this release.
-          deps=$(grep -E '^[[:space:]]*fedimint-' "$manifest" || true)
+          # Only an exact requirement keeps every later `cargo update` on this release. An
+          # optional one, `{ version = "=<version>", optional = true }`, is read as the same.
+          deps=$(grep -E '^[[:space:]]*fedimint-' "$manifest" \
+            | sed -E 's/^(fedimint-[A-Za-z0-9_-]+) = \{ version = ("[^"]*"), optional = true \}$/\1 = \2/' \
+            || true)
           [ -n "$deps" ] || fail "$manifest has no fedimint-* dependency"
           bad=$(printf '%s\n' "$deps" \
             | grep -vE '^fedimint-[A-Za-z0-9_-]+ = "=[0-9][0-9A-Za-z.+-]*"$' | head -n1 || true)
