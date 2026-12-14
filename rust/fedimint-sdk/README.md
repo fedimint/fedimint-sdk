@@ -43,7 +43,7 @@ federation must still run one generation, not both. The language bindings are
 built with it.
 
 Without the feature, `Notes::parse` reads mintv2 notes only, and a V1
-federation that a build with it stored is quarantined when the SDK starts:
+federation that a build with it stored is quarantined at startup unless it was closed:
 `reopen_federation` and `forget_federation` refuse it with
 `UnsupportedFederation` and change nothing that is stored. A Rust app with V1
 wallets keeps them by building with `features = ["v1-modules"]`, which opens

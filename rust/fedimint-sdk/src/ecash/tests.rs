@@ -104,7 +104,8 @@ fn ecash_receive_details_net_credit_is_notes_value_minus_fee() {
 #[test]
 fn ecash_send_details_debug_redacts_the_notes_but_keeps_the_numbers() {
     let rendered = format!("{:?}", send_details());
-    assert!(!rendered.contains(TOKEN), "{rendered}");
+    let notes = fixture_notes().to_string();
+    assert!(!rendered.contains(&notes), "{rendered}");
     assert!(rendered.contains("Notes(<redacted>)"), "{rendered}");
     // A details record exists to be rendered and logged, so everything
     // that is not the bearer token has to survive `Debug`.
@@ -115,7 +116,8 @@ fn ecash_send_details_debug_redacts_the_notes_but_keeps_the_numbers() {
 #[test]
 fn ecash_receive_details_debug_redacts_the_notes_but_keeps_the_numbers() {
     let rendered = format!("{:?}", receive_details());
-    assert!(!rendered.contains(TOKEN), "{rendered}");
+    let notes = fixture_notes().to_string();
+    assert!(!rendered.contains(&notes), "{rendered}");
     assert!(rendered.contains("Notes(<redacted>)"), "{rendered}");
     assert!(rendered.contains("964"), "{rendered}");
 }
