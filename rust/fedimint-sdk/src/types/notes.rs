@@ -295,11 +295,12 @@ impl core::str::FromStr for Notes {
         ) {
             return Ok(Self::from_mintv2(ecash));
         }
-        // Without the v1 modules a v1 token is refused here too, and the message says why.
+        // Without the v1 modules a v1 token is refused here too. A malformed token cannot be told
+        // from one without them, so the message names both.
         let message = if cfg!(feature = "v1-modules") {
             "invalid ecash notes"
         } else {
-            "invalid ecash notes: this build reads mintv2 notes only"
+            "invalid ecash notes, or v1 notes, which this build does not read"
         };
         Err(Error::new(ErrorCode::InvalidInput, message))
     }

@@ -30,6 +30,17 @@ fn debug_stays_redacted_when_nested_in_another_value() {
     assert!(!rendered.contains(TOKEN));
 }
 
+#[test]
+fn debug_stays_redacted_for_mintv2_notes() {
+    // Every build reads mintv2 notes, so their redaction is tested in every build.
+    let ecash = ECash::new(fedimint_core::config::FederationId::dummy(), vec![]);
+    let notes = Notes::from_mintv2(ecash);
+    let encoded = notes.to_string();
+    let rendered = format!("{:?}", Some(notes));
+    assert_eq!(rendered, "Some(Notes(<redacted>))");
+    assert!(!rendered.contains(&encoded));
+}
+
 #[cfg(feature = "v1-modules")]
 #[test]
 fn notes_round_trip_through_display_and_from_str() {
@@ -143,7 +154,7 @@ fn a_malformed_token_is_invalid_input_and_is_not_echoed() {
         #[cfg(not(feature = "v1-modules"))]
         assert_eq!(
             error.message,
-            "invalid ecash notes: this build reads mintv2 notes only"
+            "invalid ecash notes, or v1 notes, which this build does not read"
         );
     }
 }
@@ -153,11 +164,7 @@ fn a_malformed_token_is_invalid_input_and_is_not_echoed() {
 fn a_v1_token_is_refused_without_the_v1_modules() {
     let error = Notes::parse(TOKEN.to_owned()).expect_err("a v1 token is refused");
     assert_eq!(error.code, crate::ErrorCode::InvalidInput);
-    assert!(
-        error.message.contains("mintv2 notes only"),
-        "{}",
-        error.message
-    );
+    assert!(error.message.contains("v1 notes"), "{}", error.message);
     assert!(!error.message.contains(TOKEN));
 }
 
