@@ -943,6 +943,17 @@ impl Sdk {
     /// state durably. Only then is eligibility evaluated, so nothing can
     /// start new work on a federation that is already retired.
     ///
+    // Rust callers only: the bindings carry this documentation, and the generated bindings must
+    // not change with the crate's features.
+    #[cfg_attr(
+        not(feature = "uniffi"),
+        doc = "In a build without the `v1-modules` feature, a federation that runs the v1 \
+               modules and is not already [`Forgetting`](FederationStatus::Forgetting) is \
+               refused before this phase with \
+               [`UnsupportedFederation`](crate::ErrorCode::UnsupportedFederation): it is not \
+               retired, it keeps its status, and nothing that is stored changes.",
+        doc = ""
+    )]
     /// # 2. Refuse unless it is safe, leaving the data intact
     ///
     /// The call then refuses unless all of the following hold:
@@ -1045,8 +1056,13 @@ impl Sdk {
     /// retryable either way; and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) after
     /// shutdown. Never [`Recovering`](crate::ErrorCode::Recovering).
-    // A build without the `v1-modules` feature also refuses a v1 federation, as
-    // UnsupportedFederation (see below). Not in the doc comment: the bindings carry it.
+    #[cfg_attr(
+        not(feature = "uniffi"),
+        doc = "",
+        doc = "[`UnsupportedFederation`](crate::ErrorCode::UnsupportedFederation), in a build \
+               without the `v1-modules` feature, for a federation that runs the v1 modules and \
+               is not already [`Forgetting`](FederationStatus::Forgetting): see phase 1."
+    )]
     pub async fn forget_federation(&self, id: &FederationId) -> Result<()> {
         let _lifecycle = self.inner.lifecycle.lock().await;
         self.inner.alive()?;
