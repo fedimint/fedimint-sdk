@@ -190,8 +190,11 @@
 //! [`Notes::parse`] then reads mintv2 notes only. A v1 federation that a
 //! build with the feature stored is quarantined at startup unless it was closed, and
 //! [`Sdk::reopen_federation`] and [`Sdk::forget_federation`] refuse it with
-//! [`ErrorCode::UnsupportedFederation`] without changing what is stored, so
-//! a build with the feature opens it again as it was.
+//! [`ErrorCode::UnsupportedFederation`] without changing what is stored. A
+//! federation whose erase was already committed is the exception: the erase
+//! is finished, and reopening it is refused with [`ErrorCode::InvalidInput`].
+//! A build with the feature gives back a retained v1 federation: an open one
+//! reopens at startup, and a closed one stays closed until it is reopened.
 //!
 //! ## Handles, threads, and the runtime
 //!
