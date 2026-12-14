@@ -651,16 +651,26 @@ async fn a_subscriber_drains_the_current_state_of_every_federation_first() {
 /// Puts a closed federation into an instance without a live federation to
 /// join, so the lifecycle calls that need no client can be tested natively.
 async fn plant_closed_federation(sdk: &Sdk, id: fedimint_core::config::FederationId) {
-    plant_closed_federation_of(sdk, id, Some(2)).await;
+    plant_federation(
+        sdk,
+        id,
+        Some(2),
+        crate::db::StoredStatus::Closed,
+        FederationStatus::Closed,
+    )
+    .await;
 }
 
-/// [`plant_closed_federation`], of the module generation `generation`.
-async fn plant_closed_federation_of(
+/// Puts a federation of the module generation `generation` into an instance, stored as `stored`
+/// and live as `live`, without a live federation to join.
+async fn plant_federation(
     sdk: &Sdk,
     id: fedimint_core::config::FederationId,
     generation: Option<u8>,
+    stored: crate::db::StoredStatus,
+    live: FederationStatus,
 ) {
-    use crate::db::{FederationRecord, StoredCapabilities, StoredNetwork, StoredStatus};
+    use crate::db::{FederationRecord, StoredCapabilities, StoredNetwork};
 
     let record = FederationRecord {
         invite: fedimint_core::invite_code::InviteCode::new(
@@ -671,7 +681,7 @@ async fn plant_closed_federation_of(
             None,
         ),
         network: StoredNetwork::Regtest,
-        status: StoredStatus::Closed,
+        status: stored,
         capabilities: StoredCapabilities {
             ecash: true,
             lightning: false,
@@ -693,7 +703,7 @@ async fn plant_closed_federation_of(
                 .with_prefix(crate::db::federation_prefix(&id).to_vec()),
             record,
             config_meta,
-            FederationStatus::Closed,
+            live,
             None,
         )));
 }
@@ -732,25 +742,105 @@ async fn an_erase_arrives_as_an_ordinary_update_carrying_forgotten() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_v1_federation_is_not_forgotten_by_a_build_without_the_v1_modules() {
     // No client of this build can read a v1 federation's balance, so the guards that keep its
-    // ecash from being deleted could not see any.
+    // ecash from being deleted could not see any. Nothing is stopped or written either, whatever
+    // the federation was doing: a build with the v1 modules finds it as it was.
+    use crate::db::StoredStatus;
+
+    for (stored, live) in [
+        (StoredStatus::Joining, FederationStatus::Closed),
+        (StoredStatus::Open, FederationStatus::Running),
+        (StoredStatus::Closed, FederationStatus::Closed),
+    ] {
+        let sdk = Sdk::builder()
+            .storage(Storage::in_memory())
+            .build()
+            .await
+            .expect("an instance opens");
+        let id = fedimint_core::config::FederationId::dummy();
+        plant_federation(&sdk, id, Some(1), stored, live.clone()).await;
+
+        let public = crate::FederationId::from_upstream(id);
+        let refused = sdk.forget_federation(&public).await;
+        assert_eq!(
+            refused.map_err(|err| err.code),
+            Err(crate::ErrorCode::UnsupportedFederation),
+            "{stored:?}"
+        );
+        assert_eq!(sdk.federation_status(&public), Some(live), "{stored:?}");
+        let on_disk = crate::db::read_federation(&sdk.inner().db, &id)
+            .await
+            .expect("the row reads")
+            .expect("the row is there");
+        assert_eq!(on_disk.status, stored);
+    }
+}
+
+#[cfg(not(feature = "v1-modules"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_v1_federation_is_quarantined_with_its_recovery_left_as_it_was() {
+    // A recovery is repaired before its federation opens. A build without the v1 modules refuses
+    // a v1 federation before that, at a restart and at a reopen, so a build with them finds the
+    // attempt and its operation record as they were.
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+
+    use crate::db::{OperationRecordKey, RecoveryRecord, StoredStatus};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().to_str().expect("a utf-8 path").to_owned();
+    let id = fedimint_core::config::FederationId::dummy();
+    let attempt = fedimint_core::core::OperationId([3u8; 32]);
+
     let sdk = Sdk::builder()
-        .storage(Storage::in_memory())
+        .storage(Storage::at(&path).expect("a valid path"))
         .build()
         .await
         .expect("an instance opens");
-    let id = fedimint_core::config::FederationId::dummy();
-    plant_closed_federation_of(&sdk, id, Some(1)).await;
+    plant_federation(
+        &sdk,
+        id,
+        Some(1),
+        StoredStatus::Open,
+        FederationStatus::Running,
+    )
+    .await;
+    // An attempt without its operation record, which an open would write.
+    crate::db::write_recovery(&sdk.inner().db, &id, &RecoveryRecord { attempt })
+        .await
+        .expect("the recovery record is written");
+    drop(sdk);
 
+    let sdk = Sdk::builder()
+        .storage(Storage::at(&path).expect("a valid path"))
+        .build()
+        .await
+        .expect("the instance reopens");
     let public = crate::FederationId::from_upstream(id);
-    let refused = sdk.forget_federation(&public).await;
+    match sdk.federation_status(&public) {
+        Some(FederationStatus::Quarantined { diagnostic }) => {
+            assert_eq!(diagnostic.code, crate::ErrorCode::UnsupportedFederation);
+        }
+        other => panic!("expected the federation quarantined, got {other:?}"),
+    }
+    let refused = sdk.reopen_federation(&public).await;
     assert_eq!(
-        refused.map_err(|err| err.code),
+        refused.map(|_| ()).map_err(|err| err.code),
         Err(crate::ErrorCode::UnsupportedFederation)
     );
-    assert_eq!(
-        sdk.federation_status(&public),
-        Some(FederationStatus::Closed)
-    );
+
+    let recovery = crate::db::read_recovery(&sdk.inner().db, &id)
+        .await
+        .expect("the recovery record reads")
+        .expect("the recovery record is there");
+    assert_eq!(recovery.attempt, attempt);
+    let federation = sdk.inner().federation_inner(&id).expect("it is listed");
+    let mut dbtx = federation.db().begin_transaction_nc().await;
+    let written = dbtx.get_value(&OperationRecordKey(attempt)).await;
+    assert!(written.is_none());
+    let on_disk = crate::db::read_federation(&sdk.inner().db, &id)
+        .await
+        .expect("the row reads")
+        .expect("the row is there");
+    assert_eq!(on_disk.status, StoredStatus::Open);
 }
 
 #[tokio::test(flavor = "multi_thread")]

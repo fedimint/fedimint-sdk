@@ -132,13 +132,18 @@ fn faucet(method: &str, path: &str, body: &str) -> Option<String> {
 /// where a federation was meant to be there.
 ///
 /// A build without the `v1-modules` feature also leaves early on the v1 shape, whose federation
-/// it refuses.
+/// it refuses, and fails there instead when `FM_SDK_REQUIRE_DEVIMINT` is set.
 macro_rules! devimint {
     () => {
         match Devimint::detect() {
             Some(devimint) => {
                 #[cfg(not(feature = "v1-modules"))]
                 if devimint.shape == "v1" {
+                    assert!(
+                        std::env::var_os("FM_SDK_REQUIRE_DEVIMINT").is_none(),
+                        "FM_SDK_REQUIRE_DEVIMINT is set, and the v1 shape needs the \
+                         `v1-modules` feature, which this build does not have"
+                    );
                     eprintln!("skipping: the v1 shape needs the `v1-modules` feature");
                     return;
                 }
