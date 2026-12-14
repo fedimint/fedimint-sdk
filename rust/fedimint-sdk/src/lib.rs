@@ -187,6 +187,11 @@
 //!
 //! The v1 modules are behind the `v1-modules` feature. A build without it
 //! runs v2 federations only and refuses an all-v1 one the same way.
+//! [`Notes::parse`] then reads mintv2 notes only. A v1 federation that a
+//! build with the feature stored is quarantined at startup, and
+//! [`Sdk::reopen_federation`] and [`Sdk::forget_federation`] refuse it with
+//! [`ErrorCode::UnsupportedFederation`] without changing what is stored, so
+//! a build with the feature opens it again as it was.
 //!
 //! ## Handles, threads, and the runtime
 //!
