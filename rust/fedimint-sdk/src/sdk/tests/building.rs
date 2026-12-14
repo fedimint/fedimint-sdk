@@ -833,7 +833,8 @@ async fn a_v1_federation_is_quarantined_with_its_recovery_left_as_it_was() {
         .expect("the recovery record is there");
     assert_eq!(recovery.attempt, attempt);
     let federation = sdk.inner().federation_inner(&id).expect("it is listed");
-    let mut dbtx = federation.db().begin_transaction_nc().await;
+    let db = federation.db();
+    let mut dbtx = db.begin_transaction_nc().await;
     let written = dbtx.get_value(&OperationRecordKey(attempt)).await;
     assert!(written.is_none());
     let on_disk = crate::db::read_federation(&sdk.inner().db, &id)
