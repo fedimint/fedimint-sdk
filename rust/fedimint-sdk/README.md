@@ -42,6 +42,13 @@ refuses a federation that runs the V1 ones (`mint`, `wallet`, `ln`) with
 federation must still run one generation, not both. The language bindings are
 built with it.
 
+Without the feature, `Notes::parse` reads mintv2 notes only, and a V1
+federation that a build with it stored is quarantined when the SDK starts:
+`reopen_federation` and `forget_federation` refuse it with
+`UnsupportedFederation` and change nothing that is stored. A Rust app with V1
+wallets keeps them by building with `features = ["v1-modules"]`, which opens
+them again as they were.
+
 ## Extensions
 
 With the `extension-api` feature, off by default, another crate can add
@@ -97,6 +104,12 @@ against any federation you already have an invite code for, for example:
 
 ```
 cargo run --example lightning -- ./wallet <invite-code> receive 100000
+```
+
+A federation that runs the V1 modules needs the `v1-modules` feature:
+
+```
+cargo run --features v1-modules --example lightning -- ./wallet <invite-code> receive 100000
 ```
 
 `scripts/run-sdk-examples.sh` runs all four against a federation it stands up with devimint,

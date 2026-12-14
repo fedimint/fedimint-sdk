@@ -726,6 +726,18 @@ impl Sdk {
         }
 
         let record = existing.record();
+        // A build without the v1 modules cannot run a v1 federation. It is refused before the
+        // recovery record below is repaired, so a build with them finds it as it was, and it is
+        // quarantined as a failed `start` would leave it.
+        #[cfg(not(feature = "v1-modules"))]
+        if record.generation == Some(1) {
+            let err = crate::modules::no_v1_modules();
+            existing.set_status(FederationStatus::Quarantined {
+                diagnostic: err.clone().into(),
+            });
+            self.inner.announce(&existing);
+            return Err(err);
+        }
         // Read from records alone, before `start` invokes the underlying open: a `Failed`
         // attempt is replaced and a missing operation record is repaired here, so the open
         // below always runs under a durable, current attempt. Its own failure quarantines
@@ -1044,6 +1056,18 @@ impl Sdk {
             return Ok(());
         };
 
+        // A build without the v1 modules has no client that can read a v1 federation's balance
+        // and operations, so the guards below could not see its ecash, and it is not forgotten.
+        // It is refused before anything is stopped or written, so a build with them finds it as
+        // it was. An erase that is committed already is finished.
+        #[cfg(not(feature = "v1-modules"))]
+        {
+            let record = federation.record();
+            if record.generation == Some(1) && record.status != StoredStatus::Forgetting {
+                return Err(crate::modules::no_v1_modules());
+            }
+        }
+
         // Phase 1: retire it first, so nothing can start new work on a federation that is
         // already on its way out. Taking the write lock waits for the calls already in flight,
         // and stopping the task group flushes the workers' state before anything is judged.
@@ -1054,14 +1078,6 @@ impl Sdk {
         let already_committed = federation.record().status == StoredStatus::Forgetting;
         if !already_committed {
             federation.set_status(FederationStatus::Closed);
-        }
-
-        // A build without the v1 modules has no client that can read a v1 federation's balance
-        // and operations, so the guards below could not see its ecash, and it is not forgotten.
-        #[cfg(not(feature = "v1-modules"))]
-        if !already_committed && federation.record().generation == Some(1) {
-            self.persist_closed(&federation).await?;
-            return Err(crate::modules::no_v1_modules());
         }
 
         // Phase 2: refuse unless it is safe, deleting nothing. A recovery-locked federation
@@ -2250,6 +2266,11 @@ impl SdkInner {
         // the underlying open, and its own failure quarantines exactly as a failed `start` does:
         // both are folded into the one `?`-chain below.
         let outcome: Result<()> = async {
+            // As in `Sdk::reopen_federation`: refused before the recovery record is repaired.
+            #[cfg(not(feature = "v1-modules"))]
+            if record.generation == Some(1) {
+                return Err(crate::modules::no_v1_modules());
+            }
             let attempt = crate::recovery::engine::prepare_open(self, &federation).await?;
             let (client, revalidated, new_config_meta) =
                 self.start(id, &record, config_meta.clone()).await?;
