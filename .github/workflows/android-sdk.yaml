@@ -24,6 +24,12 @@ name: Android SDK
 # android-sdk-snapshot.yaml call this whole chain and publish the AAR only after
 # every job in it has passed.
 #
+# `flavor` says whose chain it is (RELEASING.md, "Flavors"): the native library
+# with that flavor's features, the bindings read out of it, the APK, the e2e run
+# and the AAR, each artifact named with `-<flavor>` for a flavor other than
+# `default`. android-sdk-release.yaml calls the chain once per flavor. A pull
+# request runs the default one; rust-sdk-ci.yaml compiles the other features.
+#
 # `e2e` is the one job that needs the single self-hosted Mac, so it does not
 # run on every pull request. A pull request gets it only when it carries the
 # `ci-android-e2e` label; the merge queue runs the whole chain unless every
@@ -33,10 +39,21 @@ name: Android SDK
 
 on:
   workflow_dispatch:
+    inputs:
+      flavor:
+        description: 'The flavor whose chain to run'
+        type: choice
+        options: [default, legacy-compat, omni]
+        default: default
   # For android-sdk-release.yaml and android-sdk-snapshot.yaml. After this
   # chain has passed, they reuse its jniLibs and bindings artifacts rather
   # than building their own, and assemble the published AAR from them.
   workflow_call:
+    inputs:
+      flavor:
+        description: 'The flavor whose chain to run: default, legacy-compat or omni'
+        type: string
+        default: default
     outputs:
       jni-artifact:
         description: 'Name of the uploaded jniLibs artifact'
@@ -58,8 +75,12 @@ on:
   merge_group:
     types: [checks_requested]
 
+# The flavor is in the key: a release runs the chain of both flavors in one run,
+# and on the run alone the second chain would cancel the first.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: >-
+    ${{ github.workflow }}-${{ inputs.flavor || 'default' }}-${{
+    github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 # `contents: read` rather than `{}`: this workflow calls another one, and a
@@ -228,6 +249,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.android == 'true'
     uses: ./.github/workflows/android-native.yaml
+    with:
+      flavor: ${{ inputs.flavor || 'default' }}
     secrets: inherit
 
   # Reads the Kotlin out of the `.so`, once. `rust/uniffi-bindgen`'s only
@@ -242,7 +265,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
-      bindings-artifact: android-bindings
+      bindings-artifact: android-bindings${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
 
     steps:
       - name: 'Checkout'
@@ -267,7 +290,7 @@ jobs:
       - name: 'Upload Kotlin bindings'
         uses: actions/upload-artifact@v4
         with:
-          name: android-bindings
+          name: android-bindings${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
           path: android/fedimint-sdk/src/main/java/org/fedimint/sdk/
           if-no-files-found: error
 
@@ -286,6 +309,7 @@ jobs:
     with:
       jni-artifact: ${{ needs.native.outputs.jni-artifact }}
       bindings-artifact: ${{ needs.bindings.outputs.bindings-artifact }}
+      flavor: ${{ inputs.flavor || 'default' }}
     secrets: inherit
 
   # Runs the example app on an emulator and drives it with Appium. Separate from
@@ -302,6 +326,7 @@ jobs:
     uses: ./.github/workflows/android-e2e.yml
     with:
       apk-artifact: ${{ needs.apk.outputs.apk-artifact }}
+      flavor: ${{ inputs.flavor || 'default' }}
     secrets: inherit
 
   aar:
@@ -349,7 +374,7 @@ jobs:
       - name: 'Upload AAR'
         uses: actions/upload-artifact@v4
         with:
-          name: fedimint-android-aar
+          name: fedimint-android-aar${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
           path: android/fedimint-sdk/build/outputs/aar/*.aar
           if-no-files-found: error
 

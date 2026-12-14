@@ -12,8 +12,11 @@
 # 1. stages an application in a temporary directory outside the repository, so that nothing
 #    resolves from the JavaScript workspace's `node_modules`: scripts/web-sdk-smoke/index.html and
 #    main.js, which imports `openSdk` from `@fedimint/web-sdk`, and a `package.json` of its own,
-# 2. runs `npm install <tarball>` in it, as a user would, so the package's dependencies come from
-#    the npm registry,
+# 2. runs `npm install @fedimint/web-sdk@file:<tarball>` in it, as a user would, so the package's
+#    dependencies come from the npm registry. The tarball may be another flavor's,
+#    `@fedimint/web-sdk-<flavor>` (RELEASING.md, "Flavors"): it is installed under the name of the
+#    default package, as an app does with the alias `npm:@fedimint/web-sdk-<flavor>@<version>`, so
+#    the page imports every flavor from `@fedimint/web-sdk`,
 # 3. builds it with `vite build`, which needs no configuration, and serves the build with
 #    `vite preview` on `localhost`, a secure context, which the SDK's storage needs, and
 # 4. opens the page with scripts/web-sdk-smoke/driver.mjs. The page opens a session over a storage
@@ -125,7 +128,8 @@ echo '{ "name": "web-sdk-smoke-app", "private": true, "type": "module" }' \
     >"$TMP/app/package.json"
 
 echo "installing $(basename "$tarball") with npm"
-run_logged install npm --prefix "$TMP/app" install --no-audit --no-fund "$tarball"
+run_logged install npm --prefix "$TMP/app" install --no-audit --no-fund \
+    "@fedimint/web-sdk@file:$tarball"
 [[ -f "$TMP/app/node_modules/@fedimint/web-sdk/package.json" ]] ||
     die "npm did not install @fedimint/web-sdk"
 

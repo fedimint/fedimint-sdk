@@ -19,13 +19,11 @@ lifecycle = "2.8.4"
 # "Versions", has the rules. Snapshots do not use it.
 fedimintSdk = "0.1.0"
 
-# Publishes :fedimint-sdk to Maven Central through the Sonatype Central
-# Portal (OSSRH is gone). 0.35.0 is the newest release that still supports
+# Signs what :fedimint-sdk publishes and uploads its snapshots to Maven
+# Central through the Sonatype Central Portal (OSSRH is gone). A release is
+# uploaded by scripts/android-sdk-central.sh instead, so nothing relies on how
+# this plugin waits for Central. 0.35.0 is the newest release that still supports
 # this build's Gradle 8.13 and Kotlin 2.0; 0.36 needs Gradle 9 and Kotlin 2.2.
-# 0.36 also ends the publish's wait at VALIDATED by default, so a bump to it
-# has to pass `validateDeployment = DeploymentValidation.PUBLISHED` for the
-# build to wait until the version is on Maven Central. The GitHub Release job
-# of android-sdk-release.yaml relies on that wait.
 mavenPublish = "0.35.0"
 
 [libraries]

@@ -20,17 +20,32 @@ name: Android Native Library
 # The `-deps` derivations are pushed alongside the libraries themselves to
 # cover the common case where a source edit misses the library cache but can
 # still substitute the whole cross-compiled dependency tree.
+#
+# `flavor` says which flavor it builds (RELEASING.md, "Flavors"): `default`,
+# or `legacy-compat` or `omni` from the `fedimint-sdk-<flavor>-*` derivations,
+# uploaded as `jniLibs-<flavor>`. The release workflows call it once per flavor.
 
 on:
   # Callable so a binding workflow can build its own input rather than
   # depending on a previous run's artifacts having survived.
   workflow_call:
+    inputs:
+      flavor:
+        description: 'The flavor to build: default, legacy-compat or omni'
+        type: string
+        default: default
     outputs:
       jni-artifact:
         description: 'Name of the uploaded jniLibs artifact'
         value: ${{ jobs.build.outputs.jni-artifact }}
 
   workflow_dispatch:
+    inputs:
+      flavor:
+        description: 'The flavor to build'
+        type: choice
+        options: [default, legacy-compat, omni]
+        default: default
 
   # On `main`, repopulate Cachix after anything that can invalidate the
   # cross-compile — including the crate itself, so a PR that merges without
@@ -58,9 +73,13 @@ on:
 # again from android-e2e-label.yml. Both carry the PR's head_ref, so on the
 # branch alone the label run would cancel the ordinary run's build, and with it
 # the required `Android SDK result`. In a called workflow `github.workflow` is
-# the caller's name, so each chain still cancels its own stale runs.
+# the caller's name, so each chain still cancels its own stale runs. The flavor
+# is in the key as well: a release builds every flavor in one run, and on the
+# run alone the second build would cancel the first.
 concurrency:
-  group: android-native-${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  group: >-
+    android-native-${{ github.workflow }}-${{ inputs.flavor || 'default' }}-${{
+    github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -68,13 +87,16 @@ permissions:
 
 jobs:
   build:
-    name: 'Cross-compile the .so via Nix'
+    name: "Cross-compile the .so via Nix${{ inputs.flavor && inputs.flavor != 'default' && format(' ({0})', inputs.flavor) || '' }}"
     # Self-hosted for the persistent /nix/store: a cold cross-compile of
     # rocksdb and aws-lc is far too slow for a hosted runner.
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 120
+    env:
+      # The prefix of the flavor's derivations in nix/ffi.nix.
+      SDK: fedimint-sdk${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
     outputs:
-      jni-artifact: jniLibs
+      jni-artifact: jniLibs${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
 
     steps:
       - name: 'Checkout'
@@ -96,22 +118,22 @@ jobs:
       - name: 'Build per-target .so + deps'
         run: |
           nix build -L --accept-flake-config \
-            .#fedimint-sdk-android-aarch64-linux-android \
-            .#fedimint-sdk-android-x86_64-linux-android \
-            .#fedimint-sdk-android-aarch64-linux-android-deps \
-            .#fedimint-sdk-android-x86_64-linux-android-deps
+            ".#$SDK-android-aarch64-linux-android" \
+            ".#$SDK-android-x86_64-linux-android" \
+            ".#$SDK-android-aarch64-linux-android-deps" \
+            ".#$SDK-android-x86_64-linux-android-deps"
 
       # The shared artifact: jniLibs/<abi>/{libfedimint_sdk,libc++_shared}.so,
       # laid out the way AGP expects so a consumer needs no extra wiring.
       - name: 'Assemble the jniLibs tree'
         env:
           ANDROID_TARGETS: all
-        run: ./scripts/nix-build-android-so.sh
+        run: ./scripts/nix-build-android-so.sh ${{ inputs.flavor && format('--flavor {0}', inputs.flavor) || '' }}
 
       - name: 'Upload jniLibs'
         uses: actions/upload-artifact@v4
         with:
-          name: jniLibs
+          name: jniLibs${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
           path: android/fedimint-sdk/src/main/jniLibs/
           if-no-files-found: error
 
@@ -122,10 +144,10 @@ jobs:
         continue-on-error: true
         run: |
           nix build --accept-flake-config --no-link --print-out-paths \
-            .#fedimint-sdk-android-aarch64-linux-android \
-            .#fedimint-sdk-android-x86_64-linux-android \
-            .#fedimint-sdk-android-aarch64-linux-android-deps \
-            .#fedimint-sdk-android-x86_64-linux-android-deps \
-            .#fedimint-sdk-android-jni \
-            .#fedimint-sdk-android-jni-arm64-v8a \
+            ".#$SDK-android-aarch64-linux-android" \
+            ".#$SDK-android-x86_64-linux-android" \
+            ".#$SDK-android-aarch64-linux-android-deps" \
+            ".#$SDK-android-x86_64-linux-android-deps" \
+            ".#$SDK-android-jni" \
+            ".#$SDK-android-jni-arm64-v8a" \
             | cachix push fedimint

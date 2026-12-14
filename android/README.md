@@ -244,6 +244,14 @@ Maven Central. For newer versions, check
 [Maven Central](https://central.sonatype.com/artifact/org.fedimint/sdk) for
 what exists.
 
+`org.fedimint:sdk` has fedimint's v2 modules only. Each release also
+publishes `org.fedimint:sdk-legacy-compat`, with the v1 modules as well, and
+`org.fedimint:sdk-omni`, with every module and every optional feature: the
+same Kotlin package in each. Depend on one of the three. "Flavors" in
+[`RELEASING.md`](../RELEASING.md) says what each carries. Gradle reports two
+of them in one build as a conflict on the capability `org.fedimint:sdk`,
+which the app settles by choosing one.
+
 ### Versioning
 
 The Android SDK shares one line of versions with the SDK's other released
@@ -276,6 +284,7 @@ commit, including the emulator run. Only if that passes does it build the AAR
 again from the native libraries and bindings that run tested, then sign and
 upload it. Central publishes the upload as soon as it validates it, and the
 workflow waits for that, so a green run means the version is on Maven Central.
+Every flavor is in one upload, a single deployment, so none is out without the others.
 A deployment that fails validation fails the run, with Central's reasons, and
 nothing is published. Approving the run, below, is the decision to publish:
 nothing is uploaded before it, and a version published to Central can never be
@@ -294,7 +303,7 @@ A re-run of the `publish` job, or a run by hand on the tag with `publish`
 ticked, fails without changing anything for a version Central has published.
 A deployment that failed validation stays under Publishing → Deployments on
 central.sonatype.com, and can be dropped there. If the wait for Central runs
-out (50 minutes, set in [`gradle.properties`](gradle.properties)), check
+out (50 minutes, `CENTRAL_TIMEOUT_SECONDS` in the upload script), check
 `https://repo1.maven.org/maven2/org/fedimint/sdk/<version>/` as the header of
 the workflow says, and create the GitHub Release by hand if the version is out.
 If it is not out yet, its deployment under Publishing → Deployments shows
@@ -321,7 +330,8 @@ The two workflows behave differently when run by hand:
 
 The POM, signing and the Central setup live in
 [`fedimint-sdk/build.gradle.kts`](fedimint-sdk/build.gradle.kts), which also
-lists the credentials Gradle expects.
+lists the credentials Gradle expects. The upload of a release is
+[`scripts/android-sdk-central.sh`](../scripts/android-sdk-central.sh).
 
 To do the same check locally, publish to a scratch repository from the
 `android/` directory, where the Gradle wrapper is. The native libraries and
