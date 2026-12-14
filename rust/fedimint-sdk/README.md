@@ -45,9 +45,12 @@ built with it.
 Without the feature, `Notes::parse` reads mintv2 notes only, and a V1
 federation that a build with it stored is quarantined at startup unless it was closed:
 `reopen_federation` and `forget_federation` refuse it with
-`UnsupportedFederation` and change nothing that is stored. A Rust app with V1
-wallets keeps them by building with `features = ["v1-modules"]`, which opens
-them again as they were.
+`UnsupportedFederation` and change nothing that is stored. A federation whose
+erase was already committed is the exception: the erase is finished, and
+`reopen_federation` refuses it with `InvalidInput`. Building with
+`features = ["v1-modules"]` gives a Rust app its retained V1 wallets back: an
+open one reopens at startup, and a closed one stays closed until
+`reopen_federation`.
 
 ## Extensions
 
