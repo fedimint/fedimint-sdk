@@ -185,6 +185,17 @@
 //! this crate exposes as facades. A configuration this SDK cannot reason
 //! about completely is not one it is willing to hold funds in.
 //!
+//! The v1 modules are behind the `v1-modules` feature. A build without it
+//! runs v2 federations only and refuses an all-v1 one the same way.
+//! [`Notes::parse`] then reads mintv2 notes only. A v1 federation that a
+//! build with the feature stored is quarantined at startup unless it was closed, and
+//! [`Sdk::reopen_federation`] and [`Sdk::forget_federation`] refuse it with
+//! [`ErrorCode::UnsupportedFederation`] without changing what is stored. A
+//! federation whose erase was already committed is the exception: the erase
+//! is finished, and reopening it is refused with [`ErrorCode::InvalidInput`].
+//! A build with the feature gives back a retained v1 federation: an open one
+//! reopens at startup, and a closed one stays closed until it is reopened.
+//!
 //! ## Handles, threads, and the runtime
 //!
 //! [`Sdk`], [`Federation`], the facades, and [`Operation`] are cheap clones

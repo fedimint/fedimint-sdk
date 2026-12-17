@@ -33,6 +33,25 @@ The design is tracked in
 [fedimint-sdk#344](https://github.com/fedimint/fedimint-sdk/issues/344), the
 RFC this crate implements.
 
+## Module generations
+
+Fedimint has two generations of its mint, wallet and lightning modules. By
+default this crate has the V2 ones only (`mintv2`, `walletv2`, `lnv2`), and it
+refuses a federation that runs the V1 ones (`mint`, `wallet`, `ln`) with
+`UnsupportedFederation`. The `v1-modules` feature adds the V1 modules; a
+federation must still run one generation, not both. The language bindings are
+built with it.
+
+Without the feature, `Notes::parse` reads mintv2 notes only, and a V1
+federation that a build with it stored is quarantined at startup unless it was closed:
+`reopen_federation` and `forget_federation` refuse it with
+`UnsupportedFederation` and change nothing that is stored. A federation whose
+erase was already committed is the exception: the erase is finished, and
+`reopen_federation` refuses it with `InvalidInput`. Building with
+`features = ["v1-modules"]` gives a Rust app its retained V1 wallets back: an
+open one reopens at startup, and a closed one stays closed until
+`reopen_federation`.
+
 ## Extensions
 
 With the `extension-api` feature, off by default, another crate can add
@@ -90,6 +109,12 @@ against any federation you already have an invite code for, for example:
 cargo run --example lightning -- ./wallet <invite-code> receive 100000
 ```
 
+A federation that runs the V1 modules needs the `v1-modules` feature:
+
+```
+cargo run --features v1-modules --example lightning -- ./wallet <invite-code> receive 100000
+```
+
 `scripts/run-sdk-examples.sh` runs all four against a federation it stands up with devimint,
 playing every counterparty itself: paying and issuing invoices through devimint's faucet, and
 depositing to and confirming with devimint's bitcoind. It enters the `.#wasm-tests` dev shell
@@ -113,4 +138,5 @@ the invite code, a fresh data directory and the counterparty commands in the env
 scripts/run-sdk-examples.sh v2 shell
 ```
 
-The default and recommended shape is `v2`.
+The default and recommended shape is `v2`. On the `v1` shape the examples are built with the
+`v1-modules` feature.

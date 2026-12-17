@@ -625,6 +625,8 @@ async fn a_state_schema_newer_than_this_build_is_unknown() {
     assert_eq!(row.direction, None);
 }
 
+// The v1 mint's send driver is what reports this record's state.
+#[cfg(feature = "v1-modules")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_with_no_recorded_ending_is_refreshed_through_its_driver() {
     let db = federation_namespace(&in_memory_root(), [1u8; 32]);

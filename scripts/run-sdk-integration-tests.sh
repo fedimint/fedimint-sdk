@@ -68,7 +68,13 @@ grep -m1 '^fedimint-client = ' Cargo.toml
 # Built with the extension API and the multisig facade, so their tests run
 # against the federation too. Neither feature changes anything until an
 # extension is registered.
-cargo_test=(cargo test --locked --features extension-api,multisig --test integration)
+features=extension-api,multisig
+# The crate has the V2 modules only unless `v1-modules` adds the V1 ones, which a
+# federation of the v1 shape runs.
+if [ "$shape" = v1 ]; then
+  features="$features,v1-modules"
+fi
+cargo_test=(cargo test --locked --features "$features" --test integration)
 
 # Compile before devimint starts, so build time is not charged to the
 # federation's uptime and a compile error does not cost a full DKG.

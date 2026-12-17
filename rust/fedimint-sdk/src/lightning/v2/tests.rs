@@ -241,7 +241,14 @@ fn a_quote() -> LnQuoteInner {
             fee: Amount::from_msats(0),
             total: Amount::from_msats(100_000),
             route: route(),
-            terms: Terms::V1 { gateway: None },
+            terms: Terms::V2 {
+                gateway: gateway("quoted"),
+                send_fee: PaymentFee {
+                    base: fedimint_core::Amount::ZERO,
+                    parts_per_million: 0,
+                },
+                expiration_delta: 0,
+            },
         },
         expires_at: Timestamp::from_epoch_millis(0),
     }

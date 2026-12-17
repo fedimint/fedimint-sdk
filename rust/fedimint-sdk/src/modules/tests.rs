@@ -4,6 +4,7 @@ fn kinds(list: &[&str]) -> Vec<String> {
     list.iter().map(|kind| (*kind).to_owned()).collect()
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn an_all_v1_federation_is_generation_one() {
     let found = check_generation(&kinds(&["ln", "meta", "mint", "wallet"]))
@@ -48,6 +49,18 @@ fn mixing_lightning_generations_names_both_sides() {
         }
         other => panic!("expected the conflicting modules, got {other:?}"),
     }
+}
+
+// The v2, generation-less and mixed cases above run without the feature as well.
+#[cfg(not(feature = "v1-modules"))]
+#[test]
+fn without_the_v1_modules_an_all_v1_federation_is_refused() {
+    let err = check_generation(&kinds(&["ln", "meta", "mint", "wallet"]))
+        .expect_err("an all-v1 federation is refused");
+    assert_eq!(err.code, ErrorCode::UnsupportedFederation);
+    // Nothing conflicts, so there are no modules to name.
+    assert_eq!(err.detail(), None);
+    assert!(err.message.contains("`v1-modules`"), "{}", err.message);
 }
 
 #[test]
@@ -98,10 +111,13 @@ fn capabilities_follow_either_generation_of_each_family() {
 fn the_registry_carries_every_kind_this_build_speaks() {
     let inits = module_inits();
     let present: Vec<String> = inits.kinds().iter().map(ToString::to_string).collect();
+    #[cfg(feature = "v1-modules")]
     assert_eq!(
         present,
         vec!["ln", "lnv2", "meta", "mint", "mintv2", "wallet", "walletv2"]
     );
+    #[cfg(not(feature = "v1-modules"))]
+    assert_eq!(present, vec!["lnv2", "meta", "mintv2", "walletv2"]);
 }
 
 #[cfg(feature = "extension-api")]
@@ -112,12 +128,12 @@ fn an_extension_module_of_a_new_kind_is_attached() {
     let inits = with_new_kinds(
         &ModuleInitRegistry::new(),
         vec![DynClientModuleInit::from(
-            fedimint_mint_client::MintClientInit,
+            fedimint_mintv2_client::MintClientInit,
         )],
     )
     .expect("a kind the registry does not have is attached");
     let present: Vec<String> = inits.kinds().iter().map(ToString::to_string).collect();
-    assert_eq!(present, vec!["mint"]);
+    assert_eq!(present, vec!["mintv2"]);
 }
 
 #[cfg(feature = "extension-api")]
@@ -130,7 +146,7 @@ fn an_extension_module_of_a_registered_kind_is_refused() {
     let err = with_new_kinds(
         &module_inits(),
         vec![DynClientModuleInit::from(
-            fedimint_mint_client::MintClientInit,
+            fedimint_mintv2_client::MintClientInit,
         )],
     )
     .expect_err("a kind the SDK ships is refused");
