@@ -458,6 +458,56 @@ fn any_other_funding_failure_keeps_its_cause() {
 }
 
 #[test]
+fn send_contract_and_gateway_fee_adds_the_gateways_cut_to_the_amount() {
+    let send_fee = PaymentFee {
+        base: fedimint_core::Amount::from_msats(1_000),
+        parts_per_million: 10_000,
+    };
+    let (contract_amount, gateway_fee) =
+        send_contract_and_gateway_fee(Amount::from_msats(100_000), send_fee)
+            .expect("a contract amount and gateway fee");
+    // Base 1_000 plus one percent of 100_000 (parts_per_million 10_000): 2_000 msat, added on
+    // top of the amount to make the contract the payment funds.
+    assert_eq!(gateway_fee, Amount::from_msats(2_000));
+    assert_eq!(contract_amount, Amount::from_msats(102_000));
+}
+
+#[test]
+fn send_contract_and_gateway_fee_accepts_the_limit_itself() {
+    assert!(
+        send_contract_and_gateway_fee(Amount::from_msats(100_000), PaymentFee::SEND_FEE_LIMIT)
+            .is_ok()
+    );
+}
+
+/// A fee over the limit in either component is refused before the quote, including the one
+/// that saturates the contract at `u64::MAX` msat and would otherwise abort the process inside
+/// `send_fee_quote`.
+#[test]
+fn send_contract_and_gateway_fee_refuses_a_fee_over_the_limit() {
+    let limit = PaymentFee::SEND_FEE_LIMIT;
+    let over = [
+        PaymentFee {
+            base: fedimint_core::Amount::from_msats(limit.base.msats + 1),
+            ..limit
+        },
+        PaymentFee {
+            parts_per_million: limit.parts_per_million + 1,
+            ..limit
+        },
+        PaymentFee {
+            base: fedimint_core::Amount::from_msats(u64::MAX),
+            parts_per_million: u64::MAX,
+        },
+    ];
+    for send_fee in over {
+        let err = send_contract_and_gateway_fee(Amount::from_msats(100_000), send_fee)
+            .expect_err("a fee over the limit");
+        assert_eq!(err.code, ErrorCode::GatewayUnavailable, "{send_fee:?}");
+    }
+}
+
+#[test]
 fn receive_contract_and_gateway_fee_takes_the_gateways_cut_off_the_amount() {
     let receive_fee = PaymentFee {
         base: fedimint_core::Amount::from_msats(1_000),

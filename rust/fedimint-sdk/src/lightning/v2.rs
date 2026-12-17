@@ -228,10 +228,7 @@ async fn terms_for(
     send_fee: PaymentFee,
     expiration_delta: u64,
 ) -> Result<Plan> {
-    let contract_amount = from_upstream(send_fee.add_to(amount.msats()));
-    let gateway_fee = contract_amount.checked_sub(amount).ok_or_else(|| {
-        internal("the gateway's fee schedule produced a contract below the amount")
-    })?;
+    let (contract_amount, gateway_fee) = send_contract_and_gateway_fee(amount, send_fee)?;
     // The dry run balances the transaction against the real notes, so it fails when they
     // cannot cover the contract; that is reported as the balance problem it is, on either mint
     // generation this module can run against.
@@ -649,6 +646,30 @@ where
     } else {
         SelectGatewayError::GatewaysUnresponsive
     })
+}
+
+/// The contract a send funds is the invoice amount plus the gateway's fee
+/// (`fedimint-lnv2-client/src/lib.rs:717`), and the gateway's share of it.
+///
+/// `send_fee` is the gateway's own claim, so it is refused above `SEND_FEE_LIMIT` before
+/// anything is priced. The module refuses it too, but only when funding
+/// (`fedimint-lnv2-client/src/lib.rs:701`); a quote reaches `send_fee_quote` first, whose dry
+/// run adds the federation's fee to the contract under an `expect`
+/// (`fedimint-client/src/client.rs:934-938`). An unbounded fee saturates the contract at
+/// `u64::MAX` msat there, and that `expect` aborts the process. Within the limit it cannot: a
+/// BOLT11 amount is at most `u64::MAX / 10` msat, so the contract plus the federation's fee
+/// stays well below `u64::MAX`.
+fn send_contract_and_gateway_fee(amount: Amount, send_fee: PaymentFee) -> Result<(Amount, Amount)> {
+    if !send_fee.is_within(&PaymentFee::SEND_FEE_LIMIT) {
+        return Err(gateway_unavailable(
+            SendPaymentError::GatewayFeeExceedsLimit.fmt_compact(),
+        ));
+    }
+    let contract_amount = from_upstream(send_fee.add_to(amount.msats()));
+    let gateway_fee = contract_amount.checked_sub(amount).ok_or_else(|| {
+        internal("the gateway's fee schedule produced a contract below the amount")
+    })?;
+    Ok((contract_amount, gateway_fee))
 }
 
 /// The contract amount and gateway fee an lnv2 receive of `amount` would use at `receive_fee`.
