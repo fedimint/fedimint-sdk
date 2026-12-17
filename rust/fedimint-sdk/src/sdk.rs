@@ -1047,12 +1047,23 @@ impl Sdk {
         // and stopping the task group flushes the workers' state before anything is judged.
         // Read before the status changes: a recovery-locked federation skips both guards below,
         // and setting the status first would erase the very fact that decides that.
-        let recovering = federation.status() == FederationStatus::Recovering;
+        let status = federation.status();
         let client = federation.quiesce().await;
         let already_committed = federation.record().status == StoredStatus::Forgetting;
         if !already_committed {
             federation.set_status(FederationStatus::Closed);
         }
+        // A federation closed or quarantined before its recovery reached `Done` still has
+        // provisional, unspendable state, and erasing it remains the sole documented exit.
+        // An open federation that is not `Recovering` is `Running`, so its recovery has already
+        // reached `Done` and never needs a storage read; when closed or quarantined (`client` is
+        // `None`), unreadable recovery records count as unfinished while storage backend failures
+        // propagate so they cannot skip phase-2 guards.
+        let recovering = status == FederationStatus::Recovering
+            || (!already_committed
+                && client.is_none()
+                && crate::recovery::engine::has_unfinished_recovery(&self.inner, &federation)
+                    .await?);
 
         // Phase 2: refuse unless it is safe, deleting nothing. A recovery-locked federation
         // skips both guards: its balance is provisional and unspendable, and an erase is the
@@ -1064,45 +1075,60 @@ impl Sdk {
         // in here would be a no-op regardless, because this scope is still holding that
         // reference and `Arc::into_inner` would return `None`.
         if !already_committed && !recovering {
-            if let Some(client) = client.as_ref() {
+            // Check spendable balance: via the live client if `quiesce` just retired it, or
+            // straight from storage if the client was already absent (retry after an earlier
+            // refusal, `close_federation`, or quarantine).
+            let remaining_msats = match client.as_ref() {
                 // An `Err` here is treated as nothing to guard against. `get_balance_for_unit`
                 // fails only with `ModuleLookupError::NoPrimaryModule`, where a balance is
                 // meaningless and there is nothing spendable to protect; a second failure mode
                 // upstream would need this reconsidered.
-                if let Ok(balance) = client.get_balance_for_unit(AmountUnit::BITCOIN).await
-                    && balance.msats != 0
-                {
-                    let remaining = Amount::from_msats(balance.msats);
-                    self.persist_closed(&federation).await?;
-                    return Err(crate::Error::with_details(
-                        crate::ErrorCode::BalanceNotEmpty,
-                        "this federation still holds spendable ecash",
-                        crate::ErrorDetails::BalanceNotEmpty { remaining },
-                    ));
+                Some(client) => client
+                    .get_balance_for_unit(AmountUnit::BITCOIN)
+                    .await
+                    .map(|balance| balance.msats)
+                    .unwrap_or(0),
+                None => federation
+                    .stored_bitcoin_balance(&self.inner.module_inits)
+                    .await?
+                    .msats(),
+            };
+            if remaining_msats != 0 {
+                let remaining = Amount::from_msats(remaining_msats);
+                self.persist_closed(&federation).await?;
+                return Err(crate::Error::with_details(
+                    crate::ErrorCode::BalanceNotEmpty,
+                    "this federation still holds spendable ecash",
+                    crate::ErrorDetails::BalanceNotEmpty { remaining },
+                ));
+            }
+
+            // Active state-machine operations: read from the live client when available, or from
+            // the client's stored active-states and operation-log tables when already quiesced.
+            // On the v1 mint an unredeemed out-of-band send also appears here for as long as the
+            // refund is still available.
+            let has_active_ops = match client.as_ref() {
+                Some(client) => !client.get_active_operations().await.is_empty(),
+                None => {
+                    federation
+                        .has_active_operations_in_db(&self.inner.module_inits)
+                        .await?
                 }
-                // Out-of-band ecash a receiver has not redeemed and this instance could still
-                // reclaim shows up here on the v1 mint: upstream keeps a state machine alive for
-                // exactly as long as the refund is still available.
-                if !client.get_active_operations().await.is_empty() {
-                    self.persist_closed(&federation).await?;
-                    return Err(crate::Error::new(
-                        crate::ErrorCode::PendingOperations,
-                        "this federation still has operations that have not finished",
-                    ));
-                }
+            };
+            if has_active_ops {
+                self.persist_closed(&federation).await?;
+                return Err(crate::Error::new(
+                    crate::ErrorCode::PendingOperations,
+                    "this federation still has operations that have not finished",
+                ));
             }
 
             // Out-of-band ecash a receiver has not redeemed and this instance could still
-            // reclaim: on the v1 mint with a live client that shows up above in
-            // `get_active_operations`, but on mintv2 it does not, because a mintv2 send leaves
-            // no state machine behind. Furthermore, when a federation is already closed
-            // (either via `close_federation` or because a previous `forget_federation` refusal
-            // quiesced the client), `client` is `None` and the live-client guards above are
-            // skipped entirely.
+            // reclaim: on the v1 mint this shows up above, but on mintv2 it does not, because a
+            // mintv2 send leaves no state machine behind.
             //
-            // Checking here outside the `let Some(client)` guard ensures that an unsettled
-            // send protects its notes from deletion regardless of whether the client was
-            // running, already closed, or being repeatedly forgotten after a first refusal.
+            // Checking here from the SDK's own operation records ensures that an unsettled send
+            // protects its notes from deletion regardless of generation or client state.
             if federation.has_unsettled_ecash_send().await? {
                 self.persist_closed(&federation).await?;
                 return Err(crate::Error::new(

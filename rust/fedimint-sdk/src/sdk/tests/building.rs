@@ -968,3 +968,581 @@ async fn close_then_forget_refuses_with_unsettled_ecash_send() {
     );
     assert_eq!(sdk.stored_federations().len(), 1);
 }
+
+async fn plant_client_config(
+    sdk: &Sdk,
+    id: fedimint_core::config::FederationId,
+    modules: BTreeMap<u16, fedimint_core::config::ClientModuleConfig>,
+) {
+    use fedimint_core::config::{ClientConfig, GlobalClientConfig};
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+    use fedimint_core::module::CoreConsensusVersion;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let config = ClientConfig {
+        global: GlobalClientConfig {
+            api_endpoints: BTreeMap::new(),
+            broadcast_public_keys: None,
+            consensus_version: CoreConsensusVersion::new(0, 0),
+            meta: BTreeMap::new(),
+        },
+        modules,
+    };
+    let db = fed_inner.db();
+    let mut dbtx = db.begin_transaction().await;
+    dbtx.insert_entry(&fedimint_client::db::ClientConfigKey, &config)
+        .await;
+    dbtx.commit_tx().await;
+}
+
+fn mint_v1_module_config() -> fedimint_core::config::ClientModuleConfig {
+    fedimint_core::config::ClientModuleConfig::from_typed(
+        0,
+        fedimint_mint_common::KIND,
+        fedimint_mint_common::MODULE_CONSENSUS_VERSION,
+        fedimint_mint_common::config::MintClientConfig {
+            tbs_pks: fedimint_core::Tiered::default(),
+            fee_consensus: fedimint_mint_common::config::FeeConsensus::zero(),
+            peer_tbs_pks: BTreeMap::new(),
+            max_notes_per_denomination: 0,
+        },
+    )
+}
+
+fn mint_v2_module_config(
+    module_instance_id: u16,
+    unit: AmountUnit,
+) -> fedimint_core::config::ClientModuleConfig {
+    fedimint_core::config::ClientModuleConfig::from_typed(
+        module_instance_id,
+        fedimint_mintv2_common::KIND,
+        fedimint_mintv2_common::MODULE_CONSENSUS_VERSION,
+        fedimint_mintv2_common::config::MintClientConfig {
+            tbs_agg_pks: BTreeMap::new(),
+            tbs_pks: BTreeMap::new(),
+            fee_consensus: fedimint_mintv2_common::config::FeeConsensus::new(0).expect("zero fee"),
+            amount_unit: unit,
+        },
+    )
+}
+
+fn test_keypair() -> fedimint_core::secp256k1::Keypair {
+    let secp = fedimint_core::secp256k1::Secp256k1::new();
+    let sk =
+        fedimint_core::secp256k1::SecretKey::from_slice(&[7u8; 32]).expect("a valid secret key");
+    fedimint_core::secp256k1::Keypair::from_secret_key(&secp, &sk)
+}
+
+async fn plant_v1_note(sdk: &Sdk, id: fedimint_core::config::FederationId, msats: u64) {
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let pair = test_keypair();
+    let note_key = fedimint_mint_client::client_db::NoteKey {
+        amount: fedimint_core::Amount::from_msats(msats),
+        nonce: fedimint_mint_common::Nonce(pair.public_key()),
+    };
+    let note = fedimint_mint_client::SpendableNoteUndecoded {
+        signature: [0u8; 48],
+        spend_key: pair,
+    };
+    let (module_db, _) = fed_inner.db().with_prefix_module_id(0);
+    let mut dbtx = module_db.begin_transaction().await;
+    dbtx.insert_entry(&note_key, &note).await;
+    dbtx.commit_tx().await;
+}
+
+fn dummy_v2_note_key_bytes(denom: u8) -> Vec<u8> {
+    use fedimint_core::db::{DatabaseKey, DatabaseRecord};
+    use fedimint_core::encoding::Encodable;
+    use fedimint_mintv2_client::client_db::SpendableNoteKey;
+
+    let mut bytes = vec![<SpendableNoteKey as DatabaseRecord>::DB_PREFIX];
+    bytes.extend(fedimint_mintv2_common::Denomination(denom).consensus_encode_to_vec());
+    bytes.extend([7u8; 32]);
+    // Compressed BLS12-381 G1 point at infinity (`0xc0` followed by 47 zero bytes).
+    bytes.push(0xc0);
+    bytes.extend([0u8; 47]);
+    let decoded =
+        <SpendableNoteKey as DatabaseKey>::from_bytes(&bytes, &ModuleDecoderRegistry::default())
+            .expect("a valid mintv2 spendable note key");
+    assert_eq!(decoded.0.denomination.0, denom);
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_v1_federation_refuses_repeatedly_with_balance() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(&sdk, id, BTreeMap::from([(0, mint_v1_module_config())])).await;
+    plant_v1_note(&sdk, id, 1_000).await;
+
+    for _ in 0..2 {
+        let err = sdk
+            .forget_federation(&public)
+            .await
+            .expect_err("forget with v1 balance must refuse");
+        assert_eq!(err.code, crate::ErrorCode::BalanceNotEmpty);
+        match err.detail() {
+            Some(ErrorDetails::BalanceNotEmpty { remaining }) => {
+                assert_eq!(*remaining, Amount::from_msats(1_000));
+            }
+            other => panic!("expected BalanceNotEmpty detail, got {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_v2_federation_checks_only_bitcoin_balance() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+
+    // A custom-unit mintv2 module alone does not hold Bitcoin ecash, so an erase
+    // proceeds even when a note exists under its module prefix.
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::new_custom(99)))]),
+    )
+    .await;
+    let custom_note = dummy_v2_note_key_bytes(10); // 2^10 = 1024 msats
+    let (custom_db, _) = sdk
+        .inner()
+        .federation_inner(&id)
+        .expect("planted")
+        .db()
+        .with_prefix_module_id(0);
+    let mut dbtx = custom_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&custom_note, &[])
+        .await
+        .expect("note inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    sdk.forget_federation(&public)
+        .await
+        .expect("custom-unit-only closed v2 federation erases");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+
+    // With both a custom-unit module (0) and a BITCOIN module (1), only BITCOIN counts
+    // toward the balance guard, and both attempts must refuse with its exact amount.
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([
+            (0, mint_v2_module_config(0, AmountUnit::new_custom(99))),
+            (1, mint_v2_module_config(1, AmountUnit::BITCOIN)),
+        ]),
+    )
+    .await;
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let (custom_db, _) = fed_inner.db().with_prefix_module_id(0);
+    let mut dbtx = custom_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&custom_note, &[])
+        .await
+        .expect("custom note inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    let btc_note = dummy_v2_note_key_bytes(9); // 2^9 = 512 msats
+    let (btc_db, _) = fed_inner.db().with_prefix_module_id(1);
+    let mut dbtx = btc_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&btc_note, &[])
+        .await
+        .expect("bitcoin note inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    for _ in 0..2 {
+        let err = sdk
+            .forget_federation(&public)
+            .await
+            .expect_err("closed v2 federation with bitcoin balance must refuse");
+        assert_eq!(err.code, crate::ErrorCode::BalanceNotEmpty);
+        match err.detail() {
+            Some(ErrorDetails::BalanceNotEmpty { remaining }) => {
+                assert_eq!(*remaining, Amount::from_msats(512));
+            }
+            other => panic!("expected BalanceNotEmpty detail, got {other:?}"),
+        }
+    }
+
+    // Clearing the Bitcoin note allows the erase to succeed even with the custom note left.
+    let mut dbtx = btc_db.begin_transaction().await;
+    dbtx.raw_remove_entry(&btc_note)
+        .await
+        .expect("note removed");
+    crate::db::commit(dbtx).await.expect("committed");
+    sdk.forget_federation(&public)
+        .await
+        .expect("empty-bitcoin closed v2 federation erases");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_federation_refuses_with_active_client_operation() {
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(&sdk, id, BTreeMap::from([(0, mint_v1_module_config())])).await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let op_id = fedimint_core::core::OperationId([77u8; 32]);
+    let state_key = fedimint_client::sm::executor::ActiveStateKeyBytes {
+        operation_id: op_id,
+        module_instance_id: 0,
+        state: vec![0, 0, 1],
+    };
+    let meta = fedimint_client_module::sm::ActiveStateMeta {
+        created_at: std::time::SystemTime::UNIX_EPOCH,
+    };
+    let db = fed_inner.db();
+    let mut dbtx = db.begin_transaction().await;
+    dbtx.insert_entry(&state_key, &meta).await;
+    dbtx.commit_tx().await;
+
+    // An active state without an operation log entry (such as an internal background SM)
+    // does not correspond to a user operation, matching `Client::get_active_operations`.
+    assert!(
+        !fed_inner
+            .has_active_operations_in_db(&sdk.inner().module_inits)
+            .await
+            .expect("db read succeeds")
+    );
+
+    let op_log_key = fedimint_client::db::OperationLogKey {
+        operation_id: op_id,
+    };
+    let op_log_entry = fedimint_client_module::oplog::OperationLogEntry::new(
+        "mint".to_owned(),
+        fedimint_client_module::oplog::JsonStringed(serde_json::json!({})),
+        None,
+    );
+    let mut dbtx = db.begin_transaction().await;
+    dbtx.insert_entry(&op_log_key, &op_log_entry).await;
+    dbtx.commit_tx().await;
+
+    for _ in 0..2 {
+        let err = sdk
+            .forget_federation(&public)
+            .await
+            .expect_err("active operation on closed federation must refuse");
+        assert_eq!(err.code, crate::ErrorCode::PendingOperations);
+    }
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_federation_ignores_active_state_for_unconfigured_module() {
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+    use fedimint_core::encoding::Encodable;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(&sdk, id, BTreeMap::from([(0, mint_v1_module_config())])).await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let op_99 = fedimint_core::core::OperationId([99u8; 32]);
+    let mut state_bytes = Encodable::consensus_encode_to_vec(&99u16);
+    state_bytes.push(1);
+    let state_99 = fedimint_client::sm::executor::ActiveStateKeyBytes {
+        operation_id: op_99,
+        module_instance_id: 99,
+        state: state_bytes,
+    };
+    let meta = fedimint_client_module::sm::ActiveStateMeta {
+        created_at: std::time::SystemTime::UNIX_EPOCH,
+    };
+    let op_log_entry = fedimint_client_module::oplog::OperationLogEntry::new(
+        "custom".to_owned(),
+        fedimint_client_module::oplog::JsonStringed(serde_json::json!({})),
+        None,
+    );
+
+    let db = fed_inner.db();
+    let mut dbtx = db.begin_transaction().await;
+    dbtx.insert_entry(&state_99, &meta).await;
+    dbtx.insert_entry(
+        &fedimint_client::db::OperationLogKey {
+            operation_id: op_99,
+        },
+        &op_log_entry,
+    )
+    .await;
+    dbtx.commit_tx().await;
+
+    // An active state under a module instance ID missing from client config is ignored,
+    // matching `Client::get_active_operations` filtering out uninitialized modules.
+    assert!(
+        !fed_inner
+            .has_active_operations_in_db(&sdk.inner().module_inits)
+            .await
+            .expect("db read succeeds")
+    );
+    sdk.forget_federation(&public)
+        .await
+        .expect("unconfigured module state does not block erase");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_federation_refuses_with_transaction_submission_active_state() {
+    use fedimint_client_module::transaction::TRANSACTION_SUBMISSION_MODULE_INSTANCE;
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+    use fedimint_core::encoding::Encodable;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(&sdk, id, BTreeMap::from([(0, mint_v1_module_config())])).await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let op_tx = fedimint_core::core::OperationId([88u8; 32]);
+    let mut state_bytes =
+        Encodable::consensus_encode_to_vec(&TRANSACTION_SUBMISSION_MODULE_INSTANCE);
+    state_bytes.push(1);
+    let state_tx = fedimint_client::sm::executor::ActiveStateKeyBytes {
+        operation_id: op_tx,
+        module_instance_id: TRANSACTION_SUBMISSION_MODULE_INSTANCE,
+        state: state_bytes,
+    };
+    let meta = fedimint_client_module::sm::ActiveStateMeta {
+        created_at: std::time::SystemTime::UNIX_EPOCH,
+    };
+    let op_log_entry = fedimint_client_module::oplog::OperationLogEntry::new(
+        "tx".to_owned(),
+        fedimint_client_module::oplog::JsonStringed(serde_json::json!({})),
+        None,
+    );
+
+    let db = fed_inner.db();
+    let mut dbtx = db.begin_transaction().await;
+    dbtx.insert_entry(&state_tx, &meta).await;
+    dbtx.insert_entry(
+        &fedimint_client::db::OperationLogKey {
+            operation_id: op_tx,
+        },
+        &op_log_entry,
+    )
+    .await;
+    dbtx.commit_tx().await;
+
+    // An active state under `TRANSACTION_SUBMISSION_MODULE_INSTANCE` does block erase.
+    assert!(
+        fed_inner
+            .has_active_operations_in_db(&sdk.inner().module_inits)
+            .await
+            .expect("db read succeeds")
+    );
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("tx submission active state must refuse erase");
+    assert_eq!(err.code, crate::ErrorCode::PendingOperations);
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_incomplete_recovery_still_skips_guards() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(&sdk, id, BTreeMap::from([(0, mint_v1_module_config())])).await;
+    plant_v1_note(&sdk, id, 5_000).await;
+
+    // An incomplete recovery record (no finished `Done` operation record) marks the
+    // stored balance as provisional and unspendable even when the federation is closed.
+    crate::db::write_recovery(
+        &sdk.inner().db,
+        &id,
+        &crate::db::RecoveryRecord {
+            attempt: fedimint_core::core::OperationId([88u8; 32]),
+        },
+    )
+    .await
+    .expect("recovery record written");
+
+    sdk.forget_federation(&public)
+        .await
+        .expect("incomplete recovery skips guards even when closed");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_corrupted_recovery_still_skips_guards() {
+    use fedimint_core::db::DatabaseKeyPrefix;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(&sdk, id, BTreeMap::from([(0, mint_v1_module_config())])).await;
+    plant_v1_note(&sdk, id, 5_000).await;
+
+    // Plant an unreadable/corrupted recovery record raw entry in the root database.
+    let recovery_key = DatabaseKeyPrefix::to_bytes(&crate::db::RecoveryKey(id));
+    let sdk_db = sdk.inner().db.with_prefix(crate::db::sdk_prefix().to_vec());
+    let mut dbtx = sdk_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&recovery_key, &[0xff, 0xff])
+        .await
+        .expect("corrupt recovery inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    // Even with unreadable recovery bytes and spendable notes present, forget_federation
+    // must treat it as unfinished, skip guards, and successfully erase the stuck federation.
+    sdk.forget_federation(&public)
+        .await
+        .expect("corrupted recovery skips guards and erases");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_corrupted_operation_record_still_skips_guards() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    let attempt = fedimint_core::core::OperationId([89u8; 32]);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(&sdk, id, BTreeMap::from([(0, mint_v1_module_config())])).await;
+    plant_v1_note(&sdk, id, 5_000).await;
+
+    crate::db::write_recovery(&sdk.inner().db, &id, &crate::db::RecoveryRecord { attempt })
+        .await
+        .expect("recovery record written");
+
+    let op_key = DatabaseKeyPrefix::to_bytes(&crate::db::OperationRecordKey(attempt));
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&op_key, &[0xff, 0xff])
+        .await
+        .expect("corrupt operation record inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    sdk.forget_federation(&public)
+        .await
+        .expect("corrupted operation record skips guards and erases");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_recovery_read_error_does_not_skip_guards() {
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+
+    use crate::operation::Driver as _;
+
+    let (db, reads) = crate::db::failing::failing_reads_db();
+    let sdk = Sdk::builder()
+        .storage(Storage::from_db(db))
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    let attempt = fedimint_core::core::OperationId([90u8; 32]);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(&sdk, id, BTreeMap::from([(0, mint_v1_module_config())])).await;
+    plant_v1_note(&sdk, id, 5_000).await;
+
+    crate::db::write_recovery(&sdk.inner().db, &id, &crate::db::RecoveryRecord { attempt })
+        .await
+        .expect("recovery record written");
+    let done = crate::recovery::RecoveryDriver
+        .encode_state(&crate::RecoveryState::Done)
+        .expect("done encodes");
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.insert_entry(
+        &crate::db::OperationRecordKey(attempt),
+        &crate::db::OperationRecord {
+            schema_version: crate::operation::READABLE_STATE_SCHEMA,
+            kind: crate::operation::kinds::RECOVERY.to_owned(),
+            module: String::new(),
+            created_at: 0,
+            details: "{}".to_owned(),
+            phase: None,
+            cancel_requested_at: None,
+            final_state: Some(done),
+        },
+    )
+    .await;
+    dbtx.commit_tx().await;
+
+    // A storage backend failure reading the recovery record must propagate `Storage`,
+    // leaving the federation and its balance intact rather than skipping phase 2.
+    reads.fail(true);
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("backend read error must refuse rather than erase");
+    reads.fail(false);
+
+    assert_eq!(err.code, crate::ErrorCode::Storage);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+
+    // Once reads recover, the Done recovery no longer bypasses phase 2 and the balance
+    // guard refuses the erase.
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("spendable balance must block erase after Done recovery");
+    assert_eq!(err.code, crate::ErrorCode::BalanceNotEmpty);
+}
