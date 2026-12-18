@@ -189,7 +189,9 @@ export function InvoiceStatus({
 }
 ```
 
-Each hook is keyed on the object's `id()`. A new handle with the same id does not restart the watch. The hooks also never retry. When the federation or the session closes, the watch fails with `FederationClosed`, reports it to `onError`, and stops. After you reopen, remount the component with a new React `key`:
+Each hook is keyed on the object's `id()` and optional `sessionKey`. A new handle with the same id does not restart the watch within a session. A failure reports to `onError` once and is not retried automatically. After reopening, change the key **in the same render that supplies the new handle**. Keep both in one state object, as below. Updating the key first with an old closed handle starts a failed subscription, and the later same-id handle alone does not restart it.
+
+Alternatively, pass `undefined` as the source while reopening, then supply the reopened handle. This also releases the old subscription while the replacement is pending. A React remount `key` still works, but is no longer necessary.
 
 ```tsx [BalanceCard.tsx]
 import React, { useState } from 'react'
@@ -203,21 +205,27 @@ import {
 
 function BalanceLine({
   fed,
+  sessionKey,
   onClosed,
 }: {
   fed: FederationLike
+  sessionKey: number
   onClosed: () => void
 }) {
-  const msat = useBalance(fed, (err) => {
-    if (
-      Exception.hasInner(err) &&
-      Exception.getInner(err).code() === ErrorCode.FederationClosed
-    ) {
-      onClosed()
-    } else {
-      console.log('balance watch', err)
-    }
-  })
+  const msat = useBalance(
+    fed,
+    (err) => {
+      if (
+        Exception.hasInner(err) &&
+        Exception.getInner(err).code() === ErrorCode.FederationClosed
+      ) {
+        onClosed()
+      } else {
+        console.log('balance watch', err)
+      }
+    },
+    sessionKey,
+  )
   return (
     <Text>{msat === undefined ? 'loading...' : `${msat / 1000n} sats`}</Text>
   )
@@ -225,30 +233,45 @@ function BalanceLine({
 
 type Props = {
   fed: FederationLike
-  /** Your code: open the session again and get the federation back, as in Join a federation. */
+  /** Your code: reopen the session and retrieve the federation. */
   reopen: () => Promise<FederationLike>
 }
 
 export function BalanceCard({ fed, reopen }: Props) {
-  const [current, setCurrent] = useState(fed)
-  const [watch, setWatch] = useState(0)
+  const [watch, setWatch] = useState({ fed, sessionKey: 0 })
   const [closed, setClosed] = useState(false)
+  const [reopening, setReopening] = useState(false)
 
-  if (closed) {
-    return (
-      <Button
-        title="Reconnect"
-        onPress={async () => {
-          setCurrent(await reopen())
-          setClosed(false)
-          // Same id, so only a new key starts a new watch.
-          setWatch((n) => n + 1)
-        }}
-      />
-    )
-  }
   return (
-    <BalanceLine key={watch} fed={current} onClosed={() => setClosed(true)} />
+    <>
+      <BalanceLine
+        fed={watch.fed}
+        sessionKey={watch.sessionKey}
+        onClosed={() => setClosed(true)}
+      />
+      {closed && (
+        <Button
+          title="Reconnect"
+          disabled={reopening}
+          onPress={async () => {
+            setReopening(true)
+            try {
+              const reopened = await reopen()
+              // Publish the handle and key atomically; BalanceLine stays mounted.
+              setWatch((previous) => ({
+                fed: reopened,
+                sessionKey: previous.sessionKey + 1,
+              }))
+              setClosed(false)
+            } catch (err) {
+              console.log('reopen failed', err)
+            } finally {
+              setReopening(false)
+            }
+          }}
+        />
+      )}
+    </>
   )
 }
 ```
