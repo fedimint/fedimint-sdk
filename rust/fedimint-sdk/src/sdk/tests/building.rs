@@ -23,6 +23,151 @@ async fn a_builder_without_storage_refuses_to_guess() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn seedless_open_can_browse_and_initialize_once() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let storage = || Storage::at(dir.path().to_str().unwrap()).unwrap();
+    let sdk = Sdk::builder().storage(storage()).build().await.unwrap();
+    assert!(!sdk.has_mnemonic());
+    assert!(crate::db::is_empty(&sdk.inner().db).await.unwrap());
+    assert_eq!(
+        sdk.export_mnemonic()
+            .err()
+            .expect("seedless export fails")
+            .code,
+        crate::ErrorCode::MnemonicRequired
+    );
+    let discovered = sdk
+        .discover_federations(crate::DiscoverySource::Dev)
+        .await
+        .unwrap();
+    assert!(!discovered.is_empty());
+    assert_eq!(
+        sdk.join(&discovered[0].invite).await.unwrap_err().code,
+        crate::ErrorCode::MnemonicRequired
+    );
+    assert_eq!(
+        sdk.recover(&discovered[0].invite).await.unwrap_err().code,
+        crate::ErrorCode::MnemonicRequired
+    );
+    assert!(crate::db::is_empty(&sdk.inner().db).await.unwrap());
+
+    let stored = mnemonic(ONE);
+    sdk.set_mnemonic(&stored).await.unwrap();
+    assert!(sdk.has_mnemonic());
+    sdk.set_mnemonic(&stored).await.unwrap();
+    assert_eq!(sdk.export_mnemonic().unwrap().words(), stored.words());
+    sdk.shutdown().await.unwrap();
+    assert_eq!(
+        sdk.set_mnemonic(&stored).await.unwrap_err().code,
+        crate::ErrorCode::FederationClosed
+    );
+
+    let reopened = Sdk::builder().storage(storage()).build().await.unwrap();
+    assert_eq!(reopened.export_mnemonic().unwrap().words(), stored.words());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seed_is_hidden_until_commit_and_initializers_wait_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = || Storage::at(dir.path().to_str().unwrap()).unwrap();
+    let sdk = std::sync::Arc::new(Sdk::builder().storage(storage()).build().await.unwrap());
+    let gate = sdk
+        .inner()
+        .closer
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .hold_next_commit(false);
+    let writer = sdk.clone();
+    let first = tokio::spawn(async move { writer.set_mnemonic(&mnemonic(ONE)).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered())
+        .await
+        .unwrap();
+    assert!(
+        !sdk.has_mnemonic(),
+        "uncommitted seed must not be published"
+    );
+    assert_eq!(
+        sdk.export_mnemonic()
+            .err()
+            .expect("seed not published")
+            .code,
+        crate::ErrorCode::MnemonicRequired
+    );
+    assert!(crate::db::is_empty(&sdk.inner().db).await.unwrap());
+
+    let other = mnemonic(TWO);
+    let second = sdk.set_mnemonic(&other);
+    tokio::pin!(second);
+    // Poll the second initializer while the first is held inside commit, not after it.
+    assert!(futures::poll!(&mut second).is_pending());
+    assert!(!sdk.has_mnemonic());
+    gate.release();
+    first.await.unwrap().unwrap();
+    assert_eq!(
+        second.await.unwrap_err().code,
+        crate::ErrorCode::SeedMismatch
+    );
+    assert_eq!(
+        sdk.export_mnemonic().unwrap().words(),
+        mnemonic(ONE).words()
+    );
+    sdk.shutdown().await.unwrap();
+    let reopened = Sdk::builder().storage(storage()).build().await.unwrap();
+    assert_eq!(
+        reopened.export_mnemonic().unwrap().words(),
+        mnemonic(ONE).words()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_seed_commit_can_retry_and_reopen_with_only_the_retry_seed() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = || Storage::at(dir.path().to_str().unwrap()).unwrap();
+    let sdk = std::sync::Arc::new(Sdk::builder().storage(storage()).build().await.unwrap());
+    let gate = sdk
+        .inner()
+        .closer
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .hold_next_commit(true);
+    let writer = sdk.clone();
+    let first = tokio::spawn(async move { writer.set_mnemonic(&mnemonic(ONE)).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered())
+        .await
+        .unwrap();
+    assert!(!sdk.has_mnemonic());
+    gate.release();
+    assert_eq!(
+        first.await.unwrap().unwrap_err().code,
+        crate::ErrorCode::Storage
+    );
+    assert!(!sdk.has_mnemonic());
+    assert_eq!(
+        sdk.export_mnemonic()
+            .err()
+            .expect("seed not published")
+            .code,
+        crate::ErrorCode::MnemonicRequired
+    );
+    assert!(crate::db::is_empty(&sdk.inner().db).await.unwrap());
+    sdk.set_mnemonic(&mnemonic(TWO)).await.unwrap();
+    assert_eq!(
+        sdk.export_mnemonic().unwrap().words(),
+        mnemonic(TWO).words()
+    );
+    sdk.shutdown().await.unwrap();
+    let reopened = Sdk::builder().storage(storage()).build().await.unwrap();
+    assert_eq!(
+        reopened.export_mnemonic().unwrap().words(),
+        mnemonic(TWO).words()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_store_keeps_the_seed_it_was_given() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().to_str().expect("a utf-8 path").to_owned();
@@ -33,7 +178,10 @@ async fn a_fresh_store_keeps_the_seed_it_was_given() {
         .build()
         .await
         .expect("a fresh store accepts a supplied seed");
-    assert_eq!(sdk.export_mnemonic().words(), mnemonic(ONE).words());
+    assert_eq!(
+        sdk.export_mnemonic().unwrap().words(),
+        mnemonic(ONE).words()
+    );
     assert!(sdk.stored_federations().is_empty());
     drop(sdk);
 
@@ -42,7 +190,10 @@ async fn a_fresh_store_keeps_the_seed_it_was_given() {
         .build()
         .await
         .expect("the stored seed is used when none is supplied");
-    assert_eq!(reopened.export_mnemonic().words(), mnemonic(ONE).words());
+    assert_eq!(
+        reopened.export_mnemonic().unwrap().words(),
+        mnemonic(ONE).words()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -272,28 +423,6 @@ async fn a_call_that_answers_at_once_keeps_its_answer_after_shutdown() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_fresh_store_generates_a_seed_when_none_is_supplied() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-
-    let sdk = Sdk::builder()
-        .storage(Storage::at(&path).expect("a valid path"))
-        .build()
-        .await
-        .expect("a fresh store generates a seed");
-    let generated = sdk.export_mnemonic().words();
-    assert_eq!(generated.len(), 12);
-    drop(sdk);
-
-    let reopened = Sdk::builder()
-        .storage(Storage::at(&path).expect("a valid path"))
-        .build()
-        .await
-        .expect("the generated seed was written durably");
-    assert_eq!(reopened.export_mnemonic().words(), generated);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_different_seed_is_refused_rather_than_papered_over() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().to_str().expect("a utf-8 path").to_owned();
@@ -323,7 +452,10 @@ async fn a_different_seed_is_refused_rather_than_papered_over() {
         .build()
         .await
         .expect("the refusal changed nothing");
-    assert_eq!(reopened.export_mnemonic().words(), mnemonic(ONE).words());
+    assert_eq!(
+        reopened.export_mnemonic().unwrap().words(),
+        mnemonic(ONE).words()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -348,21 +480,26 @@ async fn state_without_a_usable_seed_is_orphaned_and_nothing_is_written() {
         drop(db);
     }
 
-    let err = Sdk::builder()
-        .storage(Storage::at(&path).expect("a valid path"))
-        .build()
-        .await
-        .expect_err("orphaned storage is refused");
-    assert_eq!(err.code, crate::ErrorCode::StorageOrphaned);
-    match err.detail() {
-        Some(ErrorDetails::StorageOrphaned {
-            location,
-            seed_present,
-        }) => {
-            assert_eq!(location, &path);
-            assert!(!seed_present);
+    for supplied in [None, Some(mnemonic(ONE))] {
+        let mut builder = Sdk::builder().storage(Storage::at(&path).expect("a valid path"));
+        if let Some(seed) = supplied {
+            builder = builder.mnemonic(seed);
         }
-        other => panic!("expected the orphan detail, got {other:?}"),
+        let err = builder
+            .build()
+            .await
+            .expect_err("orphaned storage is refused");
+        assert_eq!(err.code, crate::ErrorCode::StorageOrphaned);
+        match err.detail() {
+            Some(ErrorDetails::StorageOrphaned {
+                location,
+                seed_present,
+            }) => {
+                assert_eq!(location, &path);
+                assert!(!seed_present);
+            }
+            other => panic!("expected the orphan detail, got {other:?}"),
+        }
     }
 
     let (db, _closer) = Storage::at(&path)
@@ -401,15 +538,22 @@ async fn an_unusable_seed_entry_is_reported_as_present_and_left_alone() {
         drop(db);
     }
 
-    let err = Sdk::builder()
-        .storage(Storage::at(&path).expect("a valid path"))
-        .build()
-        .await
-        .expect_err("an unreadable seed is refused");
-    assert_eq!(err.code, crate::ErrorCode::StorageOrphaned);
-    match err.detail() {
-        Some(ErrorDetails::StorageOrphaned { seed_present, .. }) => assert!(seed_present),
-        other => panic!("expected the orphan detail, got {other:?}"),
+    for supplied in [None, Some(mnemonic(ONE))] {
+        let mut builder = Sdk::builder().storage(Storage::at(&path).expect("a valid path"));
+        if let Some(seed) = supplied {
+            builder = builder.mnemonic(seed);
+        }
+        let err = builder
+            .build()
+            .await
+            .expect_err("an unreadable seed is refused");
+        assert_eq!(err.code, crate::ErrorCode::StorageOrphaned);
+        match err.detail() {
+            Some(ErrorDetails::StorageOrphaned { seed_present, .. }) => {
+                assert!(seed_present)
+            }
+            other => panic!("expected the orphan detail, got {other:?}"),
+        }
     }
 
     let (db, _closer) = Storage::at(&path)
@@ -440,7 +584,10 @@ async fn an_in_memory_store_never_mismatches() {
             .build()
             .await
             .expect("an in-memory store accepts any seed");
-        assert_eq!(sdk.export_mnemonic().words(), mnemonic(phrase).words());
+        assert_eq!(
+            sdk.export_mnemonic().unwrap().words(),
+            mnemonic(phrase).words()
+        );
     }
 }
 
@@ -608,7 +755,10 @@ async fn shutdown_is_idempotent_and_closes_every_fallible_call() {
 
     // The three exceptions keep working, which is what makes shutdown safe
     // to call from a teardown path.
-    assert_eq!(sdk.export_mnemonic().words(), mnemonic(ONE).words());
+    assert_eq!(
+        sdk.export_mnemonic().unwrap().words(),
+        mnemonic(ONE).words()
+    );
     assert!(sdk.stored_federations().is_empty());
     assert_eq!(sdk.federation_status(&id), None);
 }
@@ -651,6 +801,10 @@ async fn a_subscriber_drains_the_current_state_of_every_federation_first() {
 /// Puts a closed federation into an instance without a live federation to
 /// join, so the lifecycle calls that need no client can be tested natively.
 async fn plant_closed_federation(sdk: &Sdk, id: fedimint_core::config::FederationId) {
+    if !sdk.has_mnemonic() {
+        sdk.set_mnemonic(&mnemonic(ONE)).await.unwrap();
+    }
+
     use crate::db::{FederationRecord, StoredCapabilities, StoredNetwork, StoredStatus};
 
     let record = FederationRecord {
@@ -967,4 +1121,43 @@ async fn close_then_forget_refuses_with_unsettled_ecash_send() {
         Some(FederationStatus::Closed)
     );
     assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_setup_publishes_an_already_committed_seed() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = || Storage::at(dir.path().to_str().unwrap()).unwrap();
+    let sdk = Sdk::builder().storage(storage()).build().await.unwrap();
+    let gate = sdk
+        .inner()
+        .closer
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .hold_commit_after_persist();
+    let seed = mnemonic(ONE);
+    let mut request = Box::pin(sdk.set_mnemonic(&seed));
+    assert!(futures::poll!(&mut request).is_pending());
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered())
+        .await
+        .unwrap();
+    assert!(
+        !crate::db::is_empty(&sdk.inner().db).await.unwrap(),
+        "seed is durable"
+    );
+    assert!(!sdk.has_mnemonic(), "publication is held after commit");
+    drop(request);
+    gate.release();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !sdk.has_mnemonic() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cancelled caller must not cancel publication");
+    assert_eq!(sdk.export_mnemonic().unwrap().words(), seed.words());
+    sdk.shutdown().await.unwrap();
+    let reopened = Sdk::builder().storage(storage()).build().await.unwrap();
+    assert_eq!(reopened.export_mnemonic().unwrap().words(), seed.words());
 }
