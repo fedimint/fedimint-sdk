@@ -1,14 +1,13 @@
 import React, { useState } from 'react'
-import { View, Text, TextInput, ScrollView, Alert } from 'react-native'
+import { View, Text, TextInput, ScrollView } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { InviteCode, Mnemonic, type LnQuoteLike } from '@fedimint/react-native'
+import { InviteCode, type LnQuoteLike } from '@fedimint/react-native'
 import {
   current,
   errorMessage,
   federation,
   msatToSat,
   open,
-  reset,
 } from '../../src/sdk'
 import {
   SectionCard,
@@ -48,20 +47,20 @@ const MnemonicManager = () => {
     }
   }
 
-  const restoreWallet = async () => {
+  const importSeed = async () => {
     const restoreWords = restoreInput.trim().split(/\s+/).filter(Boolean)
     if (restoreWords.length === 0) return
     setBusy(true)
     setMessage(undefined)
     try {
-      // Parse the seed before resetting, so a bad entry is caught while the current wallet
-      // is still there instead of after it has already been deleted.
-      Mnemonic.fromWords(restoreWords)
-      await reset()
+      // Reuse the browsing session. A mismatch must leave the current wallet intact.
       await open(restoreWords)
       setRestoreInput('')
       setShowRestore(false)
-      setMessage({ text: 'Wallet restored!', type: 'success' })
+      setMessage({
+        text: 'Seed imported. This action does not recover federation balances.',
+        type: 'success',
+      })
     } catch (error) {
       setMessage({ text: errorMessage(error), type: 'error' })
     } finally {
@@ -69,17 +68,10 @@ const MnemonicManager = () => {
     }
   }
 
-  const handleRestore = () => {
+  const handleImport = () => {
     const restoreWords = restoreInput.trim().split(/\s+/).filter(Boolean)
     if (restoreWords.length === 0) return
-    Alert.alert(
-      'Restore wallet?',
-      'This deletes the wallet data on this device and replaces it with the seed you entered.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Restore', style: 'destructive', onPress: restoreWallet },
-      ],
-    )
+    void importSeed()
   }
 
   const copyToClipboard = async () => {
@@ -90,6 +82,11 @@ const MnemonicManager = () => {
   return (
     <SectionCard>
       <SectionTitle>Mnemonic Manager</SectionTitle>
+      <Text style={s.label}>
+        Seed import only saves words. It does not recover federation balances or
+        complete wallet setup, including after a restart. Recover your
+        federations separately before using imported funds.
+      </Text>
 
       <Row>
         <Btn
@@ -98,7 +95,7 @@ const MnemonicManager = () => {
           disabled={busy}
         />
         <Btn
-          title="Restore"
+          title="Import seed"
           onPress={() => setShowRestore(!showRestore)}
           disabled={busy}
           active={showRestore}
@@ -117,8 +114,8 @@ const MnemonicManager = () => {
             numberOfLines={2}
           />
           <Btn
-            title={busy ? 'Restoring...' : 'Restore Wallet'}
-            onPress={handleRestore}
+            title={busy ? 'Importing...' : 'Import seed'}
+            onPress={handleImport}
             disabled={busy || !restoreInput.trim()}
             primary
           />

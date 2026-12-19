@@ -192,17 +192,52 @@ impl Sdk {
     /// step is the application's responsibility, as documented on that
     /// type.
     ///
-    /// Infallible and synchronous: the seed is loaded once when the
-    /// instance is built and held in memory for its lifetime, so this does
-    /// not read storage and remains available after [`Sdk::shutdown`]. It
-    /// is also why [`SdkBuilder::build`] never fails over a federation: an
-    /// instance whose every federation is quarantined still exports its
-    /// seed, the user's route to their money by any other client.
-    pub fn export_mnemonic(&self) -> Mnemonic {
-        // Loaded once when the instance was built and held for its lifetime, which is why this
-        // reads no storage and survives shutdown: an instance whose every federation is
-        // quarantined still exports its seed.
-        self.inner.mnemonic.clone()
+    /// Returns [`MnemonicRequired`](crate::ErrorCode::MnemonicRequired) before wallet setup.
+    /// The seed is held in memory and remains available after [`Sdk::shutdown`].
+    pub fn export_mnemonic(&self) -> Result<Mnemonic> {
+        self.inner.mnemonic().cloned()
+    }
+
+    /// Whether this session has a stored mnemonic.
+    pub fn has_mnemonic(&self) -> bool {
+        self.inner.seed.get().is_some()
+    }
+
+    /// Initializes empty storage with a generated or restored mnemonic.
+    ///
+    /// Repeating the same mnemonic succeeds without writing again. A different
+    /// mnemonic is refused with [`SeedMismatch`](crate::ErrorCode::SeedMismatch).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SeedMismatch`](crate::ErrorCode::SeedMismatch) for a different existing seed,
+    /// [`StorageOrphaned`](crate::ErrorCode::StorageOrphaned) for state without a usable seed,
+    /// [`Storage`](crate::ErrorCode::Storage) if the backend fails, or
+    /// [`FederationClosed`](crate::ErrorCode::FederationClosed) after shutdown.
+    pub async fn set_mnemonic(&self, mnemonic: &Mnemonic) -> Result<()> {
+        // The worker owns commit-and-publish, independently of the caller's future.
+        let inner = self.inner.clone();
+        let mnemonic = mnemonic.clone();
+        let (sent, received) = tokio::sync::oneshot::channel();
+        fedimint_core::runtime::spawn("sdk-set-mnemonic", async move {
+            let result = async {
+                let _lifecycle = inner.lifecycle.lock().await;
+                inner.alive()?;
+                let stored = reconcile_seed(&inner.db, &inner.location, Some(mnemonic))
+                    .await?
+                    .ok_or_else(mnemonic_required)?;
+                inner.seed.get_or_init(|| WalletSeed::new(stored));
+                Ok(())
+            }
+            .await;
+            let _ = sent.send(result);
+        });
+        received.await.map_err(|_| {
+            crate::Error::new(
+                crate::ErrorCode::Internal,
+                "wallet setup task ended before publishing its result",
+            )
+        })?
     }
 
     /// Fetches a federation's configuration and renders it as a
@@ -322,6 +357,7 @@ impl Sdk {
     ///
     /// # Errors
     ///
+    /// [`MnemonicRequired`](crate::ErrorCode::MnemonicRequired) before wallet setup.
     /// [`AlreadyJoined`](crate::ErrorCode::AlreadyJoined) when this
     /// instance already holds the federation, including closed or
     /// quarantined, where [`Sdk::reopen_federation`] rather than a second
@@ -334,6 +370,7 @@ impl Sdk {
     pub async fn join(&self, invite: &InviteCode) -> Result<Federation> {
         let _lifecycle = self.inner.lifecycle.lock().await;
         self.inner.alive()?;
+        self.inner.mnemonic()?;
         let id = invite.inner().federation_id();
 
         // An id already here is `AlreadyJoined`, closed and quarantined included, because
@@ -1358,12 +1395,8 @@ impl SdkBuilder {
     ///
     /// Supply one to restore an existing wallet from a written-down
     /// phrase. Omit it and the instance uses the seed already in storage,
-    /// or, if the storage is proven empty, generates a fresh one and
-    /// persists it before deriving anything from it. Generating a seed can
-    /// fail, because drawing secure entropy can (see
-    /// [`Mnemonic::generate`]); when it does, [`SdkBuilder::build`] reports
-    /// [`Entropy`](crate::ErrorCode::Entropy) rather than panicking or
-    /// settling for a weaker source.
+    /// or opens a seedless session if storage is empty. Use
+    /// [`Mnemonic::generate`] and [`Sdk::set_mnemonic`] to create a wallet.
     ///
     /// "Proven empty" is load-bearing and is spelled out on
     /// [`SdkBuilder::build`]: a seed is established only over a backend
@@ -1422,13 +1455,9 @@ impl SdkBuilder {
     ///      mnemonic was supplied, the call fails with
     ///      [`SeedMismatch`](crate::ErrorCode::SeedMismatch).
     ///    - *The storage is proven empty*, no seed and no state of any kind
-    ///      belonging to this SDK. The supplied or freshly generated
-    ///      mnemonic is written durably now, before any federation-derived
-    ///      state can exist. Generating a fresh mnemonic can itself fail
-    ///      (see [`Mnemonic::generate`]): if the platform's secure random
-    ///      source fails, the call fails with
-    ///      [`Entropy`](crate::ErrorCode::Entropy) and nothing has been
-    ///      written.
+    ///      belonging to this SDK. A supplied mnemonic is written durably.
+    ///      Without one, the instance opens without a seed until
+    ///      [`Sdk::set_mnemonic`] is called.
     ///    - *There is no usable seed but there is other state.* The
     ///      storage is **orphaned**, and the call fails with
     ///      [`StorageOrphaned`](crate::ErrorCode::StorageOrphaned) without
@@ -1489,8 +1518,6 @@ impl SdkBuilder {
     /// refused before the storage is opened),
     /// [`StorageInUse`](crate::ErrorCode::StorageInUse),
     /// [`SeedMismatch`](crate::ErrorCode::SeedMismatch),
-    /// [`Entropy`](crate::ErrorCode::Entropy) if a fresh seed had to be
-    /// generated and the platform's secure random source failed,
     /// [`Storage`](crate::ErrorCode::Storage) for a root-storage failure,
     /// and [`StorageOrphaned`](crate::ErrorCode::StorageOrphaned), with
     /// [`ErrorDetails::StorageOrphaned`](crate::ErrorDetails::StorageOrphaned),
@@ -1536,12 +1563,11 @@ impl SdkBuilder {
             extensions: self.extensions,
             #[cfg(all(feature = "extension-api", feature = "multisig"))]
             multisig,
-            root_secret: RootSecret::StandardDoubleDerive(
-                Bip39RootSecretStrategy::<12>::to_root_secret(mnemonic.inner()),
-            ),
             location,
             lifecycle: tokio::sync::Mutex::new(()),
-            mnemonic,
+            seed: mnemonic
+                .map(WalletSeed::new)
+                .map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
             federations: std::sync::RwLock::new(BTreeMap::new()),
             status_tx: tokio::sync::broadcast::Sender::new(STATUS_CAPACITY),
             shutdown_tx: tokio::sync::watch::Sender::new(false),
@@ -1873,14 +1899,10 @@ pub(crate) struct SdkInner {
     /// The one multisig backend the extensions provide, if any.
     #[cfg(all(feature = "extension-api", feature = "multisig"))]
     pub(crate) multisig: Option<Arc<dyn crate::MultisigBackend>>,
-    /// The instance seed, in the form `fedimint-client` wants it. Every federation is handed this
-    /// same value: the client hashes the federation id in itself, twice, and applications must
-    /// not do that derivation any more.
-    pub(crate) root_secret: RootSecret,
     /// Exactly the string the caller gave `Storage::at` or `Storage::in_browser`, for the error
     /// details that name a location.
     pub(crate) location: String,
-    /// Serializes `join`, `recover`, `resume_recovery`, `close_federation`,
+    /// Serializes `set_mnemonic`, `join`, `recover`, `resume_recovery`, `close_federation`,
     /// `reopen_federation`, `forget_federation` and `shutdown` against each other,
     /// instance-wide, for the whole body of each call.
     ///
@@ -1893,7 +1915,7 @@ pub(crate) struct SdkInner {
     pub(crate) lifecycle: tokio::sync::Mutex<()>,
     /// Held for the instance's lifetime so `export_mnemonic` needs no storage read and keeps
     /// working after shutdown.
-    mnemonic: Mnemonic,
+    seed: std::sync::OnceLock<WalletSeed>,
     /// Every federation the storage remembers, open or not.
     federations: std::sync::RwLock<BTreeMap<config::FederationId, Arc<FederationInner>>>,
     /// Status changes, fanned out to every subscriber.
@@ -1923,7 +1945,36 @@ impl core::fmt::Debug for SdkInner {
     }
 }
 
+struct WalletSeed {
+    mnemonic: Mnemonic,
+    root_secret: RootSecret,
+}
+
+impl WalletSeed {
+    fn new(mnemonic: Mnemonic) -> Self {
+        let root_secret = RootSecret::StandardDoubleDerive(
+            Bip39RootSecretStrategy::<12>::to_root_secret(mnemonic.inner()),
+        );
+        Self {
+            mnemonic,
+            root_secret,
+        }
+    }
+}
+
 impl SdkInner {
+    fn wallet_seed(&self) -> Result<&WalletSeed> {
+        self.seed.get().ok_or_else(mnemonic_required)
+    }
+
+    pub(crate) fn mnemonic(&self) -> Result<&Mnemonic> {
+        Ok(&self.wallet_seed()?.mnemonic)
+    }
+
+    fn root_secret(&self) -> Result<RootSecret> {
+        Ok(self.wallet_seed()?.root_secret.clone())
+    }
+
     /// The shared state for one federation, whatever state it is in.
     pub(crate) fn federation_inner(
         &self,
@@ -2019,7 +2070,7 @@ impl SdkInner {
             .db
             .with_prefix(crate::db::federation_prefix(id).to_vec());
         let handle = builder
-            .open(self.connectors.clone(), db, self.root_secret.clone())
+            .open(self.connectors.clone(), db, self.root_secret()?)
             .await
             .map_err(|err| {
                 // Only the code and the rendered chain cross the boundary.
@@ -2061,15 +2112,12 @@ impl SdkInner {
         let db = self
             .db
             .with_prefix(crate::db::federation_prefix(id).to_vec());
-        let handle = preview
-            .join(db, self.root_secret.clone())
-            .await
-            .map_err(|err| {
-                crate::Error::new(
-                    build_error_code(&err),
-                    format!("the federation could not be joined: {}", err.fmt_compact()),
-                )
-            })?;
+        let handle = preview.join(db, self.root_secret()?).await.map_err(|err| {
+            crate::Error::new(
+                build_error_code(&err),
+                format!("the federation could not be joined: {}", err.fmt_compact()),
+            )
+        })?;
         Ok(Arc::new(handle))
     }
 
@@ -2110,7 +2158,7 @@ impl SdkInner {
         // is now efficient enough that backups are no longer necessary"), and the mint modules
         // recover from the federation's own recovery log without a snapshot.
         let handle = preview
-            .recover(db, self.root_secret.clone(), None)
+            .recover(db, self.root_secret()?, None)
             .await
             .map_err(|err| {
                 crate::Error::new(
@@ -2518,7 +2566,14 @@ const CLOSE_DEADLINE: core::time::Duration = core::time::Duration::from_secs(10)
 #[cfg(test)]
 const CLOSE_DEADLINE: core::time::Duration = core::time::Duration::from_secs(2);
 
-/// Establishes the instance's seed, or refuses in a way that changes nothing.
+fn mnemonic_required() -> crate::Error {
+    crate::Error::new(
+        crate::ErrorCode::MnemonicRequired,
+        "initialize the wallet mnemonic first",
+    )
+}
+
+/// Loads or establishes the instance's seed, leaving empty storage seedless when none is supplied.
 ///
 /// The four cases are the ones `SdkBuilder::build` documents, and the order matters: the emptiness
 /// proof and the comparison both happen before the first write this call makes, so a refusal
@@ -2527,7 +2582,7 @@ async fn reconcile_seed(
     db: &Database,
     location: &str,
     supplied: Option<Mnemonic>,
-) -> Result<Mnemonic> {
+) -> Result<Option<Mnemonic>> {
     let sdk_db = db.with_prefix(crate::db::sdk_prefix().to_vec());
 
     // Read the raw bytes rather than the typed record: "absent" and "present but unusable" are
@@ -2571,16 +2626,15 @@ async fn reconcile_seed(
                 },
             ));
         }
-        return Ok(stored);
+        return Ok(Some(stored));
     }
 
     if !crate::db::is_empty(db).await? {
         return Err(orphaned(false));
     }
 
-    let established = match supplied {
-        Some(supplied) => supplied,
-        None => Mnemonic::generate()?,
+    let Some(established) = supplied else {
+        return Ok(None);
     };
     let mut dbtx = sdk_db.begin_transaction().await;
     crate::db::write(
@@ -2592,7 +2646,7 @@ async fn reconcile_seed(
     )
     .await?;
     crate::db::commit(dbtx).await?;
-    Ok(established)
+    Ok(Some(established))
 }
 
 #[cfg(test)]

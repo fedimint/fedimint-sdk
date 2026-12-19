@@ -26,6 +26,11 @@
 //! generations is rejected outright rather than merely mishandled. The wrapper stands up three
 //! shapes for that reason, and reports which one it built in `FM_SDK_SHAPE`.
 
+// Exercise the runnable examples against the same live federation as the SDK tests.
+#[allow(dead_code)]
+#[path = "../examples/common/mod.rs"]
+mod example_common;
+
 use std::io::{Read, Write};
 
 use fedimint_sdk::{ErrorCode, ErrorDetails, Sdk, Storage};
@@ -176,6 +181,10 @@ async fn joins_previews_and_reads_zero_balance() {
         "a preview joins nothing"
     );
 
+    assert!(!sdk.has_mnemonic());
+    sdk.set_mnemonic(&fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
+        .await
+        .expect("the wallet initializes");
     let federation = sdk.join(&invite).await.expect("the federation joins");
     assert_eq!(federation.id(), preview.id);
     assert_eq!(federation.network(), preview.network);
@@ -215,12 +224,13 @@ async fn stored_federation_survives_restart() {
     let (id, words) = {
         let sdk = Sdk::builder()
             .storage(Storage::at(&path).expect("a valid path"))
+            .mnemonic(fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
             .build()
             .await
             .expect("an instance opens");
         let federation = sdk.join(&invite).await.expect("the federation joins");
         let id = federation.id();
-        let words = sdk.export_mnemonic().words();
+        let words = sdk.export_mnemonic().unwrap().words();
         sdk.shutdown().await.expect("the instance shuts down");
         // Dropped before the second build: a location stays claimed until the store on it is
         // closed, and the store is closed by the last handle over it going, not by `shutdown`.
@@ -235,7 +245,7 @@ async fn stored_federation_survives_restart() {
         .await
         .expect("the instance reopens");
     assert_eq!(
-        reopened.export_mnemonic().words(),
+        reopened.export_mnemonic().unwrap().words(),
         words,
         "the seed is the same one"
     );
@@ -275,6 +285,7 @@ async fn reopening_replaces_the_handle_and_leaves_the_old_one_closed() {
     let path = storage.path().to_str().expect("a utf-8 path");
     let sdk = Sdk::builder()
         .storage(Storage::at(path).expect("a valid path"))
+        .mnemonic(fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
         .build()
         .await
         .expect("an instance opens");
@@ -320,6 +331,7 @@ async fn mixed_generation_federation_is_rejected() {
 
     let sdk = Sdk::builder()
         .storage(Storage::in_memory())
+        .mnemonic(fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
         .build()
         .await
         .expect("an in-memory instance opens");
@@ -369,6 +381,7 @@ async fn joined(devimint: &Devimint) -> (tempfile::TempDir, String, Sdk, fedimin
     let path = storage.path().to_str().expect("a utf-8 path").to_owned();
     let sdk = Sdk::builder()
         .storage(Storage::at(&path).expect("a valid path"))
+        .mnemonic(fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
         .build()
         .await
         .expect("an instance opens on a fresh directory");
@@ -1042,6 +1055,7 @@ async fn recovery_restores_a_wallet_with_history() {
     let path_a = storage_a.path().to_str().expect("a utf-8 path");
     let sdk_a = Sdk::builder()
         .storage(Storage::at(path_a).expect("a valid path"))
+        .mnemonic(fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
         .build()
         .await
         .expect("an instance opens on a fresh directory");
@@ -1051,7 +1065,7 @@ async fn recovery_restores_a_wallet_with_history() {
         .lightning()
         .expect("devimint runs a lightning module");
     let funded = fund(&lightning_a, 200_000).await;
-    let mnemonic = sdk_a.export_mnemonic();
+    let mnemonic = sdk_a.export_mnemonic().unwrap();
 
     assert_eq!(
         sdk_a.recovery_status(&id).await.expect("readable"),
@@ -1507,6 +1521,7 @@ async fn extensions_follow_the_client_through_a_recovery() {
             backend: std::sync::Arc::new(MintBackend::of(&devimint.shape)),
             offered: offered_a.clone(),
         }))
+        .mnemonic(fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
         .build()
         .await
         .expect("an instance opens on a fresh directory");
@@ -1521,7 +1536,7 @@ async fn extensions_follow_the_client_through_a_recovery() {
         vec![true],
         "multisig is offered by the time the joined client is announced"
     );
-    let mnemonic = sdk_a.export_mnemonic();
+    let mnemonic = sdk_a.export_mnemonic().unwrap();
 
     // The application lets go of every handle without shutting down. The work still holds the
     // client, yet it ends, and the location opens again.
@@ -1626,6 +1641,7 @@ async fn recovery_locks_the_federation_while_it_runs() {
     let path_a = storage_a.path().to_str().expect("a utf-8 path");
     let sdk_a = Sdk::builder()
         .storage(Storage::at(path_a).expect("a valid path"))
+        .mnemonic(fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
         .build()
         .await
         .expect("an instance opens on a fresh directory");
@@ -1635,7 +1651,7 @@ async fn recovery_locks_the_federation_while_it_runs() {
         .lightning()
         .expect("devimint runs a lightning module");
     let funded = fund(&lightning_a, 200_000).await;
-    let mnemonic = sdk_a.export_mnemonic();
+    let mnemonic = sdk_a.export_mnemonic().unwrap();
     sdk_a.shutdown().await.expect("the instance shuts down");
     drop(lightning_a);
     drop(federation_a);
@@ -1754,6 +1770,7 @@ async fn federation_metadata_persists_across_restart() {
     let (id, config_meta, consensus_meta, merged) = {
         let sdk = Sdk::builder()
             .storage(Storage::at(&path).expect("a valid path"))
+            .mnemonic(fedimint_sdk::Mnemonic::generate().expect("a test mnemonic"))
             .build()
             .await
             .expect("an instance opens");
@@ -2779,4 +2796,137 @@ async fn activity_row(
         .into_iter()
         .find(|item| item.operation_id == id)
         .expect("the send has a history row")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn example_restore_refuses_matching_words_on_a_previously_joined_federation() {
+    let devimint = devimint!();
+    if devimint.shape == "mixed" {
+        return;
+    }
+    let invite = devimint.invite.parse().expect("a valid invite");
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().to_str().expect("a UTF-8 path");
+    let words = fedimint_sdk::Mnemonic::generate().expect("test words");
+    let sdk = Sdk::builder()
+        .storage(Storage::at(path).unwrap())
+        .mnemonic(words.clone())
+        .build()
+        .await
+        .unwrap();
+    let joined = sdk.join(&invite).await.expect("normal Join");
+    let id = joined.id();
+    assert!(sdk.recovery_status(&id).await.unwrap().is_none());
+    sdk.shutdown().await.unwrap();
+    drop(joined);
+    drop(sdk);
+
+    // Explicit Restore validates the matching words without changing durable setup state.
+    let marker = dir.path().join("example-restore-intent");
+    let restore =
+        example_common::build_with_setup(path, Ok("restore".into()), || Ok(words.clone()))
+            .await
+            .expect("matching words");
+    let error = example_common::open(&restore, &devimint.invite)
+        .await
+        .expect_err("a normal Join must not masquerade as recovery");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("separate storage location"));
+    restore.shutdown().await.unwrap();
+    drop(restore);
+
+    // No manual marker cleanup: rejection must leave ordinary reopen working directly.
+    assert!(
+        !marker.exists(),
+        "rejected Restore must not persist new intent"
+    );
+    let ordinary = example_common::build(path).await.unwrap();
+    assert_eq!(
+        example_common::open(&ordinary, &devimint.invite)
+            .await
+            .unwrap()
+            .id(),
+        id
+    );
+    ordinary.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn example_restore_of_b_preserves_normal_reopen_of_a_after_restart() {
+    let devimint = devimint!();
+    if devimint.shape == "mixed" {
+        return;
+    }
+    let Some(peer_file) = std::env::var_os("FM_SDK_PEER_INVITE_FILE") else {
+        assert!(
+            std::env::var_os("FM_SDK_REQUIRE_DEVIMINT").is_none(),
+            "the CI runner must provide two real federations"
+        );
+        eprintln!("skipping: run scripts/run-sdk-integration-tests.sh for two federations");
+        return;
+    };
+    let invite_a = std::fs::read_to_string(peer_file).expect("private peer invite file");
+    let invite_a = invite_a.trim();
+    let a: fedimint_sdk::InviteCode = invite_a.parse().expect("peer invite parses");
+    let b: fedimint_sdk::InviteCode = devimint.invite.parse().expect("fixture invite parses");
+    assert_ne!(
+        a.federation_id(),
+        b.federation_id(),
+        "independent federations"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let words = fedimint_sdk::Mnemonic::generate().unwrap();
+    let sdk = Sdk::builder()
+        .storage(Storage::at(path).unwrap())
+        .mnemonic(words.clone())
+        .build()
+        .await
+        .unwrap();
+    let joined_a = sdk.join(&a).await.expect("normal Join of A");
+    assert!(
+        sdk.recovery_status(&a.federation_id())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sdk.shutdown().await.unwrap();
+    drop(joined_a);
+    drop(sdk);
+
+    let restoring = example_common::build_with_setup(path, Ok("restore".into()), || Ok(words))
+        .await
+        .unwrap();
+    let recovered_b = example_common::open(&restoring, &devimint.invite)
+        .await
+        .expect("B recovers successfully");
+    assert!(
+        !dir.path().join("example-restore-intent").exists(),
+        "an additional federation must not change initial wallet setup intent"
+    );
+    restoring.shutdown().await.unwrap();
+    drop(recovered_b);
+    drop(restoring);
+
+    let reopened = example_common::build(path).await.unwrap();
+    let normal_a = example_common::open(&reopened, invite_a)
+        .await
+        .expect("A reopens normally");
+    let resumed_b = example_common::open(&reopened, &devimint.invite)
+        .await
+        .expect("B resumes its own recovery record");
+    assert_eq!(normal_a.id(), a.federation_id());
+    assert_eq!(resumed_b.id(), b.federation_id());
+    assert!(
+        reopened
+            .recovery_status(&a.federation_id())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        reopened.recovery_status(&b.federation_id()).await.unwrap(),
+        Some(fedimint_sdk::RecoveryState::Done)
+    ));
+    reopened.shutdown().await.unwrap();
 }

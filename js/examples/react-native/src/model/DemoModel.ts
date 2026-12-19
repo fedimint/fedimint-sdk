@@ -37,6 +37,9 @@ import {
 import { describe, isAbort, reason, sdkError } from './errors'
 import {
   beginReplace,
+  backupPending,
+  rememberBackup,
+  completeBackup,
   finishReplace,
   hasStoredWallet,
   moveLegacyWallet,
@@ -205,12 +208,7 @@ interface DemoState {
   walletOrigin?: WalletOrigin
   /** Whether Join recovers rather than joins plainly; see `recoversOnJoin` in storage. */
   recoversOnJoin: boolean
-  /**
-   * Set once Back up and Verify are behind a newly created wallet. Not persisted: a wallet
-   * reopened later is `reopened`, not `created`, so the backup step is offered once. Kept here
-   * rather than in the root view, because on Android the JS runtime, and so the open wallet,
-   * outlives the activity: a relaunch after the back button remounts the root alone.
-   */
+  /** Back up and Verify are complete. An app-owned pending marker resumes an interrupted backup. */
   backedUp: boolean
   /**
    * Whether a replace is running. Cleared as it ends, before its sheet is told to close: the
@@ -531,6 +529,19 @@ export class DemoModel {
       } catch (error) {
         if (this.mayBeHeld(error)) throw stillClosing()
       }
+      if (session && !session.sdk.hasMnemonic()) {
+        // A location that now opens seedless needs setup, not a directory replacement.
+        try {
+          await completeBackup()
+          await session.sdk.setMnemonic(Mnemonic.fromWords(words))
+        } catch (error) {
+          await this.release(session).catch(() => {})
+          throw error
+        }
+        await this.adoptOrClose(session, 'restored')
+        this.set({ restoringStuck: false, reopenFailure: undefined })
+        return true
+      }
       if (session) {
         try {
           await this.adoptOrClose(session, 'reopened')
@@ -584,19 +595,36 @@ export class DemoModel {
     this.run('wallet', async (signal) => {
       try {
         const words = this.state.restoreWords.split(/\s+/).filter(Boolean)
-        // Read before the open, which is what fills an empty directory.
-        const origin: WalletOrigin =
-          words.length > 0
-            ? 'restored'
-            : (await hasStoredWallet())
-              ? 'reopened'
-              : 'created'
-        const session = words.length
-          ? await openSdk({ dataDir: await prepareDataDir(), mnemonic: words })
-          : await this.openDataDir()
+        // A directory is only a hint. Keep a seedless session for the explicit setup
+        // choice rather than creating words during a passive launch or reopening twice.
+        const session = this.session ?? (await this.openDataDir())
         if (signal.aborted) {
-          await this.release(session).catch(() => {})
+          if (session !== this.session)
+            await this.release(session).catch(() => {})
           return 'superseded by a newer open'
+        }
+        this.session = session
+        const seeded = session.sdk.hasMnemonic()
+        if (atLaunch && !seeded) {
+          this.set({ hasSdk: false, reopenFailure: undefined, reopenTries: 0 })
+          return 'choose Create or Restore'
+        }
+        const origin: WalletOrigin = words.length
+          ? 'restored'
+          : seeded
+            ? 'reopened'
+            : 'created'
+        if (words.length) {
+          const mnemonic = Mnemonic.fromWords(words)
+          // Validate seeded storage before changing app-owned setup metadata.
+          if (seeded) await session.sdk.setMnemonic(mnemonic)
+          await completeBackup()
+          if (!seeded) await session.sdk.setMnemonic(mnemonic)
+        } else if (!seeded) {
+          // Record the unfinished backup before committing a new seed. A restart must
+          // return to verification even if the app closes before adopt() completes.
+          await rememberBackup()
+          await session.sdk.setMnemonic(Mnemonic.generate())
         }
         await this.adoptOrClose(session, origin)
         return words.length
@@ -633,10 +661,13 @@ export class DemoModel {
 
   /** Makes an opened session the wallet: its origin, its statuses, and the federation used last. */
   private async adopt(session: SdkSession, origin: WalletOrigin) {
+    if (!session.sdk.hasMnemonic())
+      throw new Error('Choose Create or Restore first')
     // It opened, so no earlier session holds the directory any more.
     this.releaseFailed = false
     this.session = session
     this.lastFederationId = await readLastFederationId()
+    if (await backupPending()) origin = 'created'
     this.set({
       walletOrigin: origin,
       // A new phrase is always shown, whatever an earlier wallet left here.
@@ -948,7 +979,11 @@ export class DemoModel {
 
   /** Back up and Verify are done for the wallet just created. */
   markBackedUp() {
-    this.set({ backedUp: true })
+    this.run('wallet', async () => {
+      await completeBackup()
+      this.set({ backedUp: true })
+      return 'backup verified'
+    })
   }
 
   /** Hides the phrase, and drops a reveal still waiting on authentication. */
