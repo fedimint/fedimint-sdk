@@ -1,6 +1,6 @@
 //! The two tables behind an activity row: which bucket a state lands in, and which figures a
 //! details record yields. A facade behind a feature of its own keeps its entries next to it, as
-//! `multisig::activity` does.
+//! `multispend::activity` does.
 
 use crate::operation::Driver;
 use crate::{

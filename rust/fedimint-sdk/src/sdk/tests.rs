@@ -20,10 +20,7 @@ fn builder_debug_redacts_the_mnemonic() {
     let mnemonic = PHRASE.parse::<Mnemonic>().expect("a valid phrase");
     let rendered = format!("{:?}", Sdk::builder().mnemonic(mnemonic));
     assert!(!rendered.contains("abandon"));
-    #[cfg(not(feature = "extension-api"))]
     let expected = "SdkBuilder { storage: None, mnemonic: Some(<redacted>) }";
-    #[cfg(feature = "extension-api")]
-    let expected = "SdkBuilder { storage: None, mnemonic: Some(<redacted>), extensions: 0 }";
     assert_eq!(rendered, expected);
 }
 

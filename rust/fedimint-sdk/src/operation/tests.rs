@@ -287,12 +287,12 @@ const KNOWN_KINDS: &[OperationKind] = &[
     OperationKind::OnchainSend,
     OperationKind::OnchainReceive,
     OperationKind::Recovery,
-    #[cfg(feature = "multisig")]
-    OperationKind::MultisigDeposit,
-    #[cfg(feature = "multisig")]
-    OperationKind::MultisigTransfer,
-    #[cfg(feature = "multisig")]
-    OperationKind::MultisigSweep,
+    #[cfg(feature = "fedi-stability-pool")]
+    OperationKind::MultispendDeposit,
+    #[cfg(feature = "fedi-stability-pool")]
+    OperationKind::MultispendTransfer,
+    #[cfg(feature = "fedi-stability-pool")]
+    OperationKind::MultispendSweep,
 ];
 
 /// A raw record carrying the given tag and schema version.
@@ -322,14 +322,14 @@ fn every_known_kind_has_an_accessor() {
     let _: fn(&AnyOperation) -> Option<Operation<OnchainReceiveState>> =
         AnyOperation::as_onchain_receive;
     let _: fn(&AnyOperation) -> Option<Operation<RecoveryState>> = AnyOperation::as_recovery;
-    #[cfg(feature = "multisig")]
+    #[cfg(feature = "fedi-stability-pool")]
     {
-        let _: fn(&AnyOperation) -> Option<Operation<MultisigDepositState>> =
-            AnyOperation::as_multisig_deposit;
-        let _: fn(&AnyOperation) -> Option<Operation<MultisigTransferState>> =
-            AnyOperation::as_multisig_transfer;
-        let _: fn(&AnyOperation) -> Option<Operation<MultisigSweepState>> =
-            AnyOperation::as_multisig_sweep;
+        let _: fn(&AnyOperation) -> Option<Operation<MultispendDepositState>> =
+            AnyOperation::as_multispend_deposit;
+        let _: fn(&AnyOperation) -> Option<Operation<MultispendTransferState>> =
+            AnyOperation::as_multispend_transfer;
+        let _: fn(&AnyOperation) -> Option<Operation<MultispendSweepState>> =
+            AnyOperation::as_multispend_sweep;
     }
     // And every one of them is a real kind, never the reading of one.
     for &kind in KNOWN_KINDS {

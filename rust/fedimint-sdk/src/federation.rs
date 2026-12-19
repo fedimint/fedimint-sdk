@@ -13,8 +13,6 @@ use fedimint_core::util::FmtCompact as _;
 use futures::StreamExt;
 
 use crate::db::{FederationRecord, StoredStatus};
-#[cfg(feature = "multisig")]
-use crate::multisig::MultisigBackend;
 use crate::operation::{Driver, Operation, OperationInner, OperationState, kinds};
 use crate::sdk::SdkInner;
 use crate::{
@@ -201,8 +199,8 @@ impl Federation {
     pub fn capabilities(&self) -> Capabilities {
         let stored = Capabilities::from(self.inner.record().capabilities);
         Capabilities {
-            #[cfg(feature = "multisig")]
-            multisig: self.inner.multisig_backend().is_some(),
+            #[cfg(feature = "fedi-stability-pool")]
+            fedi_stability_pool: self.inner.runs_stability_pool(),
             ..stored
         }
     }
@@ -246,20 +244,18 @@ impl Federation {
             .then(|| Onchain::new(self.inner.clone()))
     }
 
-    /// The multisig facade, or `None` if this build carries no module that
-    /// backs it or this federation does not run that module.
+    /// Fedi's stability pool on this federation, or `None` if it does not
+    /// run that module.
     ///
-    /// This crate defines the facade but ships no module behind it: a build
-    /// that carries one adds it through the `extension-api` feature. See
-    /// [`Federation::ecash`] for why this is an `Option`, and what a closed
-    /// federation's facade does. A federation that is not running answers
-    /// from the configuration it last came up with.
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    pub fn multisig(&self) -> Option<crate::Multisig> {
+    /// See [`Federation::ecash`] for why this is an `Option`, and what a
+    /// closed federation's facade does. A federation that is not running
+    /// answers from the configuration it last came up with.
+    #[cfg(feature = "fedi-stability-pool")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "fedi-stability-pool")))]
+    pub fn fedi_stability_pool(&self) -> Option<crate::FediStabilityPool> {
         self.inner
-            .multisig_backend()
-            .map(|backend| crate::Multisig::new(self.inner.clone(), backend))
+            .runs_stability_pool()
+            .then(|| crate::FediStabilityPool::new(self.inner.clone()))
     }
 
     /// Looks up an operation by id, whatever kind it is.
@@ -346,77 +342,6 @@ impl Federation {
     }
 }
 
-#[cfg(feature = "extension-api")]
-impl Federation {
-    /// The federation's running fedimint client, for an [`Extension`](crate::Extension) to reach
-    /// its own modules through.
-    ///
-    /// What this returns is a clone of the handle, not a lease on the federation: holding it does
-    /// not keep the federation open. When the SDK stops the client, on a close, an erase,
-    /// [`Sdk::shutdown`](crate::Sdk::shutdown) or a swap for a fresh client (see
-    /// [`Extension::client_started`](crate::Extension::client_started)), it tells the client's
-    /// tasks to stop and then waits a short while for every clone to be dropped. A clone still
-    /// held after that keeps the client from shutting down cleanly, and the close, erase or
-    /// shutdown then fails with [`Internal`](crate::ErrorCode::Internal), once the federation has
-    /// already stopped. So ask for a handle for each piece of work, drop it as soon as that work
-    /// is done, and give up any wait once the client's task group is told to shut down
-    /// (`client.task_group().make_handle().make_shutdown_rx()`). Work that holds the client for
-    /// longer belongs in what [`Extension::client_started`](crate::Extension::client_started)
-    /// returns, which the SDK stops with the client.
-    ///
-    /// # Errors
-    ///
-    /// [`FederationClosed`](crate::ErrorCode::FederationClosed) when the federation has no
-    /// client: it is closed, quarantined or erased, or the instance has been shut down. A
-    /// federation that is still [`Recovering`](crate::FederationStatus::Recovering) has one.
-    #[cfg_attr(docsrs, doc(cfg(feature = "extension-api")))]
-    pub async fn client(&self) -> Result<ClientHandleArc> {
-        Ok(self.inner.client(false).await?.handle())
-    }
-
-    /// Waits for the federation to be [`Running`](crate::FederationStatus::Running), which a
-    /// [`Recovering`](crate::FederationStatus::Recovering) one is once its recovery is done.
-    ///
-    /// For an extension's work on a recovering federation, which must not start operations until
-    /// then; see [`Extension::client_started`](crate::Extension::client_started).
-    ///
-    /// # Errors
-    ///
-    /// [`FederationClosed`](crate::ErrorCode::FederationClosed) when the federation is closed,
-    /// quarantined or erased first, or the instance is shut down or dropped.
-    #[cfg_attr(docsrs, doc(cfg(feature = "extension-api")))]
-    pub async fn await_running(&self) -> Result<()> {
-        let closed = || {
-            crate::Error::new(
-                crate::ErrorCode::FederationClosed,
-                "this federation stopped running",
-            )
-        };
-        // Every status change notifies this watch, not only one that opens or closes the
-        // federation. Subscribed before the status is read, so no change is missed in between.
-        let mut changes = self.inner.closed();
-        // Held weakly, as everything waiting on the instance is.
-        let mut instance = self
-            .inner
-            .sdk
-            .upgrade()
-            .ok_or_else(closed)?
-            .shutdown_watch();
-        loop {
-            match self.inner.status() {
-                FederationStatus::Running => return Ok(()),
-                FederationStatus::Recovering => {}
-                _ => return Err(closed()),
-            }
-            tokio::select! {
-                changed = changes.changed() => changed.map_err(|_| closed())?,
-                // Resolves on shutdown, and with an error once the instance is dropped.
-                _ = instance.wait_for(|shut| *shut) => return Err(closed()),
-            }
-        }
-    }
-}
-
 impl Federation {
     /// Wraps shared federation state in a handle.
     pub(crate) fn new(inner: Arc<FederationInner>) -> Federation {
@@ -445,10 +370,10 @@ pub struct Capabilities {
     pub lightning: bool,
     /// Whether [`Federation::onchain`] is available.
     pub onchain: bool,
-    /// Whether [`Federation::multisig`] is available.
-    #[cfg(feature = "multisig")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "multisig")))]
-    pub multisig: bool,
+    /// Whether [`Federation::fedi_stability_pool`] is available.
+    #[cfg(feature = "fedi-stability-pool")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "fedi-stability-pool")))]
+    pub fedi_stability_pool: bool,
 }
 
 /// One independent subscription to a federation's balance.
@@ -633,13 +558,16 @@ pub(crate) struct FederationInner {
     /// for it happen under this lock, so two lookups on it racing over two claims of one deposit
     /// can never both record it. A federation opened in this one's place has a lock of its own.
     deposit_records: tokio::sync::Mutex<()>,
-    /// The instance's multisig backend, when the configuration declared its module kind as this
-    /// federation last came up, and `None` until it has. Unlike the three capabilities on the
-    /// record, it depends on the build as well as on the configuration, so it is not stored. It
-    /// is kept here rather than looked up on the instance, so a handle that outlives the
-    /// instance answers the same.
-    #[cfg(all(feature = "extension-api", feature = "multisig"))]
-    multisig: std::sync::RwLock<Option<Arc<dyn MultisigBackend>>>,
+    /// Whether the configuration declared the stability pool's module kind as this federation
+    /// last came up, and `false` until it has. Not on the stored record, whose capabilities
+    /// predate the facade: read from the configuration the client keeps in the store, on every
+    /// bring-up.
+    #[cfg(feature = "fedi-stability-pool")]
+    runs_stability_pool: std::sync::RwLock<bool>,
+    /// The sweep of multispend payouts last started on this federation; see
+    /// [`SweepLock`](crate::fedi_stability_pool::multispend::SweepLock).
+    #[cfg(feature = "fedi-stability-pool")]
+    multispend_sweep: crate::fedi_stability_pool::multispend::SweepLock,
 }
 
 /// Which client instance, of however many a `FederationInner` sees installed over its life, a
@@ -656,10 +584,6 @@ pub(crate) struct FederationInner {
 struct SettleMarker {
     current: u64,
     running: Option<u64>,
-    /// The client identity the instance's extensions were last told about, so each client is
-    /// announced to them once; see [`FederationInner::tell_extensions`].
-    #[cfg(feature = "extension-api")]
-    told: Option<u64>,
 }
 
 /// Whether a record is the placeholder `FederationInner::backfill_at`'s no-backfiller branch
@@ -702,8 +626,10 @@ impl FederationInner {
             settle: std::sync::Mutex::new(SettleMarker::default()),
             reclaim_starts: tokio::sync::Mutex::new(()),
             deposit_records: tokio::sync::Mutex::new(()),
-            #[cfg(all(feature = "extension-api", feature = "multisig"))]
-            multisig: std::sync::RwLock::new(None),
+            #[cfg(feature = "fedi-stability-pool")]
+            runs_stability_pool: std::sync::RwLock::new(false),
+            #[cfg(feature = "fedi-stability-pool")]
+            multispend_sweep: crate::fedi_stability_pool::multispend::SweepLock::default(),
         }
     }
 
@@ -840,44 +766,44 @@ impl FederationInner {
             FederationStatus::Running | FederationStatus::Recovering
         );
         *write_lock(&self.status) = status;
-        // Notifies even when the federation stays open, which is how `Federation::await_running`
-        // learns that a recovery is done.
+        // Notifies even when the federation stays open, so a waiter on this watch learns that a
+        // recovery is done.
         self.closed.send_replace(!open);
     }
 
     /// Records the module kinds the configuration declares, read when the federation comes up,
-    /// and with them whether the instance's multisig backend serves it.
-    #[cfg(all(feature = "extension-api", feature = "multisig"))]
+    /// and with them whether it runs the stability pool.
+    #[cfg(feature = "fedi-stability-pool")]
     pub(crate) fn set_module_kinds(&self, kinds: &[String]) {
-        let backend = self
-            .sdk
-            .upgrade()
-            .and_then(|sdk| sdk.multisig.clone())
-            .filter(|backend| kinds.contains(&backend.module_kind()));
-        *write_lock(&self.multisig) = backend;
+        let runs = kinds
+            .iter()
+            .any(|kind| kind == crate::fedi_stability_pool::MODULE_KIND);
+        *write_lock(&self.runs_stability_pool) = runs;
     }
 
     /// Records the module kinds of the configuration the client keeps in the store, and with
-    /// them whether the instance's multisig backend serves this federation.
+    /// them whether this federation runs the stability pool.
     ///
     /// Read from the store rather than from a running client, so a federation that is not
     /// running answers from the configuration it last came up with.
-    #[cfg(all(feature = "extension-api", feature = "multisig"))]
+    #[cfg(feature = "fedi-stability-pool")]
     pub(crate) async fn read_module_kinds(&self) {
         if let Some(config) = fedimint_client::Client::get_config_from_db(&self.db).await {
             self.set_module_kinds(&crate::modules::module_kinds(&config));
         }
     }
 
-    /// The multisig backend that serves this federation, if this build has one and the
-    /// federation runs its module.
-    #[cfg(feature = "multisig")]
-    pub(crate) fn multisig_backend(&self) -> Option<Arc<dyn MultisigBackend>> {
-        #[cfg(feature = "extension-api")]
-        return read_lock(&self.multisig).clone();
-        // No backend is ever installed without the feature that installs one.
-        #[cfg(not(feature = "extension-api"))]
-        None
+    /// Whether this federation runs the stability pool, so that [`Federation::fedi_stability_pool`] is
+    /// there.
+    #[cfg(feature = "fedi-stability-pool")]
+    pub(crate) fn runs_stability_pool(&self) -> bool {
+        *read_lock(&self.runs_stability_pool)
+    }
+
+    /// The lock that keeps two sweeps of multispend payouts on this federation apart.
+    #[cfg(feature = "fedi-stability-pool")]
+    pub(crate) fn multispend_sweep(&self) -> &crate::fedi_stability_pool::multispend::SweepLock {
+        &self.multispend_sweep
     }
 
     /// The listing record for this federation.
@@ -1488,56 +1414,6 @@ impl FederationInner {
         settle.current += 1;
     }
 
-    /// Tells every extension of the instance about the client in place right now, unless they
-    /// were already told about that one.
-    ///
-    /// Called at the end of every bring-up and after every swap of the client, with the client
-    /// lock released, since the work an extension returns may ask for the client. A bring-up
-    /// whose recovery swaps the client before the bring-up ends reaches this twice for one
-    /// client, which is why the identity told about is remembered.
-    #[cfg(feature = "extension-api")]
-    pub(crate) async fn tell_extensions(self: &Arc<Self>) {
-        if !self.is_open() {
-            return;
-        }
-        let Some(sdk) = self.sdk.upgrade() else {
-            return;
-        };
-        // Taken under the client lock, so the identity marked told is the client's handed out.
-        let client = {
-            let Ok(guard) = self.client(false).await else {
-                return;
-            };
-            if !self.mark_told() {
-                return;
-            }
-            guard.handle()
-        };
-        // Whether `Federation::multisig` is there depends on the module kinds, which
-        // `reconcile_on_open` records too, but a recovery that ends while the federation comes
-        // up swaps the client and gets here first.
-        #[cfg(feature = "multisig")]
-        self.set_module_kinds(&crate::modules::module_kinds(&client.config().await));
-        let handle = Federation::new(self.clone());
-        for extension in &sdk.extensions {
-            let work = extension.client_started(&handle, &client);
-            let client_stop = client.task_group().make_handle().make_shutdown_rx();
-            run_extension_work(work, client_stop, sdk.shutdown_watch());
-        }
-    }
-
-    /// Whether the extensions are yet to be told about the client in place right now, marking it
-    /// told.
-    #[cfg(feature = "extension-api")]
-    fn mark_told(&self) -> bool {
-        let mut settle = self.lock_settle();
-        if settle.told == Some(settle.current) {
-            return false;
-        }
-        settle.told = Some(settle.current);
-        true
-    }
-
     /// Locks the settle marker, recovering from a poisoned lock the way the plain `RwLock`s on
     /// this type already do: a panic while it was held must not turn every later settle decision
     /// into a panic of its own, and the marker guards no invariant a half-written value could
@@ -1824,11 +1700,11 @@ pub(crate) async fn shutdown_client(mut client: ClientHandleArc) -> Result<()> {
 // rest of its history, and the per-id backfill in FederationInner::operation repairs whatever
 // this pass did not.
 pub(crate) async fn reconcile_on_open(federation: &Arc<FederationInner>) {
-    // First, so that what a module kind decides (whether `Federation::multisig` is there) is
-    // settled before anyone is told this federation came up. The bring-up just opened the client,
-    // which stored its configuration, so one that changed since the last run is the one read. A
-    // quarantined federation has one stored too.
-    #[cfg(all(feature = "extension-api", feature = "multisig"))]
+    // First, so that what a module kind decides (whether `Federation::fedi_stability_pool` is there) is
+    // settled as early as it can be. The bring-up just opened the client, which stored its
+    // configuration, so one that changed since the last run is the one read. A quarantined
+    // federation has one stored too.
+    #[cfg(feature = "fedi-stability-pool")]
     federation.read_module_kinds().await;
     // Every call site reaches this once `set_status` has already run, including the branch
     // `Sdk::restore` takes when opening the client itself failed: that federation is
@@ -1858,11 +1734,6 @@ pub(crate) async fn reconcile_on_open(federation: &Arc<FederationInner>) {
             "could not record the on-chain deposits this federation's wallet found",
         );
     }
-    // Told last, so an extension picking up its own work on a client this bring-up kept finds
-    // the SDK's records repaired. A client that a recovery already swapped in on the way here was
-    // told about by that swap, before this pass, and is not told about again.
-    #[cfg(feature = "extension-api")]
-    federation.tell_extensions().await;
 }
 
 // `FederationInner` gets no `Drop`. Dropping the last `Sdk` clone outside a tokio runtime must not
@@ -1977,36 +1848,6 @@ pub(crate) fn read_lock<T>(lock: &std::sync::RwLock<T>) -> std::sync::RwLockRead
 pub(crate) fn write_lock<T>(lock: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Runs an extension's work on a client until it ends, `client_stop` fires, or the instance is shut
-/// down or dropped, whichever comes first.
-///
-/// `client_stop` is the client's own task-group shutdown token, which a close, a swap and
-/// `Sdk::shutdown` all fire before asking for the handle back, and `instance` is the instance's
-/// shutdown watch, so the instance is held weakly. Its going away ends the work for the reason
-/// the recovery watcher gives: an application that lets go of every handle without shutting down
-/// must get its storage back, and the work may be holding the client, and with it the store.
-///
-/// The work runs on a task of its own rather than on the client's task group because it may hold
-/// the client's last handle. Dropping that handle shuts the client down by joining every task of
-/// the group, and a task of the group doing it would wait on itself.
-#[cfg(feature = "extension-api")]
-fn run_extension_work<S>(
-    work: fedimint_core::util::BoxFuture<'static, ()>,
-    client_stop: S,
-    mut instance: tokio::sync::watch::Receiver<bool>,
-) where
-    S: Future<Output = ()> + MaybeSend + 'static,
-{
-    fedimint_core::task::spawn("sdk-extension-work", async move {
-        tokio::select! {
-            () = work => {}
-            () = client_stop => {}
-            // Resolves on shutdown, and with an error once the instance is dropped.
-            _ = instance.wait_for(|shut| *shut) => {}
-        }
-    });
 }
 
 /// Where one balance subscription has got to.

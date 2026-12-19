@@ -2,52 +2,55 @@ use super::*;
 use crate::{Amount, Timestamp};
 
 #[test]
-fn multisig_states_land_in_their_documented_buckets() {
+fn multispend_states_land_in_their_documented_buckets() {
     let failed = || String::from("refused");
     assert_eq!(
-        MultisigDepositState::Accepted.bucket(),
-        ActivityStatus::Pending
-    );
-    assert_eq!(MultisigDepositState::Done.bucket(), ActivityStatus::Success);
-    assert_eq!(
-        MultisigDepositState::Failed { reason: failed() }.bucket(),
-        ActivityStatus::Failed
-    );
-    assert_eq!(
-        MultisigTransferState::Created.bucket(),
+        MultispendDepositState::Accepted.bucket(),
         ActivityStatus::Pending
     );
     assert_eq!(
-        MultisigTransferState::Done.bucket(),
+        MultispendDepositState::Done.bucket(),
         ActivityStatus::Success
     );
     assert_eq!(
-        MultisigTransferState::Failed { reason: failed() }.bucket(),
+        MultispendDepositState::Failed { reason: failed() }.bucket(),
         ActivityStatus::Failed
     );
     assert_eq!(
-        MultisigSweepState::Accepted.bucket(),
+        MultispendTransferState::Created.bucket(),
         ActivityStatus::Pending
     );
     assert_eq!(
-        MultisigSweepState::Done {
+        MultispendTransferState::Done.bucket(),
+        ActivityStatus::Success
+    );
+    assert_eq!(
+        MultispendTransferState::Failed { reason: failed() }.bucket(),
+        ActivityStatus::Failed
+    );
+    assert_eq!(
+        MultispendSweepState::Accepted.bucket(),
+        ActivityStatus::Pending
+    );
+    assert_eq!(
+        MultispendSweepState::Done {
             amount: Amount::from_msats(1)
         }
         .bucket(),
         ActivityStatus::Success
     );
     assert_eq!(
-        MultisigSweepState::Failed { reason: failed() }.bucket(),
+        MultispendSweepState::Failed { reason: failed() }.bucket(),
         ActivityStatus::Failed
     );
 }
 
 #[test]
-fn multisig_details_yield_what_moved_this_balance_and_which_way() {
+fn multispend_details_yield_what_moved_this_balance_and_which_way() {
     let account_id = "ab".repeat(32).parse().expect("a valid id");
     let created_at = Timestamp::from_epoch_millis(1_700_000_000_000);
 
-    let deposit = MultisigDepositDetails {
+    let deposit = MultispendDepositDetails {
         account_id,
         amount: Amount::from_msats(10_000),
         created_at,
@@ -62,11 +65,9 @@ fn multisig_details_yield_what_moved_this_balance_and_which_way() {
     );
 
     // A payout moves value between two accounts, neither of them this balance.
-    let btc = MultisigTransferDetails {
+    let btc = MultispendTransferDetails {
         account_id,
-        amount: MultisigAmount::Btc {
-            amount: Amount::from_msats(4_000),
-        },
+        amount: Amount::from_msats(4_000),
         created_at,
     };
     assert_eq!(
@@ -77,16 +78,8 @@ fn multisig_details_yield_what_moved_this_balance_and_which_way() {
             direction: None,
         }
     );
-    let fiat = MultisigTransferDetails {
-        amount: MultisigAmount::Fiat {
-            minor_units: 100,
-            currency: "USD".to_owned(),
-        },
-        ..btc
-    };
-    assert_eq!(fiat.figures(), Figures::NONE);
 
-    let sweep = MultisigSweepDetails {
+    let sweep = MultispendSweepDetails {
         amount: Some(Amount::from_msats(4_000)),
         created_at,
     };
@@ -98,7 +91,7 @@ fn multisig_details_yield_what_moved_this_balance_and_which_way() {
             direction: Some(Direction::Incoming),
         }
     );
-    let running = MultisigSweepDetails {
+    let running = MultispendSweepDetails {
         amount: None,
         ..sweep
     };

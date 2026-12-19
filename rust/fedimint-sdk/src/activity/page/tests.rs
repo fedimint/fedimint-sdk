@@ -462,16 +462,16 @@ async fn a_record_of_an_unknown_kind_is_listed_without_numbers() {
     assert!(finished.is_final);
 }
 
-/// What a build with the multisig facade records for a deposit, a payout and a sweep, each
+/// What a build with the multispend facade records for a deposit, a payout and a sweep, each
 /// ended, spelled out rather than encoded by the facade, which a build without it lacks.
-fn multisig_records() -> [(u8, OperationRecord); 4] {
+fn multispend_records() -> [(u8, OperationRecord); 4] {
     let account = "aa".repeat(32);
     let module = "multi_sig_stability_pool";
     [
         (
             1,
             record(
-                "multisig_deposit",
+                "multispend_deposit",
                 module,
                 1,
                 serde_json::json!({
@@ -486,14 +486,12 @@ fn multisig_records() -> [(u8, OperationRecord); 4] {
         (
             2,
             record(
-                "multisig_transfer",
+                "multispend_transfer",
                 module,
                 2,
                 serde_json::json!({
                     "account_id": account,
-                    "denomination": 0,
-                    "value": 200_000,
-                    "currency": "",
+                    "amount_msats": 200_000,
                     "created_at_epoch_ms": 2,
                 })
                 .to_string(),
@@ -503,7 +501,7 @@ fn multisig_records() -> [(u8, OperationRecord); 4] {
         (
             3,
             record(
-                "multisig_sweep",
+                "multispend_sweep",
                 module,
                 3,
                 serde_json::json!({ "amount_msats": 200_000, "created_at_epoch_ms": 3 })
@@ -514,7 +512,7 @@ fn multisig_records() -> [(u8, OperationRecord); 4] {
         (
             4,
             record(
-                "multisig_sweep",
+                "multispend_sweep",
                 module,
                 4,
                 serde_json::json!({ "amount_msats": null, "created_at_epoch_ms": 4 }).to_string(),
@@ -524,17 +522,17 @@ fn multisig_records() -> [(u8, OperationRecord); 4] {
     ]
 }
 
-#[cfg(not(feature = "multisig"))]
+#[cfg(not(feature = "fedi-stability-pool"))]
 #[tokio::test(flavor = "multi_thread")]
-async fn multisig_records_are_unknown_and_kept_without_the_feature() {
+async fn multispend_records_are_unknown_and_kept_without_the_feature() {
     let db = federation_namespace(&in_memory_root(), [1u8; 32]);
     let federation = FederationInner::detached(db.clone(), true);
-    for (n, record) in multisig_records() {
+    for (n, record) in multispend_records() {
         write(&db, id_bytes(n), record).await;
     }
 
     let activity = page(&federation, None, 10).await.expect("a page");
-    for (n, record) in multisig_records() {
+    for (n, record) in multispend_records() {
         let row = activity
             .items
             .iter()
@@ -554,12 +552,12 @@ async fn multisig_records_are_unknown_and_kept_without_the_feature() {
     }
 }
 
-#[cfg(feature = "multisig")]
+#[cfg(feature = "fedi-stability-pool")]
 #[tokio::test(flavor = "multi_thread")]
-async fn multisig_records_read_back_as_their_kinds() {
+async fn multispend_records_read_back_as_their_kinds() {
     let db = federation_namespace(&in_memory_root(), [1u8; 32]);
     let federation = FederationInner::detached(db.clone(), true);
-    for (n, record) in multisig_records() {
+    for (n, record) in multispend_records() {
         write(&db, id_bytes(n), record).await;
     }
 
@@ -571,18 +569,18 @@ async fn multisig_records_read_back_as_their_kinds() {
             .find(|item| item.operation_id == opid(n))
             .expect("listed")
     };
-    assert_eq!(row(1).kind, OperationKind::MultisigDeposit);
+    assert_eq!(row(1).kind, OperationKind::MultispendDeposit);
     assert_eq!(row(1).status, ActivityStatus::Success);
     assert_eq!(row(1).amount, Some(Amount::from_msats(300_000)));
     assert_eq!(row(1).direction, Some(Direction::Outgoing));
-    assert_eq!(row(2).kind, OperationKind::MultisigTransfer);
+    assert_eq!(row(2).kind, OperationKind::MultispendTransfer);
     assert_eq!(row(2).status, ActivityStatus::Success);
     assert_eq!(row(2).amount, Some(Amount::from_msats(200_000)));
-    assert_eq!(row(3).kind, OperationKind::MultisigSweep);
+    assert_eq!(row(3).kind, OperationKind::MultispendSweep);
     assert_eq!(row(3).status, ActivityStatus::Success);
     assert_eq!(row(3).amount, Some(Amount::from_msats(200_000)));
     assert_eq!(row(3).direction, Some(Direction::Incoming));
-    assert_eq!(row(4).kind, OperationKind::MultisigSweep);
+    assert_eq!(row(4).kind, OperationKind::MultispendSweep);
     assert_eq!(row(4).status, ActivityStatus::Failed);
     assert_eq!(row(4).amount, None);
 }
