@@ -81,7 +81,10 @@ needs to act on next (an invoice, an address, some notes, an operation id), then
   into the federation and withdrawing it back out.
 
 The data directory is created if it does not exist and is meant to be reused across runs: the
-first run generates a seed and joins the federation, and every later run over the same directory
+first interactive run asks Create or Restore before attaching the federation. For non-terminal
+automation explicitly select `FM_SDK_EXAMPLE_SETUP=create`; first Restore requires a no-echo
+terminal and is not a piped-input automation path. Once its seed and Restore marker exist,
+`FM_SDK_EXAMPLE_SETUP=restore` resumes without asking for words again. Every later run over the same directory
 reopens it, which is how a send finds the balance an earlier receive brought in, and how an
 operation id a previous run printed can be picked up again by a later one. Run one by hand
 against any federation you already have an invite code for, for example:
@@ -114,3 +117,9 @@ scripts/run-sdk-examples.sh v2 shell
 ```
 
 The default and recommended shape is `v2`.
+
+`Sdk::set_mnemonic` commits and publishes independently once initialization starts.
+Cancelling or dropping its await does not guarantee the seed write was cancelled.
+Retry with the same mnemonic (idempotent), or shut down and reopen to load the stored
+seed. A cancelled await, or `has_mnemonic()` still false while initialization runs,
+is not proof that storage is empty; do not generate different words on that basis.

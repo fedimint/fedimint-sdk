@@ -298,6 +298,9 @@ jobs:
       - name: 'Test'
         run: cargo test --locked
 
+      - name: 'Test interrupted example Restore setup'
+        run: cargo test --locked --example walkthrough common::tests
+
       - name: 'Test the async-compat runtime invariant'
         # Only meaningful under `--features uniffi`, which the step above does
         # not enable. Losing async-compat's `multi-thread` feature does not

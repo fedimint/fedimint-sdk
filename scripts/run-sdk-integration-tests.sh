@@ -94,7 +94,7 @@ for ((i=1; i<=MAX_RETRIES; i++)); do
   export TMPDIR="$FM_TEST_DIR"
 
   rc=0
-  devimint wasm-test-setup --exec "${cargo_test[@]}" "$@" || rc=$?
+  devimint wasm-test-setup --exec "$repo_root/scripts/run-sdk-integration-inner.sh" "$@" || rc=$?
   if [ "$rc" -eq 0 ]; then
     echo "Tests passed on attempt $i"
     exit 0

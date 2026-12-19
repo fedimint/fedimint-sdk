@@ -26,6 +26,11 @@
 //! generations is rejected outright rather than merely mishandled. The wrapper stands up three
 //! shapes for that reason, and reports which one it built in `FM_SDK_SHAPE`.
 
+// Exercise the runnable examples against the same live federation as the SDK tests.
+#[allow(dead_code)]
+#[path = "../examples/common/mod.rs"]
+mod example_common;
+
 use std::io::{Read, Write};
 
 use fedimint_sdk::{ErrorCode, ErrorDetails, Sdk, Storage};
@@ -2791,4 +2796,137 @@ async fn activity_row(
         .into_iter()
         .find(|item| item.operation_id == id)
         .expect("the send has a history row")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn example_restore_refuses_matching_words_on_a_previously_joined_federation() {
+    let devimint = devimint!();
+    if devimint.shape == "mixed" {
+        return;
+    }
+    let invite = devimint.invite.parse().expect("a valid invite");
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().to_str().expect("a UTF-8 path");
+    let words = fedimint_sdk::Mnemonic::generate().expect("test words");
+    let sdk = Sdk::builder()
+        .storage(Storage::at(path).unwrap())
+        .mnemonic(words.clone())
+        .build()
+        .await
+        .unwrap();
+    let joined = sdk.join(&invite).await.expect("normal Join");
+    let id = joined.id();
+    assert!(sdk.recovery_status(&id).await.unwrap().is_none());
+    sdk.shutdown().await.unwrap();
+    drop(joined);
+    drop(sdk);
+
+    // Explicit Restore validates the matching words without changing durable setup state.
+    let marker = dir.path().join("example-restore-intent");
+    let restore =
+        example_common::build_with_setup(path, Ok("restore".into()), || Ok(words.clone()))
+            .await
+            .expect("matching words");
+    let error = example_common::open(&restore, &devimint.invite)
+        .await
+        .expect_err("a normal Join must not masquerade as recovery");
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert!(error.message.contains("separate storage location"));
+    restore.shutdown().await.unwrap();
+    drop(restore);
+
+    // No manual marker cleanup: rejection must leave ordinary reopen working directly.
+    assert!(
+        !marker.exists(),
+        "rejected Restore must not persist new intent"
+    );
+    let ordinary = example_common::build(path).await.unwrap();
+    assert_eq!(
+        example_common::open(&ordinary, &devimint.invite)
+            .await
+            .unwrap()
+            .id(),
+        id
+    );
+    ordinary.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn example_restore_of_b_preserves_normal_reopen_of_a_after_restart() {
+    let devimint = devimint!();
+    if devimint.shape == "mixed" {
+        return;
+    }
+    let Some(peer_file) = std::env::var_os("FM_SDK_PEER_INVITE_FILE") else {
+        assert!(
+            std::env::var_os("FM_SDK_REQUIRE_DEVIMINT").is_none(),
+            "the CI runner must provide two real federations"
+        );
+        eprintln!("skipping: run scripts/run-sdk-integration-tests.sh for two federations");
+        return;
+    };
+    let invite_a = std::fs::read_to_string(peer_file).expect("private peer invite file");
+    let invite_a = invite_a.trim();
+    let a: fedimint_sdk::InviteCode = invite_a.parse().expect("peer invite parses");
+    let b: fedimint_sdk::InviteCode = devimint.invite.parse().expect("fixture invite parses");
+    assert_ne!(
+        a.federation_id(),
+        b.federation_id(),
+        "independent federations"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let words = fedimint_sdk::Mnemonic::generate().unwrap();
+    let sdk = Sdk::builder()
+        .storage(Storage::at(path).unwrap())
+        .mnemonic(words.clone())
+        .build()
+        .await
+        .unwrap();
+    let joined_a = sdk.join(&a).await.expect("normal Join of A");
+    assert!(
+        sdk.recovery_status(&a.federation_id())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sdk.shutdown().await.unwrap();
+    drop(joined_a);
+    drop(sdk);
+
+    let restoring = example_common::build_with_setup(path, Ok("restore".into()), || Ok(words))
+        .await
+        .unwrap();
+    let recovered_b = example_common::open(&restoring, &devimint.invite)
+        .await
+        .expect("B recovers successfully");
+    assert!(
+        !dir.path().join("example-restore-intent").exists(),
+        "an additional federation must not change initial wallet setup intent"
+    );
+    restoring.shutdown().await.unwrap();
+    drop(recovered_b);
+    drop(restoring);
+
+    let reopened = example_common::build(path).await.unwrap();
+    let normal_a = example_common::open(&reopened, invite_a)
+        .await
+        .expect("A reopens normally");
+    let resumed_b = example_common::open(&reopened, &devimint.invite)
+        .await
+        .expect("B resumes its own recovery record");
+    assert_eq!(normal_a.id(), a.federation_id());
+    assert_eq!(resumed_b.id(), b.federation_id());
+    assert!(
+        reopened
+            .recovery_status(&a.federation_id())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        reopened.recovery_status(&b.federation_id()).await.unwrap(),
+        Some(fedimint_sdk::RecoveryState::Done)
+    ));
+    reopened.shutdown().await.unwrap();
 }
