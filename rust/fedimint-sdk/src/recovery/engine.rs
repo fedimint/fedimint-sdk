@@ -304,6 +304,13 @@ pub(crate) async fn complete(
     attempt: UpstreamOperationId,
 ) {
     let _lifecycle = sdk.lifecycle.lock().await;
+    // `Sdk::shutdown` acquires `lifecycle` before flipping `shutdown_tx` and closing storage.
+    // Holding `_lifecycle` after seeing `false` guarantees the store cannot close underneath
+    // `read_attempt_record` or `finish`; checking `!federation.is_open()` also skips a federation
+    // closed or erased while this waited for the mutex.
+    if sdk.is_shut_down() || !federation.is_open() {
+        return;
+    }
     if read_attempt_record(federation, attempt)
         .await
         .is_some_and(|record| record.final_state.is_some())
@@ -452,15 +459,17 @@ async fn conclude_settle(
     attempt: UpstreamOperationId,
 ) {
     let _lifecycle = sdk.lifecycle.lock().await;
+    // Check before reading storage: `Sdk::shutdown` takes `lifecycle` before flipping
+    // `shutdown_tx` and closing storage, so checking here prevents parking in
+    // `ClaimedStore::begin_transaction` while holding `_lifecycle`. A federation that is not open
+    // or is open on a client this settle was not watching is likewise no longer ours to conclude.
+    if sdk.is_shut_down() || !federation.is_open() || !federation.is_current_client(identity) {
+        return;
+    }
     let Some(record) = read_attempt_record(federation, attempt).await else {
         return;
     };
     if record.final_state.is_some() {
-        return;
-    }
-    // Not open, or open on a client this settle was not watching: whatever replaced or closed
-    // it since owns the attempt's fate now.
-    if !federation.is_open() || !federation.is_current_client(identity) {
         return;
     }
     // The lock is released only once `Done` is durable. Releasing it over a record that still
@@ -504,18 +513,25 @@ async fn record_attempt_failed(
     attempt: UpstreamOperationId,
     reason: String,
 ) {
-    let Some(record) = read_attempt_record(federation, attempt).await else {
-        return;
-    };
-    match write_final_state(
-        federation,
-        attempt,
-        record,
-        RecoveryState::Failed { reason },
-    )
-    .await
-    {
-        Ok(()) => federation.bump_recovery(),
+    let outcome = federation
+        .until_shut_down(async {
+            let Some(record) = read_attempt_record(federation, attempt).await else {
+                return Ok(());
+            };
+            write_final_state(
+                federation,
+                attempt,
+                record,
+                RecoveryState::Failed { reason },
+            )
+            .await?;
+            federation.bump_recovery();
+            Ok(())
+        })
+        .await;
+    match outcome {
+        Ok(()) => {}
+        Err(err) if err.code == crate::ErrorCode::FederationClosed => {}
         Err(err) => tracing::warn!(
             target: "fedimint_sdk",
             federation = %federation.id,
