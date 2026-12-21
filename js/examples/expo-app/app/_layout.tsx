@@ -23,11 +23,14 @@ function LaunchScreen({
   failure,
   retry,
   restore,
+  openKept,
   choose,
 }: {
   failure?: string
   retry: () => void
   restore?: () => void
+  /** Set while a stored wallet will not open and another is kept. */
+  openKept?: () => void
   /** Set while two wallets wait for the owner to pick one: `legacy` for the previous version's. */
   choose?: (legacy: boolean) => void
 }) {
@@ -61,6 +64,13 @@ function LaunchScreen({
             {failure}
           </Text>
           <Button title="Try again" kind="primaryOnDark" onPress={retry} />
+          {openKept && (
+            <Button
+              title="Open the other wallet"
+              kind="secondaryOnDark"
+              onPress={openKept}
+            />
+          )}
           {restore && (
             <>
               <Button
@@ -121,6 +131,12 @@ export default function RootLayout() {
     [launch],
   )
 
+  const openKept = useCallback(() => {
+    model.openKeptWallet().then((switched) => {
+      if (switched) launch()
+    })
+  }, [launch])
+
   useEffect(() => {
     // On Android the back button remounts the root while the JS runtime and its open wallet
     // carry on: opening that wallet again would be refused as storage in use. A Restore up over
@@ -159,6 +175,13 @@ export default function RootLayout() {
             state.reopenFailure !== undefined &&
             state.reopenTries >= 2
               ? () => model.startStuckRestore()
+              : undefined
+          }
+          openKept={
+            state.replaceLeftOver === undefined &&
+            state.reopenFailure !== undefined &&
+            state.keptWallets.length > 0
+              ? openKept
               : undefined
           }
           choose={state.twoWallets ? choose : undefined}

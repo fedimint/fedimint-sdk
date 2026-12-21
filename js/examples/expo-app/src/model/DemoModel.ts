@@ -531,7 +531,10 @@ export class DemoModel {
       throw new Error(leftOverText(error))
     }
     try {
-      this.set({ twoWallets: await moveLegacyWallet() })
+      this.set({
+        twoWallets: await moveLegacyWallet(),
+        keptWallets: await keptWallets(),
+      })
     } catch (error) {
       throw new Error(
         `Couldn't set up your wallet from the previous version: ${reason(error)}`,
@@ -542,15 +545,52 @@ export class DemoModel {
 
   /**
    * Opens the wallet the owner chose of the two the launch found, the other staying kept; the
-   * launch then runs again, and undoes a switch cut short.
+   * launch then runs again.
    */
   async chooseWallet(legacy: boolean) {
     const kept = this.state.twoWallets
-    // A second tap waits for the first: a launch meanwhile would undo the switch midway.
     if (kept === undefined) return this.choosing
     this.set({ twoWallets: undefined })
-    this.choosing = legacy ? switchStored(kept).then(() => {}) : undefined
-    await this.choosing
+    if (legacy) await this.switchStored(kept)
+  }
+
+  /**
+   * Opens the newest kept wallet in place of the stored one that will not open, which is kept in
+   * its turn rather than deleted by a Restore. Resolves whether it did; the launch then runs again.
+   */
+  async openKeptWallet(): Promise<boolean> {
+    const kept = this.state.keptWallets[0]
+    if (kept === undefined) return false
+    try {
+      await this.switchStored(kept)
+      return true
+    } catch (error) {
+      if (this.state.replaceLeftOver === undefined)
+        this.failReopen(
+          `Couldn't switch to the other wallet: ${describe(error)}`,
+        )
+      return false
+    }
+  }
+
+  /**
+   * Switch wallet with none open. One that fails is undone at once: a later replace would delete
+   * the old wallet as an earlier one's leftover. A second call waits for the first, as a launch
+   * meanwhile would undo it midway.
+   */
+  private switchStored(kept: number): Promise<void> {
+    this.choosing ??= (async () => {
+      try {
+        await this.ensureReleased()
+        await switchStored(kept)
+      } catch (error) {
+        await this.putBack()
+        throw error
+      } finally {
+        this.choosing = undefined
+      }
+    })()
+    return this.choosing
   }
   private choosing?: Promise<void>
 
