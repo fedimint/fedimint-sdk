@@ -726,6 +726,18 @@ impl Sdk {
         }
 
         let record = existing.record();
+        // A build without the v1 modules cannot run a v1 federation. It is refused before the
+        // recovery record below is repaired, so a build with them finds it as it was, and it is
+        // quarantined as a failed `start` would leave it.
+        #[cfg(not(feature = "v1-modules"))]
+        if record.generation == Some(1) {
+            let err = crate::modules::no_v1_modules();
+            existing.set_status(FederationStatus::Quarantined {
+                diagnostic: err.clone().into(),
+            });
+            self.inner.announce(&existing);
+            return Err(err);
+        }
         // Read from records alone, before `start` invokes the underlying open: a `Failed`
         // attempt is replaced and a missing operation record is repaired here, so the open
         // below always runs under a durable, current attempt. Its own failure quarantines
@@ -931,6 +943,17 @@ impl Sdk {
     /// state durably. Only then is eligibility evaluated, so nothing can
     /// start new work on a federation that is already retired.
     ///
+    // Rust callers only: the bindings carry this documentation, and the generated bindings must
+    // not change with the crate's features.
+    #[cfg_attr(
+        not(feature = "uniffi"),
+        doc = "In a build without the `v1-modules` feature, a federation that runs the v1 \
+               modules and is not already [`Forgetting`](FederationStatus::Forgetting) is \
+               refused before this phase with \
+               [`UnsupportedFederation`](crate::ErrorCode::UnsupportedFederation): it is not \
+               retired, it keeps its status, and nothing that is stored changes.",
+        doc = ""
+    )]
     /// # 2. Refuse unless it is safe, leaving the data intact
     ///
     /// The call then refuses unless all of the following hold:
@@ -1033,6 +1056,13 @@ impl Sdk {
     /// retryable either way; and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) after
     /// shutdown. Never [`Recovering`](crate::ErrorCode::Recovering).
+    #[cfg_attr(
+        not(feature = "uniffi"),
+        doc = "",
+        doc = "[`UnsupportedFederation`](crate::ErrorCode::UnsupportedFederation), in a build \
+               without the `v1-modules` feature, for a federation that runs the v1 modules and \
+               is not already [`Forgetting`](FederationStatus::Forgetting): see phase 1."
+    )]
     pub async fn forget_federation(&self, id: &FederationId) -> Result<()> {
         let _lifecycle = self.inner.lifecycle.lock().await;
         self.inner.alive()?;
@@ -1041,6 +1071,18 @@ impl Sdk {
             // An id with no local state is not an error.
             return Ok(());
         };
+
+        // A build without the v1 modules has no client that can read a v1 federation's balance
+        // and operations, so the guards below could not see its ecash, and it is not forgotten.
+        // It is refused before anything is stopped or written, so a build with them finds it as
+        // it was. An erase that is committed already is finished.
+        #[cfg(not(feature = "v1-modules"))]
+        {
+            let record = federation.record();
+            if record.generation == Some(1) && record.status != StoredStatus::Forgetting {
+                return Err(crate::modules::no_v1_modules());
+            }
+        }
 
         // Phase 1: retire it first, so nothing can start new work on a federation that is
         // already on its way out. Taking the write lock waits for the calls already in flight,
@@ -2240,6 +2282,11 @@ impl SdkInner {
         // the underlying open, and its own failure quarantines exactly as a failed `start` does:
         // both are folded into the one `?`-chain below.
         let outcome: Result<()> = async {
+            // As in `Sdk::reopen_federation`: refused before the recovery record is repaired.
+            #[cfg(not(feature = "v1-modules"))]
+            if record.generation == Some(1) {
+                return Err(crate::modules::no_v1_modules());
+            }
             let attempt = crate::recovery::engine::prepare_open(self, &federation).await?;
             let (client, revalidated, new_config_meta) =
                 self.start(id, &record, config_meta.clone()).await?;
@@ -2287,6 +2334,12 @@ impl SdkInner {
         record: &FederationRecord,
         current_meta: BTreeMap<String, String>,
     ) -> Result<(ClientHandleArc, FederationRecord, BTreeMap<String, String>)> {
+        // A build without the v1 modules cannot run a federation it joined with them. It is
+        // refused before its client state is opened, or wiped and joined again.
+        #[cfg(not(feature = "v1-modules"))]
+        if record.generation == Some(1) {
+            return Err(crate::modules::no_v1_modules());
+        }
         let (client, opened) = if record.status == StoredStatus::Joining {
             crate::db::wipe_federation(&self.db, id).await?;
             let client = match crate::db::read_recovery(&self.db, id).await? {

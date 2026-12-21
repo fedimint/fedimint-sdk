@@ -79,7 +79,8 @@ die() {
 run_example() {
   local name="$1" log="$2"
   shift 2
-  cargo run --locked --example "$name" -- "$@" 2>&1 | tee "$log" || die "$name"
+  cargo run --locked ${FM_SDK_EXAMPLE_FEATURES:+--features "$FM_SDK_EXAMPLE_FEATURES"} \
+    --example "$name" -- "$@" 2>&1 | tee "$log" || die "$name"
 }
 
 # Runs <name>'s cargo binary in the background with the remaining arguments, its combined
@@ -92,7 +93,8 @@ run_example() {
 start_example() {
   local name="$1" log="$2"
   shift 2
-  cargo run --locked --example "$name" -- "$@" >"$log" 2>&1 &
+  cargo run --locked ${FM_SDK_EXAMPLE_FEATURES:+--features "$FM_SDK_EXAMPLE_FEATURES"} \
+    --example "$name" -- "$@" >"$log" 2>&1 &
   pid=$!
 }
 
@@ -286,7 +288,7 @@ The federation is up, on shape ${FM_SDK_SHAPE:-v1}. In this shell:
   \$FM_SDK_INVITE_CODE   its invite code
   \$FM_SDK_WALLET_DIR    a fresh data directory (any other directory works too)
 
-  run an example:   cargo run --example lightning -- \\
+  run an example:   cargo run ${FM_SDK_EXAMPLE_FEATURES:+--features $FM_SDK_EXAMPLE_FEATURES }--example lightning -- \\
                       "\$FM_SDK_WALLET_DIR" "\$FM_SDK_INVITE_CODE" receive 100000
   pay an invoice:   faucet pay <invoice>
   get an invoice:   faucet invoice <msats>

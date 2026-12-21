@@ -4,12 +4,25 @@ use super::*;
 /// may appear in the `Debug` output of a record that carries it.
 const TOKEN: &str = "AgEEKioqKgBVAf0D6AGl3T66ytG8SL2HGO7VqNodaPkTI77yhIrE-i5vju1xDzF4_UrvBHzCNOaxEnCG8zzECLOYGHgdlSFHU2DeayBfMyjkkKbZnV4lU6RVMgfIvQ==";
 
+/// The notes the fixtures below carry: [`TOKEN`] where this build reads v1 notes, and an empty
+/// mintv2 token where it does not.
+fn fixture_notes() -> Notes {
+    use fedimint_core::config::FederationId;
+    use fedimint_mintv2_client::ECash;
+
+    if cfg!(feature = "v1-modules") {
+        TOKEN.parse().expect("a valid ecash token")
+    } else {
+        Notes::from_mintv2(ECash::new(FederationId::dummy(), vec![]))
+    }
+}
+
 /// A send whose request is rounded up: 750 msat requested, satisfied by 1000 msat of
 /// notes (the fixture token's real value, since a mint issues fixed denominations),
 /// with a fee on top.
 fn send_details() -> EcashSendDetails {
     EcashSendDetails {
-        notes: TOKEN.parse().expect("a valid ecash token"),
+        notes: fixture_notes(),
         requested_amount: Amount::from_msats(750),
         notes_value: Amount::from_msats(1_000),
         fee: Amount::from_msats(50),
@@ -21,7 +34,7 @@ fn send_details() -> EcashSendDetails {
 
 fn receive_details() -> EcashReceiveDetails {
     EcashReceiveDetails {
-        notes: Some(TOKEN.parse().expect("a valid ecash token")),
+        notes: Some(fixture_notes()),
         notes_value: Amount::from_msats(1_000),
         fee: Amount::from_msats(36),
         net_credit: Amount::from_msats(964),
@@ -91,7 +104,8 @@ fn ecash_receive_details_net_credit_is_notes_value_minus_fee() {
 #[test]
 fn ecash_send_details_debug_redacts_the_notes_but_keeps_the_numbers() {
     let rendered = format!("{:?}", send_details());
-    assert!(!rendered.contains(TOKEN), "{rendered}");
+    let notes = fixture_notes().to_string();
+    assert!(!rendered.contains(&notes), "{rendered}");
     assert!(rendered.contains("Notes(<redacted>)"), "{rendered}");
     // A details record exists to be rendered and logged, so everything
     // that is not the bearer token has to survive `Debug`.
@@ -102,7 +116,8 @@ fn ecash_send_details_debug_redacts_the_notes_but_keeps_the_numbers() {
 #[test]
 fn ecash_receive_details_debug_redacts_the_notes_but_keeps_the_numbers() {
     let rendered = format!("{:?}", receive_details());
-    assert!(!rendered.contains(TOKEN), "{rendered}");
+    let notes = fixture_notes().to_string();
+    assert!(!rendered.contains(&notes), "{rendered}");
     assert!(rendered.contains("Notes(<redacted>)"), "{rendered}");
     assert!(rendered.contains("964"), "{rendered}");
 }
@@ -201,6 +216,7 @@ fn ecash_quote_accessors() {
     );
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn map_send_state_correctly_maps_all_upstream_variants() {
     use fedimint_mint_client::SpendOOBState;
@@ -235,6 +251,7 @@ fn map_send_state_correctly_maps_all_upstream_variants() {
     );
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn map_receive_state_correctly_maps_all_upstream_variants() {
     use fedimint_mint_client::ReissueExternalNotesState;
@@ -784,6 +801,7 @@ fn send_fee_quote_shortfall_carries_none_of_the_mints_amounts() {
     assert_eq!(error.detail(), None);
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn spend_error_mapping() {
     use fedimint_client_module::error::InsufficientBalanceError;
@@ -831,6 +849,7 @@ fn spend_error_mapping() {
     );
 }
 
+#[cfg(feature = "v1-modules")]
 #[test]
 fn reissue_error_mapping() {
     use fedimint_core::config::FederationIdPrefix;

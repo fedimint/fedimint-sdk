@@ -4,13 +4,16 @@ use fedimint_core::core::OperationId;
 use fedimint_core::db::{Database, IDatabaseTransactionOpsCoreTyped as _};
 use fedimint_eventlog::{EventLogEntry, EventLogId};
 
-use super::{v1, v2};
+#[cfg(feature = "v1-modules")]
+use super::v1;
+use super::v2;
 
 /// A real regtest address, taken from `bitcoin`'s own test suite.
 pub(crate) const ADDRESS: &str = "bcrt1q2nfxmhd4n3c8834pj72xagvyr9gl57n5r94fsl";
 
 /// When the announcements these fixtures write were logged, in microseconds since the Unix
 /// epoch.
+#[cfg(feature = "v1-modules")]
 pub(crate) const LOGGED_AT: u64 = 1_700_000_000_000_000;
 
 pub(crate) fn txid(byte: u8) -> bitcoin::Txid {
@@ -45,6 +48,7 @@ pub(crate) async fn log(db: &Database, position: u64, entry: EventLogEntry) {
 
 /// Hands a v1 address out under `id` and announces a payment of 70 000 sat to it, made by
 /// `paid_by`, at `position` of the event log.
+#[cfg(feature = "v1-modules")]
 pub(crate) async fn a_paid_v1_address(
     db: &Database,
     id: OperationId,
