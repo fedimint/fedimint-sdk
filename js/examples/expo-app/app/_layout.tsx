@@ -23,15 +23,37 @@ function LaunchScreen({
   failure,
   retry,
   restore,
+  choose,
 }: {
   failure?: string
   retry: () => void
   restore?: () => void
+  /** Set while two wallets wait for the owner to pick one: `legacy` for the previous version's. */
+  choose?: (legacy: boolean) => void
 }) {
   return (
     <View style={styles.launch}>
       <FedimintLogoOnDark height={32} />
-      {failure === undefined ? (
+      {choose && failure === undefined ? (
+        <View style={styles.launchFailure}>
+          <Text selectable style={[Typeface.callout, styles.onDark]}>
+            Two wallets are on this device: this version's, and one from the
+            previous version of the app.{'\n\n'}Choose the one to open. The
+            other is kept on this device, out of iCloud backups, and Switch
+            wallet in the wallet's menu opens it later.
+          </Text>
+          <Button
+            title="Open this version's wallet"
+            kind="primaryOnDark"
+            onPress={() => choose(false)}
+          />
+          <Button
+            title="Open the previous version's"
+            kind="secondaryOnDark"
+            onPress={() => choose(true)}
+          />
+        </View>
+      ) : failure === undefined ? (
         <ActivityIndicator color="#FFFFFF" />
       ) : (
         <View style={styles.launchFailure}>
@@ -78,7 +100,7 @@ export default function RootLayout() {
     model.start().then(
       (stored) => {
         setReopening(stored)
-        if (!stored) return
+        if (!stored || model.getState().twoWallets) return
         // Never a phrase: on Android, words from a Restore abandoned before the back button
         // closed the app outlive the remount, and would turn this reopen into a restore.
         model.setRestoreWords('')
@@ -87,6 +109,17 @@ export default function RootLayout() {
       (error) => setLaunchFailure(reason(error)),
     )
   }, [])
+
+  const choose = useCallback(
+    (legacy: boolean) => {
+      // The spinner meanwhile, not onboarding: nothing is opening until the launch runs again.
+      setReopening(undefined)
+      model
+        .chooseWallet(legacy)
+        .then(launch, (error) => setLaunchFailure(reason(error)))
+    },
+    [launch],
+  )
 
   useEffect(() => {
     // On Android the back button remounts the root while the JS runtime and its open wallet
@@ -99,11 +132,11 @@ export default function RootLayout() {
 
   useEffect(() => {
     // An open from onboarding that a remount carried over, and that failed: back to onboarding.
-    if (!attaching && !state.hasSdk && reopening) setReopening(false)
-  }, [attaching, state.hasSdk, reopening])
+    if (!attaching && !state.hasSdk && reopening && !state.twoWallets)
+      setReopening(false)
+  }, [attaching, state.hasSdk, reopening, state.twoWallets])
 
-  const backingUp =
-    state.hasSdk && state.walletOrigin === 'created' && !state.backedUp
+  const backingUp = state.hasSdk && !state.backedUp
   // A stored wallet out of place or not opening: onboarding would only meet it.
   const stuck =
     state.replaceLeftOver ??
@@ -128,6 +161,7 @@ export default function RootLayout() {
               ? () => model.startStuckRestore()
               : undefined
           }
+          choose={state.twoWallets ? choose : undefined}
         />
       ) : (
         <Stack screenOptions={{ headerShown: false, animation: 'none' }}>

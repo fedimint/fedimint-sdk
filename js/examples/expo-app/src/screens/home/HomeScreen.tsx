@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { useFocusEffect } from '@react-navigation/native'
 import {
   ActivityIndicator,
+  Alert,
   Modal,
   Platform,
   Pressable,
@@ -89,6 +90,34 @@ export function HomeScreen({
       ? historyFailure
       : refreshFailure
 
+  /**
+   * Switch wallet: which kept wallet to open, by when it was kept. Android shows three buttons at
+   * most, so there, past two, they come one at a time.
+   */
+  const showSwitchWallet = (from = 0) => {
+    const paged =
+      Platform.OS === 'android' && state.keptWallets.length - from > 2
+    const shown = state.keptWallets.slice(from, paged ? from + 1 : undefined)
+    Alert.alert(
+      'Switch wallet?',
+      'This wallet is kept on this device, and Switch wallet opens it again. Anything it has under way carries on then.',
+      [
+        ...shown.map((kept) => ({
+          text: `Kept ${new Date(kept).toLocaleString()}`,
+          onPress: () => {
+            model.switchWallet(kept).then((failure) => {
+              if (failure) Alert.alert("Couldn't switch wallet", failure)
+            })
+          },
+        })),
+        ...(paged
+          ? [{ text: 'Older', onPress: () => showSwitchWallet(from + 1) }]
+          : []),
+        { text: 'Cancel', style: 'cancel' as const },
+      ],
+    )
+  }
+
   const rails = state.capabilities
     ? [
         state.capabilities.lightning ? 'LN' : undefined,
@@ -131,10 +160,21 @@ export function HomeScreen({
                   image: 'arrow.triangle.2.circlepath',
                   imageColor: '#000000',
                 },
+                ...(state.keptWallets.length > 0
+                  ? [
+                      {
+                        id: 'switch',
+                        title: 'Switch wallet',
+                        image: 'arrow.left.arrow.right',
+                        imageColor: '#000000',
+                      },
+                    ]
+                  : []),
               ]}
               onPressAction={({ nativeEvent }) => {
                 if (nativeEvent.event === 'phrase') showRecoveryPhrase()
                 if (nativeEvent.event === 'replace') showReplaceWallet()
+                if (nativeEvent.event === 'switch') showSwitchWallet()
               }}
             >
               <View accessible accessibilityLabel="More" hitSlop={10}>
@@ -381,6 +421,20 @@ export function HomeScreen({
               </Text>
               <Icon name="arrow.triangle.2.circlepath" color={Palette.ink} />
             </Pressable>
+            {state.keptWallets.length > 0 && (
+              <Pressable
+                style={styles.menuItem}
+                onPress={() => {
+                  setMenuOpen(false)
+                  showSwitchWallet()
+                }}
+              >
+                <Text style={[Typeface.body, { color: Palette.ink }]}>
+                  Switch wallet
+                </Text>
+                <Icon name="arrow.left.arrow.right" color={Palette.ink} />
+              </Pressable>
+            )}
           </View>
         </Pressable>
       </Modal>

@@ -47,10 +47,13 @@ export function RestoreScreen({
   const attaching = model.isAttaching
   const [words, setWords] = useState<string[]>(() => Array(12).fill(''))
   const [focused, setFocused] = useState<number>()
+  /** Why the last paste filled nothing: a phrase cut short could still pass as another wallet's. */
+  const [overflow, setOverflow] = useState<string>()
   const inputs = useRef<(TextInput | null)[]>([])
   const complete = words.every((word) => word.length > 0)
 
   const update = (next: string[]) => {
+    setOverflow(undefined)
     setWords(next)
     // Replacing hands its words over on the press: the open wallet's model keeps no copy.
     if (!replacing && !stuck) model.setRestoreWords(next.join(' '))
@@ -62,7 +65,8 @@ export function RestoreScreen({
 
   /**
    * One cell's text. A space or a paste moves on: whatever follows the first word spills into
-   * the next cells, so pasting the whole phrase into any cell fills the grid from there.
+   * the next cells, so pasting the whole phrase into any cell fills the grid from there. A paste
+   * with more words than fit from there fills nothing.
    */
   const type = (index: number, typed: string) => {
     const parts = typed.toLowerCase().split(/\s+/).filter(Boolean)
@@ -81,8 +85,21 @@ export function RestoreScreen({
     ) {
       next = resized(next, parts.length)
     }
+    const room = next.length - index
+    if (parts.length > room) {
+      // A space typed into a cell with no room after it stays there, for the phrase check to name.
+      if (typed.length - words[index].length <= 1) {
+        next[index] = typed.toLowerCase()
+        update(next)
+        return
+      }
+      setOverflow(
+        `That paste has ${parts.length} words, but only ${room} fit from word ${index + 1}, so nothing was filled in. Pick the phrase's length first, or paste it into word 1.`,
+      )
+      return
+    }
     parts.forEach((part, offset) => {
-      if (index + offset < next.length) next[index + offset] = part
+      next[index + offset] = part
     })
     update(next)
     const following = index + Math.max(parts.length, 1)
@@ -228,6 +245,7 @@ export function RestoreScreen({
           />
         )}
       />
+      <FailureText text={overflow} />
       {/* Wrong checksum, unknown word, or storage that already holds a different seed: the
           SDK's reason, shown where it can be fixed. */}
       {!attaching && (
