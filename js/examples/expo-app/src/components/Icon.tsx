@@ -3,6 +3,7 @@ import { SFSymbol, type SymbolWeight } from 'react-native-sfsymbols'
 import {
   Activity,
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   Banknote,
   Check,
@@ -56,6 +57,7 @@ const fallback = {
   'exclamationmark.triangle': TriangleAlert,
   'arrow.uturn.backward': Undo2,
   'arrow.triangle.2.circlepath': RefreshCw,
+  'arrow.left.arrow.right': ArrowLeftRight,
   xmark: X,
 } satisfies Record<string, LucideIcon>
 

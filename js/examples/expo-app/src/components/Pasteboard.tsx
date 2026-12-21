@@ -10,8 +10,9 @@ const bearerLifetime = 120
 
 /**
  * Copies `value` to the clipboard. A `bearer` value is money to whoever reads it (ecash notes),
- * so it goes through the app's native module, which keeps it off the user's other devices and
- * clears it after two minutes; on Android only once the app is open again, so best effort there.
+ * so it goes through the app's native module. On iOS that keeps it off the user's other devices
+ * and clears it after two minutes. On Android it is best effort: marked sensitive, and cleared only
+ * once the app is open again.
  * Invoices and addresses keep the plain copy: pasting them on another device is the point.
  */
 async function copy(value: string, bearer = false): Promise<void> {

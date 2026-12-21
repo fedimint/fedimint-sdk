@@ -36,14 +36,20 @@ import {
 } from '@fedimint/react-native'
 import { describe, isAbort, reason, sdkError } from './errors'
 import {
+  backupPending,
   beginReplace,
   finishReplace,
+  finishSwitch,
   hasStoredWallet,
+  keptWallets,
+  moveKeptIn,
   moveLegacyWallet,
   prepareDataDir,
   readLastFederationId,
   recoversOnJoin,
   replaceInterrupted,
+  setBackupPending,
+  switchStored,
   undoReplace,
   writeLastFederationId,
   type WalletOrigin,
@@ -202,7 +208,6 @@ interface DemoState {
 
   hasSdk: boolean
   hasFederation: boolean
-  walletOrigin?: WalletOrigin
   /** Whether Join recovers rather than joins plainly; see `recoversOnJoin` in storage. */
   recoversOnJoin: boolean
   /**
@@ -213,10 +218,17 @@ interface DemoState {
    */
   backedUp: boolean
   /**
-   * Whether a replace is running. Cleared as it ends, before its sheet is told to close: the
-   * sheet stays up for exactly this long, unlike for other attaches.
+   * Whether a replace or a switch is running. Cleared as it ends, before its sheet is told to
+   * close: the sheet stays up for exactly this long, unlike for other attaches.
    */
   replacing: boolean
+  /** When each wallet kept beside this one was kept, newest first, for Switch wallet. */
+  keptWallets: number[]
+  /**
+   * What the previous version's wallet was kept as, when the launch found it beside this one and
+   * waits for the owner to choose.
+   */
+  twoWallets?: number
   /**
    * Why a replace's old wallet could not be put back. While set, no wallet may be created or
    * restored: the next undo would delete it to put the old one back. Cleared as a launch starts.
@@ -261,6 +273,7 @@ const initialState: DemoState = {
   reopenTries: 0,
   restoringStuck: false,
   replacing: false,
+  keptWallets: [],
 }
 
 /** The pull cursor every generated `…Updates` object has. */
@@ -280,7 +293,7 @@ export function free(cursor: object | undefined) {
  * `forgetFederation` refuses to for one federation. `isFinal`, not the status: a row this SDK
  * cannot interpret is `Unknown` whether or not it has finished. A recovery does not count, as it
  * does not for `forgetFederation`: the phrase redoes it. A federation that is not open cannot be
- * read.
+ * read, so `replaceRefusal` asks the owner about it instead.
  */
 async function operationsInFlight(sdk: SdkLike): Promise<Set<OperationKind>> {
   const kinds = new Set<OperationKind>()
@@ -318,6 +331,40 @@ async function inFlightRefusal(sdk: SdkLike): Promise<string | undefined> {
   if (kinds.size === 0) return undefined
   const list = [...kinds].map((kind) => inFlightKinds[kind]).join('; ')
   return `Not yet: deleting this wallet now could lose ${list}. Replace it once that is done.`
+}
+
+/** The stored federations that are not open, whose unfinished payments cannot be read. */
+function unreadFederations(sdk: SdkLike): FederationInfo[] {
+  return sdk
+    .storedFederations()
+    .filter(
+      ({ status }) =>
+        status.tag === FederationStatus_Tags.Quarantined ||
+        status.tag === FederationStatus_Tags.Closed,
+    )
+}
+
+/**
+ * Whether the owner replaces the wallet without checking `unread`. Not a refusal: some quarantines
+ * never lift (a configuration the SDK refuses, say), and the demo cannot forget a federation.
+ */
+function confirmUnread(unread: FederationInfo[]): Promise<boolean> {
+  const names = unread.map(({ id, name }) => name ?? id).join(', ')
+  return new Promise((resolve) =>
+    Alert.alert(
+      'Replace without checking?',
+      `${names} cannot be checked for unfinished payments while not connected. Reconnect from Federations first if you can: anything unfinished there is lost with this wallet.`,
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        {
+          text: 'Replace anyway',
+          style: 'destructive',
+          onPress: () => resolve(true),
+        },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    ),
+  )
 }
 
 // A relaunch ends the process, and its hold with it.
@@ -484,14 +531,7 @@ export class DemoModel {
       throw new Error(leftOverText(error))
     }
     try {
-      if (await moveLegacyWallet())
-        Alert.alert(
-          'Two wallets on this device',
-          'A wallet from the previous version of this app was found beside the one in use. The ' +
-            'one in use stays open. The other was moved out of the iCloud-backed Documents ' +
-            'folder and kept on this device, unchanged. To use it instead, replace this wallet ' +
-            'with its recovery phrase.',
-        )
+      this.set({ twoWallets: await moveLegacyWallet() })
     } catch (error) {
       throw new Error(
         `Couldn't set up your wallet from the previous version: ${reason(error)}`,
@@ -499,6 +539,20 @@ export class DemoModel {
     }
     return hasStoredWallet()
   }
+
+  /**
+   * Opens the wallet the owner chose of the two the launch found, the other staying kept; the
+   * launch then runs again, and undoes a switch cut short.
+   */
+  async chooseWallet(legacy: boolean) {
+    const kept = this.state.twoWallets
+    // A second tap waits for the first: a launch meanwhile would undo the switch midway.
+    if (kept === undefined) return this.choosing
+    this.set({ twoWallets: undefined })
+    this.choosing = legacy ? switchStored(kept).then(() => {}) : undefined
+    await this.choosing
+  }
+  private choosing?: Promise<void>
 
   /** Opens Restore over a stored wallet that will not open, from the launch screen. */
   startStuckRestore() {
@@ -591,6 +645,7 @@ export class DemoModel {
             : (await hasStoredWallet())
               ? 'reopened'
               : 'created'
+        if (origin === 'created') await setBackupPending(true)
         const session = words.length
           ? await openSdk({ dataDir: await prepareDataDir(), mnemonic: words })
           : await this.openDataDir()
@@ -637,10 +692,14 @@ export class DemoModel {
     this.releaseFailed = false
     this.session = session
     this.lastFederationId = await readLastFederationId()
+    // A restored phrase is known already; a marker left by an earlier wallet is not its own.
+    if (origin === 'restored') await setBackupPending(false)
     this.set({
-      walletOrigin: origin,
-      // A new phrase is always shown, whatever an earlier wallet left here.
-      ...(origin === 'created' && { backedUp: false }),
+      keptWallets: await keptWallets(),
+      backedUp:
+        origin === 'reopened'
+          ? !(await backupPending())
+          : origin === 'restored',
       recoversOnJoin: await recoversOnJoin(origin),
     })
     this.followFederationStatuses(session.sdk)
@@ -747,20 +806,88 @@ export class DemoModel {
     })
   }
 
+  /**
+   * Opens kept wallet `kept` in place of the open one, which is kept in its turn. Nothing is
+   * deleted, so nothing unfinished is checked first: it carries on once switched back to. Resolves
+   * why it failed, if it did.
+   */
+  async switchWallet(kept: number): Promise<string | undefined> {
+    const session = this.session
+    if (!session || this.isSending || this.isAttaching || this.state.replacing)
+      return 'Something else is running. Try again once it ends.'
+    this.set({ replacing: true })
+    return new Promise((resolve) => {
+      this.attachStarted()
+      this.run('replace', async () => {
+        try {
+          try {
+            await this.closeWallet(session)
+          } catch (error) {
+            await this.reopenInPlace()
+            throw error
+          }
+          let switched: SdkSession | undefined
+          let keptAs: number
+          try {
+            await beginReplace(kept)
+            await moveKeptIn(kept)
+            switched = await this.openDataDir()
+            keptAs = await finishSwitch(kept)
+          } catch (error) {
+            if (switched) await this.release(switched).catch(() => {})
+            if (await this.putBack()) await this.reopenInPlace()
+            throw error
+          }
+          try {
+            await this.adopt(switched, 'reopened')
+          } catch (error) {
+            // Back to the wallet that was open: past Try again, the launch screen could only
+            // offer to restore over this one.
+            await this.closeWallet(switched).catch(() => {})
+            try {
+              await this.ensureReleased()
+              await switchStored(keptAs)
+            } catch {
+              if (!(await this.putBack())) {
+                resolve(describe(error))
+                return 'wallet switched, but it did not open'
+              }
+            }
+            await this.reopenInPlace()
+            resolve(describe(error))
+            return 'wallet switched back, as it did not open'
+          }
+          resolve(undefined)
+          return 'wallet switched'
+        } catch (error) {
+          resolve(describe(error))
+          throw error
+        } finally {
+          this.attachEnded()
+          this.set({ replacing: false })
+        }
+      })
+    })
+  }
+
   /** Why `words` may not replace the open wallet, or `undefined` once the owner has confirmed. */
   private async replaceRefusal(
     session: SdkSession,
     words: string[],
   ): Promise<string | undefined> {
+    let unread: FederationInfo[]
     try {
       session.Mnemonic.fromWords(words)
       if (session.sdk.exportMnemonic().words().join(' ') === words.join(' '))
         return "That's this wallet's own recovery phrase."
       const inFlight = await inFlightRefusal(session.sdk)
       if (inFlight) return inFlight
+      unread = unreadFederations(session.sdk)
     } catch (error) {
       return describe(error)
     }
+    if (unread.length > 0 && !(await confirmUnread(unread)))
+      return 'The wallet stays as it is.'
     const outcome = await authenticateOwner('Replace this wallet')
     if (outcome !== 'ok')
       return outcome === 'unavailable'
@@ -770,7 +897,10 @@ export class DemoModel {
     // watcher found included.
     if (this.session !== session || this.isSending || this.isAttaching)
       return 'Something else started while you confirmed. Try again once it ends.'
+    const confirmed = new Set(unread.map(({ id }) => id))
     try {
+      if (unreadFederations(session.sdk).some(({ id }) => !confirmed.has(id)))
+        return 'Another federation disconnected while you confirmed. Try again.'
       return await inFlightRefusal(session.sdk)
     } catch (error) {
       return describe(error)
@@ -946,8 +1076,9 @@ export class DemoModel {
     )
   }
 
-  /** Back up and Verify are done for the wallet just created. */
+  /** Back up and Verify are done for the wallet just created, or the owner put them off. */
   markBackedUp() {
+    setBackupPending(false)
     this.set({ backedUp: true })
   }
 
