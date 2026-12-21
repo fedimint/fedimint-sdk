@@ -777,6 +777,38 @@ async fn a_v1_federation_is_not_forgotten_by_a_build_without_the_v1_modules() {
 
 #[cfg(not(feature = "v1-modules"))]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_committed_v1_erase_is_finished_by_a_build_without_the_v1_modules() {
+    // The refusal above is for starting an erase. One that is committed already, say because a
+    // storage error stopped it half way, is owed and needs no client, so a retry finishes it
+    // without a restart.
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    plant_federation(
+        &sdk,
+        id,
+        Some(1),
+        crate::db::StoredStatus::Forgetting,
+        FederationStatus::Forgetting,
+    )
+    .await;
+
+    let public = crate::FederationId::from_upstream(id);
+    sdk.forget_federation(&public)
+        .await
+        .expect("the erase completes");
+    assert_eq!(sdk.federation_status(&public), None);
+    let on_disk = crate::db::read_federation(&sdk.inner().db, &id)
+        .await
+        .expect("the row reads");
+    assert!(on_disk.is_none());
+}
+
+#[cfg(not(feature = "v1-modules"))]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_v1_federation_is_quarantined_with_its_recovery_left_as_it_was() {
     // A recovery is repaired before its federation opens. A build without the v1 modules refuses
     // a v1 federation before that, at a restart and at a reopen, so a build with them finds the
