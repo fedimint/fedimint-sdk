@@ -1,14 +1,24 @@
 name: Pull Request
 on:
   pull_request:
-    # `labeled` lets the ci-ios label start the otherwise gated iOS build.
+    # `labeled` lets the ci-ios label start the otherwise gated iOS build, and the ci-web
+    # label the whole of Verify, browser tests included.
     types: [opened, reopened, synchronize, ready_for_review, labeled]
   push:
     branches: [main]
   workflow_dispatch:
+  # The merge queue's run: main plus the PRs queued ahead, tested before main
+  # moves. Branch protection's required checks (the Verify jobs and the iOS
+  # build) have to report here too, or the queue waits on them until it times
+  # out. Only those run: the queue waits for nothing else, and the rest run on
+  # the push to main that follows, as they always have. Verify runs in full
+  # there, the devimint-backed browser tests included, whatever the queued
+  # changes touched: it is the last gate before main moves.
+  merge_group:
+    types: [checks_requested]
 
 concurrency:
-  # Label events only need to consider the gated iOS lane. Give each one its own group so
+  # Label events only need to consider the gated lanes. Give each one its own group so
   # ordinary label churn cannot cancel a full verification run.
   group: ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.run_id || github.head_ref || github.run_id }}
   cancel-in-progress: true
@@ -37,6 +47,8 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_AFTER_SHA: ${{ github.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
 
@@ -84,6 +96,9 @@ jobs:
               fi
               diff_args=("$PUSH_BEFORE_SHA" "$PUSH_AFTER_SHA")
               ;;
+            merge_group)
+              diff_args=("$MERGE_GROUP_BASE_SHA" "$MERGE_GROUP_HEAD_SHA")
+              ;;
             *)
               enable_all
               emit_outputs
@@ -107,8 +122,9 @@ jobs:
               js/package.json|js/pnpm-lock.yaml|js/pnpm-workspace.yaml|js/.npmrc|js/tsconfig.base.json)
                 enable_all
                 ;;
-              # CI implementation changes must exercise all affected jobs.
-              .github/workflows/*|.github/actions/*)
+              # CI implementation changes must exercise all affected jobs. List every
+              # workflow this file calls with `uses:` (currently only verify.yml; see the `verify` job below).
+              .github/workflows/pull-request.yml|.github/workflows/verify.yml|.github/actions/*)
                 enable_all
                 ;;
               js/react-native/react-native/*|js/react-native/react-native-bindings/*|js/examples/react-native/*|js/examples/expo-app/*|scripts/generate-sdk-rn-bindings.sh|scripts/build-sdk-rn-ios.sh|Justfile)
@@ -123,7 +139,7 @@ jobs:
                 web=true
                 react_native=true
                 ;;
-              js/web/sdk-web/*|scripts/*)
+              js/web/*|scripts/*)
                 web=true
                 ;;
               nix/web-bindgen.nix|nix/ffi.nix|rust/ubrn/*)
@@ -146,17 +162,28 @@ jobs:
   verify:
     name: Verify
     needs: detect-changes
-    if: ${{ github.event.action != 'labeled' }}
+    # Every event but a label change, and the one label change that asks for it: adding
+    # `ci-web` to a pull request runs Verify in full, the devimint-backed browser tests
+    # included, on a pull request that did not touch the web domain.
+    if: ${{ github.event.action != 'labeled' || github.event.label.name == 'ci-web' }}
     uses: ./.github/workflows/verify.yml
     secrets: inherit
     with:
-      run_core: ${{ github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.web == 'true' }}
-      run_web: ${{ github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.web == 'true' }}
+      # A manual run, the merge queue and a pull request labelled `ci-web` run everything; any
+      # other pull request runs what it touched.
+      run_core: >-
+        ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'
+        || contains(github.event.pull_request.labels.*.name, 'ci-web')
+        || needs.detect-changes.outputs.web == 'true' }}
+      run_web: >-
+        ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'
+        || contains(github.event.pull_request.labels.*.name, 'ci-web')
+        || needs.detect-changes.outputs.web == 'true' }}
 
   test-react-native:
     name: Test React Native
     needs: detect-changes
-    if: ${{ github.event.action != 'labeled' && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.react-native == 'true') }}
+    if: ${{ github.event_name != 'merge_group' && github.event.action != 'labeled' && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.react-native == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -177,7 +204,7 @@ jobs:
   build-rn-android:
     name: Build RN Android
     needs: detect-changes
-    if: ${{ github.event.action != 'labeled' && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.react-native == 'true') }}
+    if: ${{ github.event_name != 'merge_group' && github.event.action != 'labeled' && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.react-native == 'true') }}
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 60
     steps:
@@ -191,8 +218,12 @@ jobs:
     name: Build RN iOS
     needs: detect-changes
     # macOS runners are the scarce and expensive lane, so pull requests only build iOS when asked
-    # to through the `ci-ios` label. Pushes to main and manual runs always build.
-    if: ${{ (github.event.action != 'labeled' || github.event.label.name == 'ci-ios') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-ios')) && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.react-native == 'true') }}
+    # to through the `ci-ios` label. The merge queue builds whenever the React Native lane changed,
+    # and manual runs always do. A push to main does not: the queue already built the commit that
+    # lands. A direct merge that bypassed the queue gets no iOS build, so run this workflow by
+    # hand on main after one. In the queue it runs alongside the Android chain, which usually
+    # takes longer, so it seldom adds to the wait.
+    if: ${{ github.event_name != 'push' && (github.event.action != 'labeled' || github.event.label.name == 'ci-ios') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-ios')) && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.react-native == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -207,7 +238,7 @@ jobs:
   integration-test-sdk:
     name: 'Integration test SDK (${{ matrix.shape }})'
     needs: detect-changes
-    if: ${{ github.event.action != 'labeled' && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.rust-sdk == 'true') }}
+    if: ${{ github.event_name != 'merge_group' && github.event.action != 'labeled' && (github.event_name == 'workflow_dispatch' || needs.detect-changes.outputs.rust-sdk == 'true') }}
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 45
     # Non-blocking on day one: let the suite build a track record before
@@ -249,7 +280,7 @@ jobs:
 
       - name: 'Upload devimint logs'
         if: ${{ !cancelled() && steps.run-tests.outcome == 'failure' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: devimint-logs-${{ matrix.shape }}-${{ github.run_id }}
           path: |

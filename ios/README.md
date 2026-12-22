@@ -370,8 +370,8 @@ IOS_TARGETS="aarch64-apple-darwin" just build-ios-lib   # host slice only
 ```
 
 That one slice is enough for `swift test`, which runs on macOS and needs no
-simulator. CI ([`swift-sdk.yaml`](../.github/workflows/swift-sdk.yaml)) uses the
-same knob: two targets on a pull request, all four on `main`.
+simulator. CI ([`swift-sdk.yaml`](../.github/workflows/swift-sdk.yaml)) does not
+narrow it: pull requests and the merge queue build all four.
 
 A narrowed build produces a narrowed XCFramework — it does **not** keep slices
 from an earlier run. That is deliberate: `build-ios-lib.sh` records the triples
@@ -425,8 +425,23 @@ ios/
 ├── Tests/FedimintSdkTests/           offline tests: no federation, no network
 └── Demo/
     ├── project.yml                   XcodeGen spec (committed)
+    ├── Info.plist
     ├── FedimintDemoApp.swift
-    ├── ContentView.swift             every facade, one screen
+    ├── ContentView.swift             picks onboarding, reopen or the wallet
+    ├── DemoModel.swift               every SDK call the screens make
+    ├── Views/
+    │   ├── Theme/                    colours, type, spacing
+    │   ├── Components/               buttons, cards, rows, seed grid, QR
+    │   ├── Onboarding/               welcome, back up, verify, restore
+    │   ├── Home/
+    │   ├── Activity/                 history and operation detail
+    │   ├── Send/                     quote, review, result
+    │   ├── Receive/
+    │   ├── Federations/              join, detail, recovery
+    │   └── MainView.swift            the three tabs
+    ├── Resources/
+    │   ├── Fonts/                    Geist and Geist Mono, OFL.txt
+    │   └── Assets.xcassets/          Fedimint logo and mark
     └── FedimintDemo.xcodeproj/       generated, gitignored
 ```
 
@@ -445,5 +460,6 @@ Not wired up yet. [`swift-sdk.yaml`](../.github/workflows/swift-sdk.yaml) builds
 the XCFramework, runs the tests and compiles the demo — it does not publish.
 Shipping this as a versioned SPM package means hosting the XCFramework as a
 release asset and switching `Package.swift`'s `binaryTarget` from `path:` to
-`url:`/`checksum:`; `Version.swift`'s `fedimintSdkVersion` names the version for
-whenever that happens.
+`url:`/`checksum:`; `Version.swift`'s `fedimintSdkVersion`, which
+`scripts/sdk-version.sh set` writes together with the crate's version, names the
+version for whenever that happens.

@@ -69,7 +69,6 @@ just build-android-apk                       # `.#android`: native lib, Kotlin, 
 
 nix develop .#android-tests
 pnpm --dir js install                        # first time only
-bash scripts/e2e-android/setup-and-start-appium.sh   # one-time per shell: installs/starts Appium
 FM_SDK_SHAPE=v2 bash scripts/setup_test_shell.sh bash scripts/e2e-android/run-android-e2e.sh
 ```
 
@@ -103,7 +102,7 @@ The federation runs one generation of the mint, wallet and lightning modules. `F
 picks it, and `scripts/setup_test_shell.sh` turns it into the `FM_ENABLE_MODULE_*` flags devimint
 starts fedimintd with (through `scripts/devimint-modules.sh`, which the Rust integration tests'
 `scripts/devimint-shape.sh` shares, so a shape means the same modules everywhere). It defaults to
-`v1`, which is what the browser package's tests (`js/web/sdk-web`) run through the same script.
+`v1`, which is what the browser package's tests (`js/web/web-sdk`) run through the same script.
 
 | shape   | modules                      | Android E2E | CI (`android-e2e.yml` matrix) |
 | ------- | ---------------------------- | ----------- | ----------------------------- |
@@ -117,6 +116,13 @@ module generations by design, so there is no successful payment to test there.
 Capabilities read the same on both generations, so `federation` checks the module kinds
 `preview` reports against the shape, and fails if any of the other generation's are present.
 
+Overlapping `v1` and `v2` runs on the same host are supported: AVD names (`fedimint-e2e-v1` vs
+`fedimint-e2e-v2`), Appium ports, UiAutomator2 system ports, and log directories are isolated
+per shape. Concurrent runs of the same shape (e.g. two `v1` runs) remain unsupported because
+they collide on the shared host `adb` server and the same AVD name. When running overlapping
+shapes interactively, choose distinct devices or let the script pick its default shape-specific
+AVDs.
+
 ## The tests
 
 Listed in the order `all` runs them; each also runs on its own, with the fixtures in
@@ -129,7 +135,7 @@ Listed in the order `all` runs them; each also runs on its own, with the fixture
 | `federation`       | the join: regtest, all three capabilities, the module kinds of this shape and none of the other, an empty balance                                                                                                                                                                                            |
 | `lightning`        | lightning in: the faucet pays an app invoice and the live balance rises by at most the invoice                                                                                                                                                                                                               |
 | `mint`             | ecash out and back in: the debit is exactly the quoted notes + fee, the notes redeem (`Done`), and the send's own record is `ECASH_SEND` and not `CANCELED`                                                                                                                                                  |
-| `lightningSend`    | lightning out: quote → pay a faucet invoice; the payee's node reports it paid, the balance drops by exactly the quoted total, and on v2 the preimage hashes to the invoice's payment hash                                                                                                                    |
+| `lightningSend`    | lightning out: quote → pay a faucet invoice; the payee's node reports it paid, the balance drops by exactly the quoted total, and the preimage hashes to the invoice's payment hash                                                                                                                          |
 | `errors`           | `INVALID_INPUT` for bad notes, a bad invoice and a zero amount; `INSUFFICIENT_BALANCE` quoting an invoice over the balance, with Pay left disabled and no balance or history change                                                                                                                          |
 | `persistence`      | restart without clearing data: the same seed, the same federation (reattached on open), the same balance                                                                                                                                                                                                     |
 | `operationRestart` | an unpaid receive survives a restart: found again by id through `federation.operation`, still waiting, then followed to `Claimed` once paid                                                                                                                                                                  |
@@ -148,10 +154,6 @@ The tests assert what each generation documents rather than identical behaviour:
   reclaims only when the send is observed after its deadline. Neither has to report a redeemed
   send as `REDEEMED` straight away, so `mint` requires only that it is not `CANCELED` (the generated
   Kotlin enum constant the example app prints).
-- **Lightning send outcome on v1.** The v1 client cannot decode the success state
-  (fedimint/fedimint#8969), so `awaitFinal` ends in `INTERNAL` mentioning the preimage. `lightningSend`
-  accepts exactly that, and only on v1, and still requires the payee to report the invoice
-  paid and the exact debit.
 - **lnv2 gateway.** The lnv2 client picks a gateway at random, and only devimint's LND gateway is
   funded, so on v2 `run-android-e2e.sh` removes the other gateways from every guardian's lnv2
   list before the tests run. On v1 the SDK picks the cheapest gateway, which is LND (devimint sets
@@ -188,7 +190,7 @@ federation, and a matrix of devices or API levels (CI runs one `android-34` emul
 ## The federation
 
 `scripts/setup_test_shell.sh` is the same entry point the browser
-package's tests (`js/web/sdk-web`) run through (`js/package.json`'s
+package's tests (`js/web/web-sdk`) run through (`js/package.json`'s
 `test:setup`): it execs the run inside `devimint wasm-test-setup`, which
 stands up bitcoind, four guardians and two gateways, and exports their
 ports. Tests reach the faucet through `src/faucet/FaucetClient.ts` over

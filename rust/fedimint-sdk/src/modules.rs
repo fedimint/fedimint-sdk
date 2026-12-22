@@ -23,14 +23,62 @@ use crate::{
 /// up with.
 pub(crate) fn module_inits() -> ClientModuleInitRegistry {
     let mut inits = ModuleInitRegistry::new();
+    #[cfg(feature = "v1-modules")]
     inits.attach(fedimint_ln_client::LightningClientInit::default());
     inits.attach(fedimint_lnv2_client::LightningClientInit::default());
     inits.attach(fedimint_meta_client::MetaClientInit);
+    #[cfg(feature = "v1-modules")]
     inits.attach(fedimint_mint_client::MintClientInit);
     inits.attach(fedimint_mintv2_client::MintClientInit);
+    #[cfg(feature = "v1-modules")]
     inits.attach(fedimint_wallet_client::WalletClientInit::default());
     inits.attach(fedimint_walletv2_client::WalletClientInit);
     inits
+}
+
+/// [`module_inits`] with every module the extensions add, or the refusal that names a kind added
+/// twice.
+#[cfg(feature = "extension-api")]
+pub(crate) fn module_inits_with(
+    extensions: &[std::sync::Arc<dyn crate::Extension>],
+) -> Result<ClientModuleInitRegistry> {
+    let mut inits = module_inits();
+    for extension in extensions {
+        inits = with_new_kinds(&inits, extension.module_inits())?;
+    }
+    Ok(inits)
+}
+
+/// `inits` with each of `added`, or the refusal that names the first kind `inits` already has.
+///
+/// A new registry rather than `ModuleInitRegistry::attach` on this one, for two reasons:
+/// `attach` panics on a duplicate kind, which a release build turns into an abort, and it wants
+/// the init `Send + Sync`, which a `DynClientModuleInit` is not on wasm.
+#[cfg(feature = "extension-api")]
+fn with_new_kinds(
+    inits: &ClientModuleInitRegistry,
+    added: Vec<fedimint_client::module_init::DynClientModuleInit>,
+) -> Result<ClientModuleInitRegistry> {
+    use fedimint_client::module_init::DynClientModuleInit;
+    use fedimint_core::core::ModuleKind;
+    use fedimint_core::module::IDynCommonModuleInit;
+
+    fn kind_of(init: &DynClientModuleInit) -> ModuleKind {
+        AsRef::<dyn IDynCommonModuleInit + Send + Sync>::as_ref(init).module_kind()
+    }
+
+    let mut all: Vec<DynClientModuleInit> = inits.iter().map(|(_, init)| init.clone()).collect();
+    for init in added {
+        let kind = kind_of(&init);
+        if all.iter().any(|present| kind_of(present) == kind) {
+            return Err(Error::new(
+                ErrorCode::InvalidInput,
+                format!("an extension adds the module kind {kind}, which is already registered"),
+            ));
+        }
+        all.push(init);
+    }
+    Ok(ModuleInitRegistry::from(all))
 }
 
 /// The one connector registry an instance shares with every federation it opens.
@@ -63,6 +111,9 @@ pub(crate) fn generation_of(kind: &str) -> Option<u8> {
 /// The rule is federation-wide and covers every module, not only the facaded ones. A
 /// configuration carrying both generations is one this SDK cannot reason about completely, and it
 /// will not hold funds in one.
+///
+/// A build without the `v1-modules` feature also refuses an all-v1 configuration, whose modules it
+/// does not have.
 pub(crate) fn check_generation(kinds: &[String]) -> Result<Option<u8>> {
     let mut generations: Vec<(&str, u8)> = kinds
         .iter()
@@ -77,6 +128,10 @@ pub(crate) fn check_generation(kinds: &[String]) -> Result<Option<u8>> {
         .iter()
         .all(|(_, generation)| *generation == first)
     {
+        #[cfg(not(feature = "v1-modules"))]
+        if first == 1 {
+            return Err(no_v1_modules());
+        }
         return Ok(Some(first));
     }
 
@@ -96,6 +151,16 @@ pub(crate) fn check_generation(kinds: &[String]) -> Result<Option<u8>> {
     ))
 }
 
+/// The refusal of a federation that runs the v1 modules, in a build without them.
+#[cfg(not(feature = "v1-modules"))]
+pub(crate) fn no_v1_modules() -> Error {
+    Error::new(
+        ErrorCode::UnsupportedFederation,
+        "this federation runs v1 modules, and this build has none: it was built without the \
+         `v1-modules` feature",
+    )
+}
+
 /// What the SDK can do with a federation running `kinds`.
 ///
 /// Either generation of a family answers for that family: the facade is the same either way, only
@@ -106,6 +171,10 @@ pub(crate) fn capabilities_of(kinds: &[String]) -> Capabilities {
         ecash: has("mint") || has("mintv2"),
         lightning: has("ln") || has("lnv2"),
         onchain: has("wallet") || has("walletv2"),
+        // A multisig module is never one this crate ships; whether one serves this federation
+        // is `FederationInner::multisig_backend`'s answer, not the configuration's.
+        #[cfg(feature = "multisig")]
+        multisig: false,
     }
 }
 
@@ -165,6 +234,7 @@ pub(crate) fn network_of(
     // and the lightning modules are what is left when a federation has no wallet. Every one of
     // the four is read out of the same redecoded configuration by the same call.
     let mut candidates: Vec<(&str, fedimint_core::bitcoin::Network)> = Vec::new();
+    #[cfg(feature = "v1-modules")]
     if let Ok((_, wallet)) = decoded
         .get_first_module_by_kind::<fedimint_wallet_client::common::config::WalletClientConfig>(
             "wallet",
@@ -179,6 +249,7 @@ pub(crate) fn network_of(
     {
         candidates.push(("walletv2", wallet.network));
     }
+    #[cfg(feature = "v1-modules")]
     if let Ok((_, lightning)) = decoded
         .get_first_module_by_kind::<fedimint_ln_client::common::config::LightningClientConfig>("ln")
     {
@@ -259,143 +330,4 @@ fn from_bitcoin_network(network: fedimint_core::bitcoin::Network) -> Network {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn kinds(list: &[&str]) -> Vec<String> {
-        list.iter().map(|kind| (*kind).to_owned()).collect()
-    }
-
-    #[test]
-    fn an_all_v1_federation_is_generation_one() {
-        let found = check_generation(&kinds(&["ln", "meta", "mint", "wallet"]))
-            .expect("an all-v1 federation is accepted");
-        assert_eq!(found, Some(1));
-    }
-
-    #[test]
-    fn an_all_v2_federation_is_generation_two() {
-        let found = check_generation(&kinds(&["lnv2", "meta", "mintv2", "walletv2"]))
-            .expect("an all-v2 federation is accepted");
-        assert_eq!(found, Some(2));
-    }
-
-    #[test]
-    fn a_federation_with_no_generation_bearing_module_is_accepted() {
-        // The rule is about disagreement, not about presence: a federation running
-        // only modules that declare no generation has nothing to disagree about.
-        let found = check_generation(&kinds(&["meta", "somethingelse"]))
-            .expect("a generation-less federation is accepted");
-        assert_eq!(found, None);
-    }
-
-    #[test]
-    fn mixing_lightning_generations_names_both_sides() {
-        // This is the shape devimint's own wasm test stands up: `ln` alongside
-        // `lnv2`. The error has to name the conflict so an application can show
-        // it without parsing the message.
-        let err = check_generation(&kinds(&["ln", "lnv2", "meta", "mint", "wallet"]))
-            .expect_err("a mixed federation is refused");
-        assert_eq!(err.code, crate::ErrorCode::UnsupportedFederation);
-        match err.detail() {
-            Some(crate::ErrorDetails::MixedModuleGenerations { modules }) => {
-                let named: Vec<(&str, u32)> = modules
-                    .iter()
-                    .map(|module| (module.kind.as_str(), module.generation))
-                    .collect();
-                assert_eq!(
-                    named,
-                    vec![("ln", 1), ("mint", 1), ("wallet", 1), ("lnv2", 2)]
-                );
-            }
-            other => panic!("expected the conflicting modules, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn capabilities_follow_either_generation_of_each_family() {
-        assert_eq!(
-            capabilities_of(&kinds(&["ln", "meta", "mint", "wallet"])),
-            Capabilities {
-                ecash: true,
-                lightning: true,
-                onchain: true
-            }
-        );
-        assert_eq!(
-            capabilities_of(&kinds(&["lnv2", "mintv2", "walletv2"])),
-            Capabilities {
-                ecash: true,
-                lightning: true,
-                onchain: true
-            }
-        );
-        assert_eq!(
-            capabilities_of(&kinds(&["meta"])),
-            Capabilities {
-                ecash: false,
-                lightning: false,
-                onchain: false
-            }
-        );
-        assert_eq!(
-            capabilities_of(&kinds(&["mint"])),
-            Capabilities {
-                ecash: true,
-                lightning: false,
-                onchain: false
-            }
-        );
-    }
-
-    #[test]
-    fn the_registry_carries_every_kind_this_build_speaks() {
-        let inits = module_inits();
-        let present: Vec<String> = inits.kinds().iter().map(ToString::to_string).collect();
-        assert_eq!(
-            present,
-            vec!["ln", "lnv2", "meta", "mint", "mintv2", "wallet", "walletv2"]
-        );
-    }
-
-    #[test]
-    fn a_wallet_less_federation_takes_its_network_from_lightning() {
-        // A mint + ln federation is one the contract still has to describe: `onchain()` is an
-        // `Option` and `Capabilities.onchain` may be false, so the lightning module's own
-        // configuration is where the network comes from rather than a reason to refuse.
-        let network = network_from_candidates(&[("ln", fedimint_core::bitcoin::Network::Signet)])
-            .expect("a federation with no wallet module is accepted");
-        assert_eq!(network, Network::Signet);
-    }
-
-    #[test]
-    fn a_wallet_module_is_the_source_when_there_is_one() {
-        // `network_of` collects the wallet kinds first, so a federation running a wallet
-        // alongside a lightning module is read from the wallet.
-        let network = network_from_candidates(&[
-            ("wallet", fedimint_core::bitcoin::Network::Regtest),
-            ("ln", fedimint_core::bitcoin::Network::Regtest),
-        ])
-        .expect("a federation with a wallet module is accepted");
-        assert_eq!(network, Network::Regtest);
-    }
-
-    #[test]
-    fn a_mint_only_federation_has_no_network_to_read() {
-        // Nothing in a mint configuration names a chain, so this is the one shape left that is
-        // refused rather than described.
-        let err =
-            network_from_candidates(&[]).expect_err("a federation naming no network is refused");
-        assert_eq!(err.code, crate::ErrorCode::UnsupportedFederation);
-    }
-
-    #[test]
-    fn modules_that_disagree_about_the_network_are_refused() {
-        let err = network_from_candidates(&[
-            ("wallet", fedimint_core::bitcoin::Network::Bitcoin),
-            ("ln", fedimint_core::bitcoin::Network::Testnet),
-        ])
-        .expect_err("a federation whose modules disagree is refused");
-        assert_eq!(err.code, crate::ErrorCode::UnsupportedFederation);
-    }
-}
+mod tests;

@@ -153,8 +153,8 @@ rust_modules/
 # The module the web binding is generated from and staged beside its committed TypeScript;
 # a build artifact copied in from the nix build (scripts/generate-sdk-web-bindings.sh), not
 # checked in like the rest of src/generated.
-js/web/sdk-web/src/generated/*.wasm
-js/web/sdk-web/dist/
+js/web/web-sdk/src/generated/*.wasm
+js/web/web-sdk/dist/
 
 # React Native Codegen
 js/react-native/react-native-bindings/ios/generated
@@ -204,3 +204,7 @@ js/examples/react-native/**/fastlane/test_output
 # Written by scripts/rn-android-example.sh when it starts Metro itself.
 js/examples/*/metro.log
 
+
+# docs/: generated from the pages (tools/extract_snippets.py, tools/build_llms.py)
+docs/fixtures/react-native/*/
+docs/public/react-native/

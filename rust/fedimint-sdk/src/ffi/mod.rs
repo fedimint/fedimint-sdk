@@ -44,6 +44,8 @@ pub(crate) mod ecash;
 pub(crate) mod error;
 pub(crate) mod federation;
 pub(crate) mod lightning;
+#[cfg(feature = "multisig")]
+pub(crate) mod multisig;
 pub(crate) mod onchain;
 pub(crate) mod operation;
 pub(crate) mod quote;
@@ -53,4 +55,4 @@ pub(crate) mod types;
 
 pub(crate) use operation::ffi_operation;
 pub(crate) use quote::QuoteClaim;
-pub use sdk::create_fedimint_sdk;
+pub use sdk::{create_fedimint_sdk, default_discovery_relays};

@@ -28,7 +28,6 @@
   "devDependencies": {
     "@babel/core": "^7.29.0",
     "@types/react": ">=19.3.0",
-    "dotenv-expand": "^1000.0.0",
     "typescript": "6.0.3"
   },
   "engines": {

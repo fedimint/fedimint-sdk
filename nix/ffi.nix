@@ -5,6 +5,7 @@
 #   .#fedimint-sdk-android-<triple>        the cross-compiled cdylib
 #   .#fedimint-sdk-android-<triple>-deps   crane deps-only build (cache seed)
 #   .#fedimint-sdk-android-jni             jniLibs/<abi>/{libfedimint_sdk,libc++_shared}.so
+#   .#fedimint-sdk-android-jni-<abi>       single-ABI jniLibs/<abi>/{libfedimint_sdk,libc++_shared}.so
 #   .#fedimint-sdk-wasm                    the wasm32-unknown-unknown module (lib/fedimint_sdk.wasm)
 #   .#fedimint-sdk-wasm-deps               crane deps-only build (cache seed)
 #   .#fedimint-uniffi-bindgen              host build of rust/uniffi-bindgen
@@ -130,7 +131,8 @@ let
       name = "fedimint-sdk-source";
     };
 
-  # Build `rust/fedimint-sdk --features uniffi` for one target (an Android ABI or wasm32).
+  # Build `rust/fedimint-sdk --features uniffi,v1-modules` for one target (Android ABI or wasm32).
+  # Every binding keeps the V1 modules, which the crate leaves out by default.
   # Exposes `deps` on its own so CI can push it to Cachix: a source edit then
   # only recompiles the crate, not the whole cross-compiled dependency tree.
   buildOne =
@@ -152,7 +154,14 @@ let
       } // {
         inherit src pname;
         version = sdkVersion;
-        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi";
+        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi,v1-modules";
+        # The manifest lists no `cdylib` (rust/fedimint-sdk/Cargo.toml says why), so
+        # this build asks for one, with `lib` beside it so that rustc compiles the
+        # crate as it does for every other build of it. The types are part of the
+        # command and not of `cargoExtraArgs`, because the deps-only derivation also
+        # passes those to `cargo check`, which has no `--crate-type`. crane copies
+        # the library from the build log into `$out/lib` and skips the rlib.
+        cargoBuildCommand = "cargoWithProfile rustc --crate-type lib --crate-type cdylib";
         CARGO_BUILD_TARGET = rustTarget;
         doCheck = false;
         strictDeps = true;
@@ -206,7 +215,7 @@ let
     ln -s /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild $out/bin/xcodebuild
   '';
 
-  # Build `rust/fedimint-sdk --features uniffi` for one Apple target. Same shape
+  # Build `rust/fedimint-sdk --features uniffi,v1-modules` for one Apple target. Same shape
   # as `buildOne` above, plus the three things an impure Apple build needs.
   buildOneApple =
     {
@@ -219,7 +228,10 @@ let
         inherit src;
         pname = "fedimint-sdk-ios-${rustTarget}";
         version = sdkVersion;
-        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi";
+        cargoExtraArgs = "--locked --target ${rustTarget} --lib --features uniffi,v1-modules";
+        # The `staticlib` the XCFramework holds, asked for on the command line for the
+        # reasons given at `cargoBuildCommand` in `buildOne` above.
+        cargoBuildCommand = "cargoWithProfile rustc --crate-type lib --crate-type staticlib";
         CARGO_BUILD_TARGET = rustTarget;
         doCheck = false;
         strictDeps = true;
@@ -364,11 +376,11 @@ let
     ) androidShipped
   );
 
-  # `rust/fedimint-sdk --features uniffi` for the browser: the module the web binding
-  # (js/web/sdk-web) is generated from and ships. Same shape as the Android targets above:
+  # `rust/fedimint-sdk --features uniffi,v1-modules` for the browser: the module the web binding
+  # (js/web/web-sdk) is generated from and ships. Same shape as the Android targets above:
   # the costly build is cached here, and reading the bindings out of it is a separate, cheap
   # step (scripts/generate-sdk-web-bindings.sh). The crate's release profile already sets
-  # `opt-level = "z"`, `lto` and `panic = "abort"`.
+  # `opt-level = "z"` and `panic = "abort"`.
   wasm = buildOne {
     pname = "fedimint-sdk-wasm";
     targetKey = "wasm32-unknown";
@@ -381,16 +393,26 @@ let
   # `libc++_shared.so` is the NDK's shared C++ runtime; rocksdb and aws-lc link
   # it, and nothing else puts it in an APK, so without it the app dies at load
   # with `UnsatisfiedLinkError: ... "libc++_shared.so" not found`.
-  androidJni = pkgs.runCommand "fedimint-sdk-android-jni" { } ''
-    ${lib.concatMapStringsSep "\n" (t: ''
-      mkdir -p "$out/jniLibs/${t.abi}"
-      cp ${perTarget.${t.rustTarget}.lib}/lib/libfedimint_sdk.so "$out/jniLibs/${t.abi}/"
-      libcxx=$(find ${androidSdk} -name libc++_shared.so -path '*/${t.ndkTriple}/*' | head -n1)
-      test -n "$libcxx" || { echo "no libc++_shared.so for ${t.ndkTriple} in the NDK" >&2; exit 1; }
-      cp "$libcxx" "$out/jniLibs/${t.abi}/"
-      chmod u+w "$out/jniLibs/${t.abi}"/*.so
-    '') androidShipped}
-  '';
+  #
+  # The library's symbol table is stripped, all but the `UNIFFI_META_*` symbols
+  # the binding generators read: 73 MB to 33 MB on arm64. The loader only reads
+  # the dynamic symbols. The unstripped library stays in the per-target package.
+  mkAndroidJni =
+    name: targets:
+    pkgs.runCommand name { } ''
+      ${lib.concatMapStringsSep "\n" (t: ''
+        mkdir -p "$out/jniLibs/${t.abi}"
+        cp ${perTarget.${t.rustTarget}.lib}/lib/libfedimint_sdk.so "$out/jniLibs/${t.abi}/"
+        libcxx=$(find ${androidSdk} -name libc++_shared.so -path '*/${t.ndkTriple}/*' | head -n1)
+        test -n "$libcxx" || { echo "no libc++_shared.so for ${t.ndkTriple} in the NDK" >&2; exit 1; }
+        cp "$libcxx" "$out/jniLibs/${t.abi}/"
+        chmod u+w "$out/jniLibs/${t.abi}"/*.so
+        ${pkgs.llvm}/bin/llvm-strip --strip-all --wildcard --keep-symbol='UNIFFI_META_*' \
+          "$out/jniLibs/${t.abi}/libfedimint_sdk.so"
+      '') targets}
+    '';
+
+  androidJni = mkAndroidJni "fedimint-sdk-android-jni" androidShipped;
 
   # Host `uniffi-bindgen` — pinned to the same `uniffi` `rust/fedimint-sdk`
   # links, so it reads the metadata baked into the `.so` correctly. A version
@@ -416,6 +438,14 @@ in
   fedimint-sdk-wasm = wasm.lib;
   fedimint-sdk-wasm-deps = wasm.deps;
 }
+// lib.listToAttrs (
+  map (
+    t:
+    lib.nameValuePair "fedimint-sdk-android-jni-${t.abi}" (
+      mkAndroidJni "fedimint-sdk-android-jni-${t.abi}" [ t ]
+    )
+  ) androidShipped
+)
 // lib.mapAttrs' (t: b: lib.nameValuePair "fedimint-sdk-android-${t}" b.lib) perTarget
 // lib.mapAttrs' (t: b: lib.nameValuePair "fedimint-sdk-android-${t}-deps" b.deps) perTarget
 // lib.optionalAttrs pkgs.stdenv.isDarwin (

@@ -104,6 +104,25 @@ export async function createFedimintSdk(
   }
 }
 
+/**
+ * Returns the default Nostr relay URLs used for federation discovery when no custom relays are specified.
+ */
+export function defaultDiscoveryRelays(): Array<string> {
+  const __rb: Uint8Array = uniffiCaller.rustCall(
+    /*caller:*/ (callStatus) => {
+      return nativeModule().ubrn_uniffi_fedimint_sdk_fn_func_default_discovery_relays(
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterSequenceString.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
 // Hermes (React Native ≥ 0.74) ships TextEncoder and encodeInto, but not
 // TextDecoder. For single-string decode (bytesToString), we polyfill via the
 // C++ string_from_buffer helper using a duck-typed object matching the
@@ -770,8 +789,7 @@ export type ActivityItem = {
    * [`Success`](ActivityStatus::Success) row:
    * [`Outgoing`](Direction::Outgoing) debited `amount + fee`,
    * [`Incoming`](Direction::Incoming) credited `amount - fee`. A row with
-   * no direction has no identity to reconcile, and both figures are
-   * `None`.
+   * no direction has no identity to reconcile. Its figures are `None`.
    */
   direction?: Direction
   /**
@@ -1704,6 +1722,455 @@ const FfiConverterTypeDiagnostic = (() => {
 })()
 
 /**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type FederationId = string
+// FfiConverter for FederationId, a type alias for string.
+const FfiConverterTypeFederationId = FfiConverterString
+
+/**
+ * An invite code for a federation.
+ *
+ * An invite code carries everything needed to locate and connect to a
+ * federation's guardians before anything has been persisted locally. It is
+ * opaque: callers pass it to a preview or join call rather than picking it
+ * apart, with one deliberate exception:
+ * [`federation_id`](InviteCode::federation_id), the key that every
+ * per-federation call takes, is readable from the code without a network
+ * round trip. It round-trips through [`Display`](core::fmt::Display) and
+ * [`FromStr`](core::str::FromStr) with a validating parse, so it can be
+ * entered as text, scanned from a QR code, or shared as a link and
+ * reconstructed on the other end without any federation-specific parsing
+ * logic outside this crate.
+ *
+ * # `Display` prints the code, `Debug` never does
+ *
+ * An invite code is not always public: it can embed an `api_secret`, the
+ * credential a private federation requires before its guardians will answer
+ * at all, so the code is a bearer credential and printing one can hand a
+ * reader access to a federation meant to be closed.
+ * [`Display`](core::fmt::Display) prints the code and is the deliberate way
+ * to render, scan or share it. [`Debug`] is redacted instead, because it is
+ * what logging, crash reporters and `assert!` failures reach for, and any
+ * struct holding an `InviteCode` would otherwise print it merely by being
+ * logged.
+ */
+export interface InviteCodeLike {
+  /**
+   * The invite code in its canonical `fed1…` bech32m string, for showing the
+   * user, putting in a QR code, or sharing so someone else can join.
+   *
+   * This is the deliberate way to render the value; see the type-level
+   * documentation for why [`Debug`] is not.
+   */
+  display(): string
+  /**
+   * The id of the federation this code invites to.
+   *
+   * Read from the code itself, which encodes it: no network round trip,
+   * no join, and the same value [`FederationPreview::id`] reports after
+   * one. It is the key every per-federation call on [`Sdk`](crate::Sdk)
+   * takes, including [`federation_status`](crate::Sdk::federation_status),
+   * [`reopen_federation`](crate::Sdk::reopen_federation),
+   * [`recovery_status`](crate::Sdk::recovery_status) and
+   * [`resume_recovery`](crate::Sdk::resume_recovery). An application
+   * holding only an invite code can therefore check where that federation
+   * stands before joining, and find its way back to a federation that a
+   * failed seed recovery left committed but not open, when nothing else
+   * identifies which stored federation that failed call produced.
+   *
+   * Not a credential: a federation id is public, unlike the `api_secret`
+   * the code as a whole may embed.
+   */
+  federationId(): FederationId
+}
+/**
+ * @deprecated Use `InviteCodeLike` instead.
+ */
+export type InviteCodeInterface = InviteCodeLike
+
+/**
+ * An invite code for a federation.
+ *
+ * An invite code carries everything needed to locate and connect to a
+ * federation's guardians before anything has been persisted locally. It is
+ * opaque: callers pass it to a preview or join call rather than picking it
+ * apart, with one deliberate exception:
+ * [`federation_id`](InviteCode::federation_id), the key that every
+ * per-federation call takes, is readable from the code without a network
+ * round trip. It round-trips through [`Display`](core::fmt::Display) and
+ * [`FromStr`](core::str::FromStr) with a validating parse, so it can be
+ * entered as text, scanned from a QR code, or shared as a link and
+ * reconstructed on the other end without any federation-specific parsing
+ * logic outside this crate.
+ *
+ * # `Display` prints the code, `Debug` never does
+ *
+ * An invite code is not always public: it can embed an `api_secret`, the
+ * credential a private federation requires before its guardians will answer
+ * at all, so the code is a bearer credential and printing one can hand a
+ * reader access to a federation meant to be closed.
+ * [`Display`](core::fmt::Display) prints the code and is the deliberate way
+ * to render, scan or share it. [`Debug`] is redacted instead, because it is
+ * what logging, crash reporters and `assert!` failures reach for, and any
+ * struct holding an `InviteCode` would otherwise print it merely by being
+ * logged.
+ */
+export class InviteCode extends UniffiAbstractObject implements InviteCodeLike {
+  readonly [uniffiTypeNameSymbol] = 'InviteCode'
+  readonly [destructorGuardSymbol]: UniffiGcObject
+  readonly [pointerLiteralSymbol]: UniffiHandle
+  // No primary constructor declared for this class.
+  private constructor(pointer: UniffiHandle) {
+    super()
+    this[pointerLiteralSymbol] = pointer
+    this[destructorGuardSymbol] =
+      uniffiTypeInviteCodeObjectFactory.bless(pointer)
+  }
+
+  /**
+   * Parses and validates an invite code from its canonical string form.
+   *
+   * # Errors
+   *
+   * [`InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value.
+   * The rejected string is never echoed back: it may carry an `api_secret`.
+   */
+  static parse(code: string): InviteCodeLike /*throws*/ {
+    return FfiConverterTypeInviteCode.lift(
+      uniffiCaller.rustCallWithError(
+        /*liftError:*/ FfiConverterTypeError__as_error.lift.bind(
+          FfiConverterTypeError__as_error,
+        ),
+        /*caller:*/ (callStatus) => {
+          return nativeModule().ubrn_uniffi_fedimint_sdk_fn_constructor_invitecode_parse(
+            FfiConverterString.lower(code, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      ),
+    )
+  }
+
+  /**
+   * The invite code in its canonical `fed1…` bech32m string, for showing the
+   * user, putting in a QR code, or sharing so someone else can join.
+   *
+   * This is the deliberate way to render the value; see the type-level
+   * documentation for why [`Debug`] is not.
+   */
+  display(): string {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_invitecode_display(
+          uniffiTypeInviteCodeObjectFactory.clonePointer(this),
+          callStatus,
+        )
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    )
+    try {
+      return FfiConverterString.lift(__rb)
+    } finally {
+      nativeModule().rustbuffer_free(__rb)
+    }
+  }
+
+  /**
+   * The id of the federation this code invites to.
+   *
+   * Read from the code itself, which encodes it: no network round trip,
+   * no join, and the same value [`FederationPreview::id`] reports after
+   * one. It is the key every per-federation call on [`Sdk`](crate::Sdk)
+   * takes, including [`federation_status`](crate::Sdk::federation_status),
+   * [`reopen_federation`](crate::Sdk::reopen_federation),
+   * [`recovery_status`](crate::Sdk::recovery_status) and
+   * [`resume_recovery`](crate::Sdk::resume_recovery). An application
+   * holding only an invite code can therefore check where that federation
+   * stands before joining, and find its way back to a federation that a
+   * failed seed recovery left committed but not open, when nothing else
+   * identifies which stored federation that failed call produced.
+   *
+   * Not a credential: a federation id is public, unlike the `api_secret`
+   * the code as a whole may embed.
+   */
+  federationId(): FederationId {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_invitecode_federation_id(
+          uniffiTypeInviteCodeObjectFactory.clonePointer(this),
+          callStatus,
+        )
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    )
+    try {
+      return FfiConverterTypeFederationId.lift(__rb)
+    } finally {
+      nativeModule().rustbuffer_free(__rb)
+    }
+  }
+
+  uniffiDestroy(): void {
+    const ptr = (this as any)[destructorGuardSymbol]
+    if (ptr !== undefined) {
+      const pointer = uniffiTypeInviteCodeObjectFactory.pointer(this)
+      uniffiTypeInviteCodeObjectFactory.freePointer(pointer)
+      uniffiTypeInviteCodeObjectFactory.unbless(ptr)
+      delete (this as any)[destructorGuardSymbol]
+    }
+  }
+
+  static instanceOf(obj_: any): obj_ is InviteCode {
+    return uniffiTypeInviteCodeObjectFactory.isConcreteType(obj_)
+  }
+}
+
+const uniffiTypeInviteCodeObjectFactory: UniffiObjectFactory<InviteCodeLike> =
+  (() => {
+    return {
+      create(pointer: UniffiHandle): InviteCodeLike {
+        const instance = Object.create(InviteCode.prototype)
+        instance[pointerLiteralSymbol] = pointer
+        instance[destructorGuardSymbol] = this.bless(pointer)
+        instance[uniffiTypeNameSymbol] = 'InviteCode'
+        return instance
+      },
+
+      bless(p: UniffiHandle): UniffiGcObject {
+        return uniffiCaller.rustCall(
+          /*caller:*/ (status) =>
+            nativeModule().ubrn_uniffi_internal_fn_method_invitecode_ffi__bless_pointer(
+              p,
+              status,
+            ),
+          /*liftString:*/ FfiConverterString.lift,
+        )
+      },
+
+      unbless(ptr_: UniffiGcObject) {
+        ptr_.markDestroyed()
+      },
+
+      pointer(obj_: InviteCodeLike): UniffiHandle {
+        if ((obj_ as any)[destructorGuardSymbol] === undefined) {
+          throw new UniffiInternalError.UnexpectedNullPointer()
+        }
+        return (obj_ as any)[pointerLiteralSymbol]
+      },
+
+      clonePointer(obj_: InviteCodeLike): UniffiHandle {
+        const pointer = this.pointer(obj_)
+        return uniffiCaller.rustCall(
+          /*caller:*/ (callStatus) =>
+            nativeModule().ubrn_uniffi_fedimint_sdk_fn_clone_invitecode(
+              pointer,
+              callStatus,
+            ),
+          /*liftString:*/ FfiConverterString.lift,
+        )
+      },
+
+      freePointer(pointer: UniffiHandle): void {
+        uniffiCaller.rustCall(
+          /*caller:*/ (callStatus) =>
+            nativeModule().ubrn_uniffi_fedimint_sdk_fn_free_invitecode(
+              pointer,
+              callStatus,
+            ),
+          /*liftString:*/ FfiConverterString.lift,
+        )
+      },
+
+      isConcreteType(obj_: any): obj_ is InviteCodeLike {
+        return (
+          obj_[destructorGuardSymbol] &&
+          obj_[uniffiTypeNameSymbol] === 'InviteCode'
+        )
+      },
+    }
+  })()
+const FfiConverterTypeInviteCode = new FfiConverterObject(
+  uniffiTypeInviteCodeObjectFactory,
+)
+
+/**
+ * The Bitcoin network a federation's on-chain module is configured for.
+ *
+ * Every federation operates on exactly one network; this value is read
+ * from federation configuration and reported on
+ * [`FederationPreview`](crate::FederationPreview) and the federation handle.
+ * It is also what an [`Address`](crate::Address) is checked against when an
+ * on-chain quote is requested, failing with
+ * [`ErrorCode::NetworkMismatch`](crate::ErrorCode::NetworkMismatch) on
+ * disagreement.
+ *
+ * This enum is `#[non_exhaustive]`: Bitcoin has occasionally grown new test
+ * networks, and a new variant here is an additive change for Rust callers,
+ * who must write a non-exhaustive match with a wildcard arm.
+ *
+ * It is not additive for a generated binding, though, and the crate-level
+ * documentation's forward-compatibility section explains why: a decoder
+ * pinned to an older SDK fails on a tag it has never seen rather than
+ * mapping it to an unknown case. A binding is expected to be regenerated
+ * alongside the SDK it talks to.
+ */
+export enum Network {
+  /**
+   * Bitcoin mainnet.
+   */
+  Bitcoin,
+  /**
+   * The long-running public Bitcoin testnet, testnet3.
+   */
+  Testnet,
+  /**
+   * Testnet4: the successor public testnet, introduced after testnet3's
+   * difficulty and supply problems made it unreliable to test against.
+   * A separate network with its own genesis block, not a continuation of
+   * [`Testnet`](Self::Testnet).
+   */
+  Testnet4,
+  /**
+   * Signet: a public test network secured by a signer rather than
+   * proof-of-work, generally more stable than testnet.
+   */
+  Signet,
+  /**
+   * A privately operated regression-test network, typically used for
+   * local development.
+   */
+  Regtest,
+}
+
+const FfiConverterTypeNetwork = (() => {
+  type TypeName = Network
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return Network.Bitcoin
+        case 2:
+          return Network.Testnet
+        case 3:
+          return Network.Testnet4
+        case 4:
+          return Network.Signet
+        case 5:
+          return Network.Regtest
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase()
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      switch (value) {
+        case Network.Bitcoin:
+          return c.writeI32(1)
+        case Network.Testnet:
+          return c.writeI32(2)
+        case Network.Testnet4:
+          return c.writeI32(3)
+        case Network.Signet:
+          return c.writeI32(4)
+        case Network.Regtest:
+          return c.writeI32(5)
+      }
+    }
+    allocationSize(value: TypeName): number {
+      return 4
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * The UniFFI view of [`DiscoveredFederation`], with `invite` crossing as `Arc<InviteCode>`:
+ * [`InviteCode`] is a UniFFI object, and an object can sit in a record only behind an `Arc`.
+ * Exported as `DiscoveredFederation`; the real type never crosses.
+ */
+export type DiscoveredFederation = {
+  /**
+   * See [`DiscoveredFederation::id`].
+   */
+  id: FederationId
+  /**
+   * See [`DiscoveredFederation::invite`].
+   */
+  invite: InviteCodeLike
+  /**
+   * See [`DiscoveredFederation::name`].
+   */
+  name?: string
+  /**
+   * See [`DiscoveredFederation::network`].
+   */
+  network?: Network
+  /**
+   * See [`DiscoveredFederation::modules`].
+   */
+  modules: Array<string>
+  /**
+   * See [`DiscoveredFederation::metadata`].
+   */
+  metadata: MetaMap
+}
+
+/**
+ * Generated factory for {@link DiscoveredFederation} record objects.
+ */
+export const DiscoveredFederation = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<
+      DiscoveredFederation,
+      ReturnType<typeof defaults>
+    >(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<DiscoveredFederation>,
+  })
+})()
+
+const FfiConverterTypeDiscoveredFederation = (() => {
+  type TypeName = DiscoveredFederation
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      return {
+        id: FfiConverterTypeFederationId.readFromCursor(c),
+        invite: FfiConverterTypeInviteCode.readFromCursor(c),
+        name: FfiConverterOptionalString.readFromCursor(c),
+        network: FfiConverterOptionalTypeNetwork.readFromCursor(c),
+        modules: FfiConverterSequenceString.readFromCursor(c),
+        metadata: FfiConverterTypeMetaMap.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      FfiConverterTypeFederationId.writeIntoCursor(value.id, c)
+      FfiConverterTypeInviteCode.writeIntoCursor(value.invite, c)
+      FfiConverterOptionalString.writeIntoCursor(value.name, c)
+      FfiConverterOptionalTypeNetwork.writeIntoCursor(value.network, c)
+      FfiConverterSequenceString.writeIntoCursor(value.modules, c)
+      FfiConverterTypeMetaMap.writeIntoCursor(value.metadata, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeFederationId.allocationSize(value.id) +
+        FfiConverterTypeInviteCode.allocationSize(value.invite) +
+        FfiConverterOptionalString.allocationSize(value.name) +
+        FfiConverterOptionalTypeNetwork.allocationSize(value.network) +
+        FfiConverterSequenceString.allocationSize(value.modules) +
+        FfiConverterTypeMetaMap.allocationSize(value.metadata)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
  * An out-of-band ecash token string, handed from a sender to a receiver
  * outside the federation (over a message, a QR code, a file).
  *
@@ -1736,6 +2203,28 @@ export interface NotesLike {
    * documentation for why [`Debug`] is not.
    */
   display(): string
+  /**
+   * An unverified federation ID hint from the token, if present.
+   *
+   * Reads token metadata without contacting a federation or verifying the
+   * issuer. For v1 notes, no full ID is available without an extractable
+   * invite. For mintv2 notes, no ID is available if the mint ID field is absent.
+   * The mintv2 ID and invite ID can disagree. If they do, do not present
+   * either as the verified issuer.
+   */
+  federationId(): FederationId | undefined
+  /**
+   * An unverified invite hint extracted from the token, if available.
+   *
+   * Reads token metadata without contacting a federation or verifying the
+   * issuer. An invite field may exist without usable peer endpoints, so an
+   * invite may not be available. The invite’s federation ID can conflict with
+   * the mintv2 ID from `federation_id`. If they disagree, do not present either as the verified
+   * issuer. `Sdk::preview` contacts the invite’s guardians and checks their
+   * configuration, but does not prove they issued these notes. The invite can
+   * contain an API secret; protect it like the notes.
+   */
+  inviteCode(): InviteCodeLike | undefined
   /**
    * Returns the total value carried by these notes.
    *
@@ -1834,6 +2323,60 @@ export class Notes extends UniffiAbstractObject implements NotesLike {
     )
     try {
       return FfiConverterString.lift(__rb)
+    } finally {
+      nativeModule().rustbuffer_free(__rb)
+    }
+  }
+
+  /**
+   * An unverified federation ID hint from the token, if present.
+   *
+   * Reads token metadata without contacting a federation or verifying the
+   * issuer. For v1 notes, no full ID is available without an extractable
+   * invite. For mintv2 notes, no ID is available if the mint ID field is absent.
+   * The mintv2 ID and invite ID can disagree. If they do, do not present
+   * either as the verified issuer.
+   */
+  federationId(): FederationId | undefined {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_notes_federation_id(
+          uniffiTypeNotesObjectFactory.clonePointer(this),
+          callStatus,
+        )
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    )
+    try {
+      return FfiConverterOptionalTypeFederationId.lift(__rb)
+    } finally {
+      nativeModule().rustbuffer_free(__rb)
+    }
+  }
+
+  /**
+   * An unverified invite hint extracted from the token, if available.
+   *
+   * Reads token metadata without contacting a federation or verifying the
+   * issuer. An invite field may exist without usable peer endpoints, so an
+   * invite may not be available. The invite’s federation ID can conflict with
+   * the mintv2 ID from `federation_id`. If they disagree, do not present either as the verified
+   * issuer. `Sdk::preview` contacts the invite’s guardians and checks their
+   * configuration, but does not prove they issued these notes. The invite can
+   * contain an API secret; protect it like the notes.
+   */
+  inviteCode(): InviteCodeLike | undefined {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_notes_invite_code(
+          uniffiTypeNotesObjectFactory.clonePointer(this),
+          callStatus,
+        )
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    )
+    try {
+      return FfiConverterOptionalTypeInviteCode.lift(__rb)
     } finally {
       nativeModule().rustbuffer_free(__rb)
     }
@@ -2357,6 +2900,40 @@ export class Exception extends UniffiAbstractObject implements ExceptionLike {
     const __rb: Uint8Array = uniffiCaller.rustCall(
       /*caller:*/ (callStatus) => {
         return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_error_reason(
+          uniffiTypeExceptionObjectFactory.clonePointer(this),
+          callStatus,
+        )
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    )
+    try {
+      return FfiConverterString.lift(__rb)
+    } finally {
+      nativeModule().rustbuffer_free(__rb)
+    }
+  }
+
+  toString(): string {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_display(
+          uniffiTypeExceptionObjectFactory.clonePointer(this),
+          callStatus,
+        )
+      },
+      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+    )
+    try {
+      return FfiConverterString.lift(__rb)
+    } finally {
+      nativeModule().rustbuffer_free(__rb)
+    }
+  }
+
+  toDebugString(): string {
+    const __rb: Uint8Array = uniffiCaller.rustCall(
+      /*caller:*/ (callStatus) => {
+        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_debug(
           uniffiTypeExceptionObjectFactory.clonePointer(this),
           callStatus,
         )
@@ -3063,103 +3640,6 @@ const FfiConverterTypeEcashSendHandle = (() => {
         FfiConverterTypeNotes.allocationSize(value.notes) +
         FfiConverterTypeEcashSendOperation.allocationSize(value.operation)
       )
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * Typealias from the type name used in the UDL file to the builtin type.  This
- * is needed because the UDL type name is used in function/method signatures.
- */
-export type FederationId = string
-// FfiConverter for FederationId, a type alias for string.
-const FfiConverterTypeFederationId = FfiConverterString
-
-/**
- * The Bitcoin network a federation's on-chain module is configured for.
- *
- * Every federation operates on exactly one network; this value is read
- * from federation configuration and reported on
- * [`FederationPreview`](crate::FederationPreview) and the federation handle.
- * It is also what an [`Address`](crate::Address) is checked against when an
- * on-chain quote is requested, failing with
- * [`ErrorCode::NetworkMismatch`](crate::ErrorCode::NetworkMismatch) on
- * disagreement.
- *
- * This enum is `#[non_exhaustive]`: Bitcoin has occasionally grown new test
- * networks, and a new variant here is an additive change for Rust callers,
- * who must write a non-exhaustive match with a wildcard arm.
- *
- * It is not additive for a generated binding, though, and the crate-level
- * documentation's forward-compatibility section explains why: a decoder
- * pinned to an older SDK fails on a tag it has never seen rather than
- * mapping it to an unknown case. A binding is expected to be regenerated
- * alongside the SDK it talks to.
- */
-export enum Network {
-  /**
-   * Bitcoin mainnet.
-   */
-  Bitcoin,
-  /**
-   * The long-running public Bitcoin testnet, testnet3.
-   */
-  Testnet,
-  /**
-   * Testnet4: the successor public testnet, introduced after testnet3's
-   * difficulty and supply problems made it unreliable to test against.
-   * A separate network with its own genesis block, not a continuation of
-   * [`Testnet`](Self::Testnet).
-   */
-  Testnet4,
-  /**
-   * Signet: a public test network secured by a signer rather than
-   * proof-of-work, generally more stable than testnet.
-   */
-  Signet,
-  /**
-   * A privately operated regression-test network, typically used for
-   * local development.
-   */
-  Regtest,
-}
-
-const FfiConverterTypeNetwork = (() => {
-  type TypeName = Network
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: UniffiCursor): TypeName {
-      switch (c.readI32()) {
-        case 1:
-          return Network.Bitcoin
-        case 2:
-          return Network.Testnet
-        case 3:
-          return Network.Testnet4
-        case 4:
-          return Network.Signet
-        case 5:
-          return Network.Regtest
-        default:
-          throw new UniffiInternalError.UnexpectedEnumCase()
-      }
-    }
-    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
-      switch (value) {
-        case Network.Bitcoin:
-          return c.writeI32(1)
-        case Network.Testnet:
-          return c.writeI32(2)
-        case Network.Testnet4:
-          return c.writeI32(3)
-        case Network.Signet:
-          return c.writeI32(4)
-        case Network.Regtest:
-          return c.writeI32(5)
-      }
-    }
-    allocationSize(value: TypeName): number {
-      return 4
     }
   }
   return new FFIConverter()
@@ -7500,273 +7980,6 @@ const FfiConverterTypeEcash = new FfiConverterObject(
 )
 
 /**
- * An invite code for a federation.
- *
- * An invite code carries everything needed to locate and connect to a
- * federation's guardians before anything has been persisted locally. It is
- * opaque: callers pass it to a preview or join call rather than picking it
- * apart, with one deliberate exception:
- * [`federation_id`](InviteCode::federation_id), the key that every
- * per-federation call takes, is readable from the code without a network
- * round trip. It round-trips through [`Display`](core::fmt::Display) and
- * [`FromStr`](core::str::FromStr) with a validating parse, so it can be
- * entered as text, scanned from a QR code, or shared as a link and
- * reconstructed on the other end without any federation-specific parsing
- * logic outside this crate.
- *
- * # `Display` prints the code, `Debug` never does
- *
- * An invite code is not always public: it can embed an `api_secret`, the
- * credential a private federation requires before its guardians will answer
- * at all, so the code is a bearer credential and printing one can hand a
- * reader access to a federation meant to be closed.
- * [`Display`](core::fmt::Display) prints the code and is the deliberate way
- * to render, scan or share it. [`Debug`] is redacted instead, because it is
- * what logging, crash reporters and `assert!` failures reach for, and any
- * struct holding an `InviteCode` would otherwise print it merely by being
- * logged.
- */
-export interface InviteCodeLike {
-  /**
-   * The invite code in its canonical `fed1…` bech32m string, for showing the
-   * user, putting in a QR code, or sharing so someone else can join.
-   *
-   * This is the deliberate way to render the value; see the type-level
-   * documentation for why [`Debug`] is not.
-   */
-  display(): string
-  /**
-   * The id of the federation this code invites to.
-   *
-   * Read from the code itself, which encodes it: no network round trip,
-   * no join, and the same value [`FederationPreview::id`] reports after
-   * one. It is the key every per-federation call on [`Sdk`](crate::Sdk)
-   * takes, including [`federation_status`](crate::Sdk::federation_status),
-   * [`reopen_federation`](crate::Sdk::reopen_federation),
-   * [`recovery_status`](crate::Sdk::recovery_status) and
-   * [`resume_recovery`](crate::Sdk::resume_recovery). An application
-   * holding only an invite code can therefore check where that federation
-   * stands before joining, and find its way back to a federation that a
-   * failed seed recovery left committed but not open, when nothing else
-   * identifies which stored federation that failed call produced.
-   *
-   * Not a credential: a federation id is public, unlike the `api_secret`
-   * the code as a whole may embed.
-   */
-  federationId(): FederationId
-}
-/**
- * @deprecated Use `InviteCodeLike` instead.
- */
-export type InviteCodeInterface = InviteCodeLike
-
-/**
- * An invite code for a federation.
- *
- * An invite code carries everything needed to locate and connect to a
- * federation's guardians before anything has been persisted locally. It is
- * opaque: callers pass it to a preview or join call rather than picking it
- * apart, with one deliberate exception:
- * [`federation_id`](InviteCode::federation_id), the key that every
- * per-federation call takes, is readable from the code without a network
- * round trip. It round-trips through [`Display`](core::fmt::Display) and
- * [`FromStr`](core::str::FromStr) with a validating parse, so it can be
- * entered as text, scanned from a QR code, or shared as a link and
- * reconstructed on the other end without any federation-specific parsing
- * logic outside this crate.
- *
- * # `Display` prints the code, `Debug` never does
- *
- * An invite code is not always public: it can embed an `api_secret`, the
- * credential a private federation requires before its guardians will answer
- * at all, so the code is a bearer credential and printing one can hand a
- * reader access to a federation meant to be closed.
- * [`Display`](core::fmt::Display) prints the code and is the deliberate way
- * to render, scan or share it. [`Debug`] is redacted instead, because it is
- * what logging, crash reporters and `assert!` failures reach for, and any
- * struct holding an `InviteCode` would otherwise print it merely by being
- * logged.
- */
-export class InviteCode extends UniffiAbstractObject implements InviteCodeLike {
-  readonly [uniffiTypeNameSymbol] = 'InviteCode'
-  readonly [destructorGuardSymbol]: UniffiGcObject
-  readonly [pointerLiteralSymbol]: UniffiHandle
-  // No primary constructor declared for this class.
-  private constructor(pointer: UniffiHandle) {
-    super()
-    this[pointerLiteralSymbol] = pointer
-    this[destructorGuardSymbol] =
-      uniffiTypeInviteCodeObjectFactory.bless(pointer)
-  }
-
-  /**
-   * Parses and validates an invite code from its canonical string form.
-   *
-   * # Errors
-   *
-   * [`InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value.
-   * The rejected string is never echoed back: it may carry an `api_secret`.
-   */
-  static parse(code: string): InviteCodeLike /*throws*/ {
-    return FfiConverterTypeInviteCode.lift(
-      uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeError__as_error.lift.bind(
-          FfiConverterTypeError__as_error,
-        ),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().ubrn_uniffi_fedimint_sdk_fn_constructor_invitecode_parse(
-            FfiConverterString.lower(code, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      ),
-    )
-  }
-
-  /**
-   * The invite code in its canonical `fed1…` bech32m string, for showing the
-   * user, putting in a QR code, or sharing so someone else can join.
-   *
-   * This is the deliberate way to render the value; see the type-level
-   * documentation for why [`Debug`] is not.
-   */
-  display(): string {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
-      /*caller:*/ (callStatus) => {
-        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_invitecode_display(
-          uniffiTypeInviteCodeObjectFactory.clonePointer(this),
-          callStatus,
-        )
-      },
-      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-    )
-    try {
-      return FfiConverterString.lift(__rb)
-    } finally {
-      nativeModule().rustbuffer_free(__rb)
-    }
-  }
-
-  /**
-   * The id of the federation this code invites to.
-   *
-   * Read from the code itself, which encodes it: no network round trip,
-   * no join, and the same value [`FederationPreview::id`] reports after
-   * one. It is the key every per-federation call on [`Sdk`](crate::Sdk)
-   * takes, including [`federation_status`](crate::Sdk::federation_status),
-   * [`reopen_federation`](crate::Sdk::reopen_federation),
-   * [`recovery_status`](crate::Sdk::recovery_status) and
-   * [`resume_recovery`](crate::Sdk::resume_recovery). An application
-   * holding only an invite code can therefore check where that federation
-   * stands before joining, and find its way back to a federation that a
-   * failed seed recovery left committed but not open, when nothing else
-   * identifies which stored federation that failed call produced.
-   *
-   * Not a credential: a federation id is public, unlike the `api_secret`
-   * the code as a whole may embed.
-   */
-  federationId(): FederationId {
-    const __rb: Uint8Array = uniffiCaller.rustCall(
-      /*caller:*/ (callStatus) => {
-        return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_invitecode_federation_id(
-          uniffiTypeInviteCodeObjectFactory.clonePointer(this),
-          callStatus,
-        )
-      },
-      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-    )
-    try {
-      return FfiConverterTypeFederationId.lift(__rb)
-    } finally {
-      nativeModule().rustbuffer_free(__rb)
-    }
-  }
-
-  uniffiDestroy(): void {
-    const ptr = (this as any)[destructorGuardSymbol]
-    if (ptr !== undefined) {
-      const pointer = uniffiTypeInviteCodeObjectFactory.pointer(this)
-      uniffiTypeInviteCodeObjectFactory.freePointer(pointer)
-      uniffiTypeInviteCodeObjectFactory.unbless(ptr)
-      delete (this as any)[destructorGuardSymbol]
-    }
-  }
-
-  static instanceOf(obj_: any): obj_ is InviteCode {
-    return uniffiTypeInviteCodeObjectFactory.isConcreteType(obj_)
-  }
-}
-
-const uniffiTypeInviteCodeObjectFactory: UniffiObjectFactory<InviteCodeLike> =
-  (() => {
-    return {
-      create(pointer: UniffiHandle): InviteCodeLike {
-        const instance = Object.create(InviteCode.prototype)
-        instance[pointerLiteralSymbol] = pointer
-        instance[destructorGuardSymbol] = this.bless(pointer)
-        instance[uniffiTypeNameSymbol] = 'InviteCode'
-        return instance
-      },
-
-      bless(p: UniffiHandle): UniffiGcObject {
-        return uniffiCaller.rustCall(
-          /*caller:*/ (status) =>
-            nativeModule().ubrn_uniffi_internal_fn_method_invitecode_ffi__bless_pointer(
-              p,
-              status,
-            ),
-          /*liftString:*/ FfiConverterString.lift,
-        )
-      },
-
-      unbless(ptr_: UniffiGcObject) {
-        ptr_.markDestroyed()
-      },
-
-      pointer(obj_: InviteCodeLike): UniffiHandle {
-        if ((obj_ as any)[destructorGuardSymbol] === undefined) {
-          throw new UniffiInternalError.UnexpectedNullPointer()
-        }
-        return (obj_ as any)[pointerLiteralSymbol]
-      },
-
-      clonePointer(obj_: InviteCodeLike): UniffiHandle {
-        const pointer = this.pointer(obj_)
-        return uniffiCaller.rustCall(
-          /*caller:*/ (callStatus) =>
-            nativeModule().ubrn_uniffi_fedimint_sdk_fn_clone_invitecode(
-              pointer,
-              callStatus,
-            ),
-          /*liftString:*/ FfiConverterString.lift,
-        )
-      },
-
-      freePointer(pointer: UniffiHandle): void {
-        uniffiCaller.rustCall(
-          /*caller:*/ (callStatus) =>
-            nativeModule().ubrn_uniffi_fedimint_sdk_fn_free_invitecode(
-              pointer,
-              callStatus,
-            ),
-          /*liftString:*/ FfiConverterString.lift,
-        )
-      },
-
-      isConcreteType(obj_: any): obj_ is InviteCodeLike {
-        return (
-          obj_[destructorGuardSymbol] &&
-          obj_[uniffiTypeNameSymbol] === 'InviteCode'
-        )
-      },
-    }
-  })()
-const FfiConverterTypeInviteCode = new FfiConverterObject(
-  uniffiTypeInviteCodeObjectFactory,
-)
-
-/**
  * A frozen, executable plan for one lightning payment.
  *
  * Produced by [`Lightning::quote`] and consumed by [`Lightning::send`], whose
@@ -9337,33 +9550,82 @@ const FfiConverterTypeLightning = new FfiConverterObject(
  * capability facades this is unconditional: every federation has
  * configuration metadata, so there is always something here to read.
  *
- * # Two sources, one merged view
+ * # Three sources, one merged view
  *
- * A federation can describe itself in two places, and they are genuinely
+ * A federation can describe itself in three places, and they are genuinely
  * different things:
  *
  * - **Configuration metadata** is baked into the federation's consensus
  * configuration. It is fixed for the life of that configuration, is
  * available locally without asking anyone, and is what a
  * [`FederationPreview`](crate::FederationPreview) shows before joining.
+ * - **Override metadata** is a JSON document the federation publishes at
+ * the URL its configuration names under `meta_override_url`, keyed by
+ * federation id. Whoever hosts that URL can change it without a new
+ * configuration. fedimint-client fetches it for every client the SDK
+ * builds and refreshes it in the background; the SDK reads that cached
+ * copy and does not fetch it itself. Only `meta_override_url` is read:
+ * the older `meta_external_url` key is not, because fedimint-client does
+ * not read it either.
  * - **Consensus metadata** lives in the federation's meta module, is
  * agreed by the guardians at runtime, and is *revisioned*: the
  * guardians can change it, and each change bumps a revision number.
  * Not every federation runs a meta module.
  *
- * Most applications want neither of those specifically; they want to know
+ * Most applications want none of those specifically; they want to know
  * "what is this federation's welcome message" and to get the current
  * answer. [`Meta::get`] and [`Meta::all`] provide that as a merged view,
- * with a single precedence rule: **consensus metadata overrides
- * configuration metadata, per key**. A key present in both takes its value
- * from consensus, because consensus metadata is the one the guardians can
- * update; keys present in only one source appear unchanged.
+ * with a single precedence order, applied **per key**:
  *
- * The raw sources stay available separately:
+ * **consensus metadata, then override metadata, then configuration
+ * metadata.**
+ *
+ * A key takes its value from the first source in that order that defines
+ * it; keys present in only one source appear unchanged. This is the order
+ * fedimint-client itself uses: its legacy meta source lays the override
+ * document over the configuration metadata, and its meta-module source
+ * prefers the meta module's consensus value over that legacy source. The
+ * SDK applies both steps per key rather than per document, so a key the
+ * meta module does not define still shows the override or configuration
+ * value.
+ *
+ * The configuration and consensus sources stay available separately:
  * [`Meta::config_metadata`] and [`Meta::consensus_metadata`], so an
  * application that needs to know *where* a value came from, or that needs
  * the consensus revision, is not forced to work backwards from the merged
- * result.
+ * result. The override document has no accessor of its own: fedimint-client
+ * caches it already laid over the configuration metadata, so which source a
+ * value came from is gone by the time the SDK reads it.
+ *
+ * # When the override document contributes
+ *
+ * The override document is a JSON object, and its entries are projected by
+ * rules 4 and 5 below, exactly like the consensus document's: one set of
+ * rules for both JSON sources. A nested object or array in the override is
+ * skipped, and the configuration value for that key stands.
+ *
+ * An override document that fedimint-client has not fetched, because the
+ * URL is unreachable, returns something other than a JSON object keyed by
+ * federation id, or has no entry for this federation, contributes nothing.
+ * The SDK waits only briefly for the override, so it never holds up the
+ * merged view: until fedimint-client has fetched and cached the document,
+ * it contributes nothing. In particular, **the first reads after joining,
+ * or after the app starts with nothing cached, may not include the
+ * override.** It is cached and refreshed in the background, so a later read
+ * picks it up. Until that first fetch finishes, each `get` or `all` call can
+ * wait up to 500 ms for it.
+ *
+ * **Known limitation: after the federation's configuration changes, old
+ * configuration values can show for a while.** fedimint-client caches the
+ * configuration metadata together with the override document, as one set of
+ * entries, and the SDK lays that cache over the current configuration. The
+ * cache does not record which entries came from the override, so the SDK
+ * cannot drop only the old configuration values. Until fedimint-client
+ * fetches the override document again, the old values, and keys the new
+ * configuration removed, win over the current configuration. That is
+ * briefly after the app starts, or for as long as the override URL stays
+ * unreachable. This happens only for federations whose configuration names a
+ * `meta_override_url`, and consensus values are not affected.
  *
  * # The merged view is a lossy projection, and these are its exact rules
  *
@@ -9376,7 +9638,7 @@ const FfiConverterTypeLightning = new FfiConverterObject(
  *
  * 1. **Decode as UTF-8.** If the bytes are not valid UTF-8, the consensus
  * document contributes **nothing**: no keys at all, and the merged view
- * is the configuration metadata alone.
+ * is the override and configuration metadata alone.
  * 2. **Parse as JSON.** If the decoded text does not parse as JSON, the
  * consensus document again contributes nothing.
  * 3. **Require a top-level object.** If the document parses to anything
@@ -9388,13 +9650,14 @@ const FfiConverterTypeLightning = new FfiConverterObject(
  * or **`null`** contributes its JSON text (`42`, `true`, `null`) and
  * stops being distinguishable from a string that happens to read the
  * same. A **nested object or array** cannot be projected to a string and
- * is **skipped**: that key contributes nothing from consensus.
+ * is **skipped**: that key contributes nothing from that document.
  * 5. **Skipped is "not defined", never "defined as empty".** A key skipped
- * by rule 4 is treated exactly as though consensus had not defined it:
- * the configuration value for that key stands if there is one, and if
- * there is none the key is absent from the merged view entirely. An
- * unprojectable value never surfaces as an empty string and never blanks
- * out a configuration value it would otherwise have overridden.
+ * by rule 4 is treated exactly as though that document had not defined
+ * it: the value from the next source down in the precedence order stands
+ * if there is one, and if there is none the key is absent from the
+ * merged view entirely. An unprojectable value never surfaces as an
+ * empty string and never blanks out a value it would otherwise have
+ * overridden.
  *
  * Note what rules 1 to 3 mean in practice: a consensus document that is not
  * UTF-8 JSON with an object at its root is *invisible* to the merged view.
@@ -9411,14 +9674,15 @@ export interface MetaLike {
   /**
    * The whole merged view.
    *
-   * Every key from either source, with consensus values winning where both
-   * define one, subject to the same projection rules as [`Meta::get`]. A
-   * key is present here only if the projection could
+   * Every key from any source, with consensus values winning over override
+   * values and override values winning over configuration values where
+   * more than one defines a key, subject to the same projection rules as
+   * [`Meta::get`]. A key is present here only if the projection could
    * represent it as a string: an undecodable, unparseable, or non-object
    * consensus document contributes no keys, and a key whose consensus
    * value is a nested object or array is skipped in favour of the
-   * configuration value, or omitted if there is none. This map is
-   * therefore a view for rendering, never an inventory of what the
+   * override or configuration value, or omitted if there is neither. This
+   * map is therefore a view for rendering, never an inventory of what the
    * federation's metadata contains; [`Meta::consensus_metadata`] is that.
    *
    * Ordered by key: the map is a
@@ -9438,7 +9702,7 @@ export interface MetaLike {
    *
    * Synchronous and infallible: this comes from configuration the SDK
    * already holds locally, so there is nothing to fetch and nothing to
-   * fail. No consensus values are merged in.
+   * fail. No override or consensus values are merged in.
    */
   configMetadata(): MetaMap
   /**
@@ -9466,19 +9730,21 @@ export interface MetaLike {
    * Looks up one key in the merged view.
    *
    * Returns the consensus value if the meta module defines this key with
-   * a value the projection can represent, the configuration value if only
-   * the configuration does, and `None` if neither does. Asynchronous and
-   * fallible because reading consensus metadata may require contacting the
-   * federation.
+   * a value the projection can represent, otherwise the override value if
+   * the override document defines it, otherwise the configuration value,
+   * and `None` if no source does. Asynchronous and fallible because
+   * reading consensus metadata may require contacting the federation.
    *
    * **`None` is not proof the key is unset.** The projection is governed
    * by the rules on [`Meta`] and it declines rather than guesses: a
    * consensus document that is not valid UTF-8, does not parse as JSON, or
    * is not a JSON object contributes no keys at all, and a key whose value
    * is a nested object or array is skipped as though consensus had not
-   * defined it (the configuration value, if any, then stands). A caller
-   * that needs to distinguish "absent" from "present but not projectable"
-   * must read [`Meta::consensus_metadata`] and interpret
+   * defined it (the override or configuration value, if any, then
+   * stands). The override document follows the same rules, and an
+   * override document that has not been fetched contributes nothing. A
+   * caller that needs to distinguish "absent" from "present but not
+   * projectable" must read [`Meta::consensus_metadata`] and interpret
    * [`ConsensusMetadata::value`] itself.
    *
    * # Errors
@@ -9504,33 +9770,82 @@ export type MetaInterface = MetaLike
  * capability facades this is unconditional: every federation has
  * configuration metadata, so there is always something here to read.
  *
- * # Two sources, one merged view
+ * # Three sources, one merged view
  *
- * A federation can describe itself in two places, and they are genuinely
+ * A federation can describe itself in three places, and they are genuinely
  * different things:
  *
  * - **Configuration metadata** is baked into the federation's consensus
  * configuration. It is fixed for the life of that configuration, is
  * available locally without asking anyone, and is what a
  * [`FederationPreview`](crate::FederationPreview) shows before joining.
+ * - **Override metadata** is a JSON document the federation publishes at
+ * the URL its configuration names under `meta_override_url`, keyed by
+ * federation id. Whoever hosts that URL can change it without a new
+ * configuration. fedimint-client fetches it for every client the SDK
+ * builds and refreshes it in the background; the SDK reads that cached
+ * copy and does not fetch it itself. Only `meta_override_url` is read:
+ * the older `meta_external_url` key is not, because fedimint-client does
+ * not read it either.
  * - **Consensus metadata** lives in the federation's meta module, is
  * agreed by the guardians at runtime, and is *revisioned*: the
  * guardians can change it, and each change bumps a revision number.
  * Not every federation runs a meta module.
  *
- * Most applications want neither of those specifically; they want to know
+ * Most applications want none of those specifically; they want to know
  * "what is this federation's welcome message" and to get the current
  * answer. [`Meta::get`] and [`Meta::all`] provide that as a merged view,
- * with a single precedence rule: **consensus metadata overrides
- * configuration metadata, per key**. A key present in both takes its value
- * from consensus, because consensus metadata is the one the guardians can
- * update; keys present in only one source appear unchanged.
+ * with a single precedence order, applied **per key**:
  *
- * The raw sources stay available separately:
+ * **consensus metadata, then override metadata, then configuration
+ * metadata.**
+ *
+ * A key takes its value from the first source in that order that defines
+ * it; keys present in only one source appear unchanged. This is the order
+ * fedimint-client itself uses: its legacy meta source lays the override
+ * document over the configuration metadata, and its meta-module source
+ * prefers the meta module's consensus value over that legacy source. The
+ * SDK applies both steps per key rather than per document, so a key the
+ * meta module does not define still shows the override or configuration
+ * value.
+ *
+ * The configuration and consensus sources stay available separately:
  * [`Meta::config_metadata`] and [`Meta::consensus_metadata`], so an
  * application that needs to know *where* a value came from, or that needs
  * the consensus revision, is not forced to work backwards from the merged
- * result.
+ * result. The override document has no accessor of its own: fedimint-client
+ * caches it already laid over the configuration metadata, so which source a
+ * value came from is gone by the time the SDK reads it.
+ *
+ * # When the override document contributes
+ *
+ * The override document is a JSON object, and its entries are projected by
+ * rules 4 and 5 below, exactly like the consensus document's: one set of
+ * rules for both JSON sources. A nested object or array in the override is
+ * skipped, and the configuration value for that key stands.
+ *
+ * An override document that fedimint-client has not fetched, because the
+ * URL is unreachable, returns something other than a JSON object keyed by
+ * federation id, or has no entry for this federation, contributes nothing.
+ * The SDK waits only briefly for the override, so it never holds up the
+ * merged view: until fedimint-client has fetched and cached the document,
+ * it contributes nothing. In particular, **the first reads after joining,
+ * or after the app starts with nothing cached, may not include the
+ * override.** It is cached and refreshed in the background, so a later read
+ * picks it up. Until that first fetch finishes, each `get` or `all` call can
+ * wait up to 500 ms for it.
+ *
+ * **Known limitation: after the federation's configuration changes, old
+ * configuration values can show for a while.** fedimint-client caches the
+ * configuration metadata together with the override document, as one set of
+ * entries, and the SDK lays that cache over the current configuration. The
+ * cache does not record which entries came from the override, so the SDK
+ * cannot drop only the old configuration values. Until fedimint-client
+ * fetches the override document again, the old values, and keys the new
+ * configuration removed, win over the current configuration. That is
+ * briefly after the app starts, or for as long as the override URL stays
+ * unreachable. This happens only for federations whose configuration names a
+ * `meta_override_url`, and consensus values are not affected.
  *
  * # The merged view is a lossy projection, and these are its exact rules
  *
@@ -9543,7 +9858,7 @@ export type MetaInterface = MetaLike
  *
  * 1. **Decode as UTF-8.** If the bytes are not valid UTF-8, the consensus
  * document contributes **nothing**: no keys at all, and the merged view
- * is the configuration metadata alone.
+ * is the override and configuration metadata alone.
  * 2. **Parse as JSON.** If the decoded text does not parse as JSON, the
  * consensus document again contributes nothing.
  * 3. **Require a top-level object.** If the document parses to anything
@@ -9555,13 +9870,14 @@ export type MetaInterface = MetaLike
  * or **`null`** contributes its JSON text (`42`, `true`, `null`) and
  * stops being distinguishable from a string that happens to read the
  * same. A **nested object or array** cannot be projected to a string and
- * is **skipped**: that key contributes nothing from consensus.
+ * is **skipped**: that key contributes nothing from that document.
  * 5. **Skipped is "not defined", never "defined as empty".** A key skipped
- * by rule 4 is treated exactly as though consensus had not defined it:
- * the configuration value for that key stands if there is one, and if
- * there is none the key is absent from the merged view entirely. An
- * unprojectable value never surfaces as an empty string and never blanks
- * out a configuration value it would otherwise have overridden.
+ * by rule 4 is treated exactly as though that document had not defined
+ * it: the value from the next source down in the precedence order stands
+ * if there is one, and if there is none the key is absent from the
+ * merged view entirely. An unprojectable value never surfaces as an
+ * empty string and never blanks out a value it would otherwise have
+ * overridden.
  *
  * Note what rules 1 to 3 mean in practice: a consensus document that is not
  * UTF-8 JSON with an object at its root is *invisible* to the merged view.
@@ -9588,14 +9904,15 @@ export class Meta extends UniffiAbstractObject implements MetaLike {
   /**
    * The whole merged view.
    *
-   * Every key from either source, with consensus values winning where both
-   * define one, subject to the same projection rules as [`Meta::get`]. A
-   * key is present here only if the projection could
+   * Every key from any source, with consensus values winning over override
+   * values and override values winning over configuration values where
+   * more than one defines a key, subject to the same projection rules as
+   * [`Meta::get`]. A key is present here only if the projection could
    * represent it as a string: an undecodable, unparseable, or non-object
    * consensus document contributes no keys, and a key whose consensus
    * value is a nested object or array is skipped in favour of the
-   * configuration value, or omitted if there is none. This map is
-   * therefore a view for rendering, never an inventory of what the
+   * override or configuration value, or omitted if there is neither. This
+   * map is therefore a view for rendering, never an inventory of what the
    * federation's metadata contains; [`Meta::consensus_metadata`] is that.
    *
    * Ordered by key: the map is a
@@ -9661,7 +9978,7 @@ export class Meta extends UniffiAbstractObject implements MetaLike {
    *
    * Synchronous and infallible: this comes from configuration the SDK
    * already holds locally, so there is nothing to fetch and nothing to
-   * fail. No consensus values are merged in.
+   * fail. No override or consensus values are merged in.
    */
   configMetadata(): MetaMap {
     const __rb: Uint8Array = uniffiCaller.rustCall(
@@ -9751,19 +10068,21 @@ export class Meta extends UniffiAbstractObject implements MetaLike {
    * Looks up one key in the merged view.
    *
    * Returns the consensus value if the meta module defines this key with
-   * a value the projection can represent, the configuration value if only
-   * the configuration does, and `None` if neither does. Asynchronous and
-   * fallible because reading consensus metadata may require contacting the
-   * federation.
+   * a value the projection can represent, otherwise the override value if
+   * the override document defines it, otherwise the configuration value,
+   * and `None` if no source does. Asynchronous and fallible because
+   * reading consensus metadata may require contacting the federation.
    *
    * **`None` is not proof the key is unset.** The projection is governed
    * by the rules on [`Meta`] and it declines rather than guesses: a
    * consensus document that is not valid UTF-8, does not parse as JSON, or
    * is not a JSON object contributes no keys at all, and a key whose value
    * is a nested object or array is skipped as though consensus had not
-   * defined it (the configuration value, if any, then stands). A caller
-   * that needs to distinguish "absent" from "present but not projectable"
-   * must read [`Meta::consensus_metadata`] and interpret
+   * defined it (the override or configuration value, if any, then
+   * stands). The override document follows the same rules, and an
+   * override document that has not been fetched contributes nothing. A
+   * caller that needs to distinguish "absent" from "present but not
+   * projectable" must read [`Meta::consensus_metadata`] and interpret
    * [`ConsensusMetadata::value`] itself.
    *
    * # Errors
@@ -13549,7 +13868,7 @@ const FfiConverterTypeOperationSupport = (() => {
  * is not supported; and [`raw_kind`](AnyOperation::raw_kind) gives the
  * persisted discriminator verbatim, for logs and bug reports.
  *
- * The seven `as_*` accessors return `Some` only when the kind matches and
+ * The `as_*` accessors return `Some` only when the kind matches and
  * the operation is supported, and `None` otherwise, without distinguishing
  * a plain kind mismatch from an unsupported record of the matching kind:
  * use [`support`](AnyOperation::support) or
@@ -13707,7 +14026,7 @@ export type AnyOperationInterface = AnyOperationLike
  * is not supported; and [`raw_kind`](AnyOperation::raw_kind) gives the
  * persisted discriminator verbatim, for logs and bug reports.
  *
- * The seven `as_*` accessors return `Some` only when the kind matches and
+ * The `as_*` accessors return `Some` only when the kind matches and
  * the operation is supported, and `None` otherwise, without distinguishing
  * a plain kind mismatch from an unsupported record of the matching kind:
  * use [`support`](AnyOperation::support) or
@@ -14253,7 +14572,7 @@ export interface FederationLike {
    *
    * Reported as plain booleans so an application can decide what to
    * render before the user touches anything. It answers the same
-   * question as the three facade accessors below and exists alongside
+   * question as the facade accessors below and exists alongside
    * them for the case where a screen needs to know about several
    * capabilities at once without taking handles it will not use.
    */
@@ -14568,7 +14887,7 @@ export class Federation extends UniffiAbstractObject implements FederationLike {
    *
    * Reported as plain booleans so an application can decide what to
    * render before the user touches anything. It answers the same
-   * question as the three facade accessors below and exists alongside
+   * question as the facade accessors below and exists alongside
    * them for the case where a screen needs to know about several
    * capabilities at once without taking handles it will not use.
    */
@@ -14955,6 +15274,150 @@ const FfiConverterTypeRecoveryHandle = (() => {
         FfiConverterTypeFederation.allocationSize(value.federation) +
         FfiConverterTypeRecoveryOperation.allocationSize(value.progress)
       )
+    }
+  }
+  return new FFIConverter()
+})()
+
+// Enum: DiscoverySource
+export enum DiscoverySource_Tags {
+  Dev = 'Dev',
+  Nostr = 'Nostr',
+}
+/**
+ * Specifies the source for discovering federations.
+ */
+
+type DiscoverySource_Dev_interface = {
+  /**
+   * @private
+   * This field is private and should not be used, use `tag` instead.
+   */
+  readonly [uniffiTypeNameSymbol]: 'DiscoverySource'
+  tag: DiscoverySource_Tags.Dev
+}
+
+type DiscoverySource_Nostr_interface = {
+  /**
+   * @private
+   * This field is private and should not be used, use `tag` instead.
+   */
+  readonly [uniffiTypeNameSymbol]: 'DiscoverySource'
+  tag: DiscoverySource_Tags.Nostr
+  inner: Readonly<{ relays: Array<string> }>
+}
+export type DiscoverySource =
+  DiscoverySource_Dev_interface | DiscoverySource_Nostr_interface
+
+export const DiscoverySource = (() => {
+  /**
+   * Dev mode: returns a hardcoded display-only test federation without network queries.
+   *
+   * This fixture uses a dummy test invite (`wss://foo.bar/`) intended for UI
+   * layout and offline rendering; previewing or joining it will fail to connect.
+   */
+  class Dev_ extends UniffiEnum implements DiscoverySource_Dev_interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'DiscoverySource'
+    readonly tag = DiscoverySource_Tags.Dev
+    constructor() {
+      super('DiscoverySource', 'Dev')
+    }
+
+    static new(): Dev_ {
+      return new Dev_()
+    }
+
+    static instanceOf(obj: any): obj is Dev_ {
+      return obj.tag === DiscoverySource_Tags.Dev
+    }
+  }
+  /**
+   * Production mode: queries Nostr relays for NIP-87 (`kind:38173`) federation announcements.
+   */
+  class Nostr_ extends UniffiEnum implements DiscoverySource_Nostr_interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'DiscoverySource'
+    readonly tag = DiscoverySource_Tags.Nostr
+    readonly inner: Readonly<{ relays: Array<string> }>
+    constructor(inner: { relays: Array<string> }) {
+      super('DiscoverySource', 'Nostr')
+
+      this.inner = Object.freeze(inner)
+    }
+    static new(inner: { relays: Array<string> }): Nostr_ {
+      return new Nostr_(inner)
+    }
+
+    static instanceOf(obj: any): obj is Nostr_ {
+      return obj.tag === DiscoverySource_Tags.Nostr
+    }
+  }
+
+  function instanceOf(obj: any): obj is DiscoverySource {
+    return obj[uniffiTypeNameSymbol] === 'DiscoverySource'
+  }
+
+  return Object.freeze({
+    instanceOf,
+    Dev: Dev_,
+    Nostr: Nostr_,
+  })
+})()
+
+// FfiConverter for enum DiscoverySource
+const FfiConverterTypeDiscoverySource = (() => {
+  type TypeName = DiscoverySource
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: UniffiCursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return new DiscoverySource.Dev()
+        case 2:
+          return new DiscoverySource.Nostr({
+            relays: FfiConverterSequenceString.readFromCursor(c),
+          })
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase()
+      }
+    }
+    writeIntoCursor(value: TypeName, c: UniffiCursor): void {
+      switch (value.tag) {
+        case DiscoverySource_Tags.Dev: {
+          c.writeI32(1)
+          return
+        }
+        case DiscoverySource_Tags.Nostr: {
+          c.writeI32(2)
+          const inner = value.inner
+          FfiConverterSequenceString.writeIntoCursor(inner.relays, c)
+          return
+        }
+        default:
+          // Throwing from here means that DiscoverySource_Tags hasn't matched an ordinal.
+          throw new UniffiInternalError.UnexpectedEnumCase()
+      }
+    }
+    allocationSize(value: TypeName): number {
+      switch (value.tag) {
+        case DiscoverySource_Tags.Dev: {
+          return 4
+        }
+        case DiscoverySource_Tags.Nostr: {
+          const inner = value.inner
+          let size = 4
+          size += FfiConverterSequenceString.allocationSize(inner.relays)
+          return size
+        }
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase()
+      }
     }
   }
   return new FFIConverter()
@@ -15561,6 +16024,13 @@ export interface SdkLike {
     asyncOpts_?: { signal: AbortSignal },
   ) /*throws*/ : Promise<void>
   /**
+   * See [`Sdk::discover_federations`].
+   */
+  discoverFederations(
+    source: DiscoverySource,
+    asyncOpts_?: { signal: AbortSignal },
+  ) /*throws*/ : Promise<Array<DiscoveredFederation>>
+  /**
    * Returns this instance's seed phrase, for the user to write down.
    *
    * The name says *export* on purpose: this is the one call that takes a
@@ -15964,22 +16434,27 @@ export interface SdkLike {
    * [`Sdk::federation_status`]) and the infallible accessors on
    * [`Federation`]. Shutdown is idempotent.
    *
-   * # It does not release the storage
+   * # It gives the storage back
    *
-   * The location stays claimed until the store on it is closed, which
-   * happens when the last handle built on this instance is dropped:
-   * every [`Sdk`], this one included, every [`Federation`], and every
-   * operation handle and subscriber taken from a federation. Until then a
-   * [`SdkBuilder::build`] against the same location is refused with
-   * [`StorageInUse`](crate::ErrorCode::StorageInUse), promptly rather
-   * than by waiting, whether the attempt comes from this process or
-   * another one.
+   * Once this returns `Ok`, the store is closed and the location can be
+   * opened again at once, by this process or another one, even while
+   * handles built on this instance are still alive: this [`Sdk`], a
+   * [`Federation`], an operation handle or a subscriber that a garbage
+   * collector has not got round to yet. Those handles keep answering as
+   * described above and never reach the location again, so an application
+   * can switch wallets or restore one in place without destroying them
+   * first. In a browser the location is handed back when the worker
+   * hosting the instance ends instead, which the web package does on
+   * `close()`.
    *
-   * So an application that opens a location, closes it and opens it
-   * again, to switch wallets or to restore one, has to let go of
-   * everything it holds from the first instance between the two. On a
-   * binding where handles are foreign objects, letting go means
-   * destroying them rather than waiting for a garbage collector.
+   * Closing waits for the storage transactions already running to end, up
+   * to a deadline of a few seconds. If one is still running then, this
+   * returns [`Storage`](crate::ErrorCode::Storage), and the store is closed
+   * as soon as that transaction ends; an attempt to open the location
+   * before then is refused with
+   * [`StorageInUse`](crate::ErrorCode::StorageInUse). Calling this again
+   * waits for that same close, under the same deadline, and returns `Ok`
+   * only once it has finished.
    *
    * # It is an optimisation, not a requirement
    *
@@ -16027,8 +16502,9 @@ export interface SdkLike {
    *
    * # Errors
    *
-   * [`Storage`](crate::ErrorCode::Storage) if the final flush fails. The
-   * instance is closed either way.
+   * [`Storage`](crate::ErrorCode::Storage) if the final flush fails, or
+   * if the storage could not be closed by the deadline above. The instance
+   * is closed either way.
    */
   shutdown(asyncOpts_?: { signal: AbortSignal }) /*throws*/ : Promise<void>
   /**
@@ -16285,6 +16761,63 @@ export class Sdk extends UniffiAbstractObject implements SdkLike {
         /*freeFunc:*/ nativeModule()
           .ubrn_ffi_fedimint_sdk_rust_future_free_void,
         /*liftFunc:*/ (_v) => {},
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+        /*asyncOpts:*/ asyncOpts_,
+        /*errorHandler:*/ FfiConverterTypeError__as_error.lift.bind(
+          FfiConverterTypeError__as_error,
+        ),
+      )
+    } catch (__error: any) {
+      if (uniffiIsDebug && __error instanceof Error) {
+        __error.stack = __stack
+      }
+      throw __error
+    }
+  }
+
+  /**
+   * See [`Sdk::discover_federations`].
+   */
+  async discoverFederations(
+    source: DiscoverySource,
+    asyncOpts_?: { signal: AbortSignal },
+  ): Promise<Array<DiscoveredFederation>> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined
+    try {
+      return await uniffiRustCallAsync(
+        /*rustCaller:*/ uniffiCaller,
+        /*rustFutureFunc:*/ () => {
+          return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_sdk_discover_federations(
+            uniffiTypeSdkObjectFactory.clonePointer(this),
+            FfiConverterTypeDiscoverySource.lower(
+              source,
+              nativeModule().rustbuffer_alloc,
+            ),
+          )
+        },
+        /*pollFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_poll_rust_buffer,
+        /*cancelFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_cancel_rust_buffer,
+        /*completeFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_complete_rust_buffer,
+        /*freeFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_free_rust_buffer,
+        // Async returns always go through the JS-side converter: the
+        // FFI symbol returns the future handle (u64), and the user-level
+        // RustBuffer comes back via the shared `rust_future_complete_*`
+        // export. The bytes the runtime hands back must be deserialized
+        // here using the per-callable return-type converter.
+        // Borrowed view over foreign memory: the call site owns the free,
+        // as on the sync paths. Unconditional — a no-op where buffers are
+        // already JS-owned.
+        /*liftFunc:*/ (__rb) => {
+          try {
+            return FfiConverterSequenceTypeDiscoveredFederation.lift(__rb)
+          } finally {
+            nativeModule().rustbuffer_free(__rb)
+          }
+        },
         /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
         /*asyncOpts:*/ asyncOpts_,
         /*errorHandler:*/ FfiConverterTypeError__as_error.lift.bind(
@@ -17109,22 +17642,27 @@ export class Sdk extends UniffiAbstractObject implements SdkLike {
    * [`Sdk::federation_status`]) and the infallible accessors on
    * [`Federation`]. Shutdown is idempotent.
    *
-   * # It does not release the storage
+   * # It gives the storage back
    *
-   * The location stays claimed until the store on it is closed, which
-   * happens when the last handle built on this instance is dropped:
-   * every [`Sdk`], this one included, every [`Federation`], and every
-   * operation handle and subscriber taken from a federation. Until then a
-   * [`SdkBuilder::build`] against the same location is refused with
-   * [`StorageInUse`](crate::ErrorCode::StorageInUse), promptly rather
-   * than by waiting, whether the attempt comes from this process or
-   * another one.
+   * Once this returns `Ok`, the store is closed and the location can be
+   * opened again at once, by this process or another one, even while
+   * handles built on this instance are still alive: this [`Sdk`], a
+   * [`Federation`], an operation handle or a subscriber that a garbage
+   * collector has not got round to yet. Those handles keep answering as
+   * described above and never reach the location again, so an application
+   * can switch wallets or restore one in place without destroying them
+   * first. In a browser the location is handed back when the worker
+   * hosting the instance ends instead, which the web package does on
+   * `close()`.
    *
-   * So an application that opens a location, closes it and opens it
-   * again, to switch wallets or to restore one, has to let go of
-   * everything it holds from the first instance between the two. On a
-   * binding where handles are foreign objects, letting go means
-   * destroying them rather than waiting for a garbage collector.
+   * Closing waits for the storage transactions already running to end, up
+   * to a deadline of a few seconds. If one is still running then, this
+   * returns [`Storage`](crate::ErrorCode::Storage), and the store is closed
+   * as soon as that transaction ends; an attempt to open the location
+   * before then is refused with
+   * [`StorageInUse`](crate::ErrorCode::StorageInUse). Calling this again
+   * waits for that same close, under the same deadline, and returns `Ok`
+   * only once it has finished.
    *
    * # It is an optimisation, not a requirement
    *
@@ -17172,8 +17710,9 @@ export class Sdk extends UniffiAbstractObject implements SdkLike {
    *
    * # Errors
    *
-   * [`Storage`](crate::ErrorCode::Storage) if the final flush fails. The
-   * instance is closed either way.
+   * [`Storage`](crate::ErrorCode::Storage) if the final flush fails, or
+   * if the storage could not be closed by the deadline above. The instance
+   * is closed either way.
    */
   async shutdown(asyncOpts_?: {
     signal: AbortSignal
@@ -17366,23 +17905,13 @@ const FfiConverterOptionalTypeDetailEnvelope = new FfiConverterOptional(
   FfiConverterTypeDetailEnvelope,
 )
 
-// FfiConverter for NotesLike | undefined
-const FfiConverterOptionalTypeNotes = new FfiConverterOptional(
-  FfiConverterTypeNotes,
-)
-
-// FfiConverter for RawErrorDetails | undefined
-const FfiConverterOptionalTypeRawErrorDetails = new FfiConverterOptional(
-  FfiConverterTypeRawErrorDetails,
-)
-
-// FfiConverter for EcashSendState | undefined
-const FfiConverterOptionalTypeEcashSendState = new FfiConverterOptional(
-  FfiConverterTypeEcashSendState,
-)
-
 // FfiConverter for string | undefined
 const FfiConverterOptionalString = new FfiConverterOptional(FfiConverterString)
+
+// FfiConverter for Network | undefined
+const FfiConverterOptionalTypeNetwork = new FfiConverterOptional(
+  FfiConverterTypeNetwork,
+)
 
 // FfiConverter for Array<string>
 const FfiConverterSequenceString = new FfiConverterArray(FfiConverterString)
@@ -17400,6 +17929,31 @@ const FfiConverterMapStringString = new FfiConverterMap(
 export type MetaMap = Map<string, string>
 // FfiConverter for MetaMap, a type alias for Map<string, string>.
 const FfiConverterTypeMetaMap = FfiConverterMapStringString
+
+// FfiConverter for FederationId | undefined
+const FfiConverterOptionalTypeFederationId = new FfiConverterOptional(
+  FfiConverterTypeFederationId,
+)
+
+// FfiConverter for InviteCodeLike | undefined
+const FfiConverterOptionalTypeInviteCode = new FfiConverterOptional(
+  FfiConverterTypeInviteCode,
+)
+
+// FfiConverter for NotesLike | undefined
+const FfiConverterOptionalTypeNotes = new FfiConverterOptional(
+  FfiConverterTypeNotes,
+)
+
+// FfiConverter for RawErrorDetails | undefined
+const FfiConverterOptionalTypeRawErrorDetails = new FfiConverterOptional(
+  FfiConverterTypeRawErrorDetails,
+)
+
+// FfiConverter for EcashSendState | undefined
+const FfiConverterOptionalTypeEcashSendState = new FfiConverterOptional(
+  FfiConverterTypeEcashSendState,
+)
 
 // FfiConverter for GatewayId | undefined
 const FfiConverterOptionalTypeGatewayId = new FfiConverterOptional(
@@ -17507,6 +18061,11 @@ const FfiConverterOptionalTypeAnyOperation = new FfiConverterOptional(
   FfiConverterTypeAnyOperation,
 )
 
+// FfiConverter for Array<DiscoveredFederation>
+const FfiConverterSequenceTypeDiscoveredFederation = new FfiConverterArray(
+  FfiConverterTypeDiscoveredFederation,
+)
+
 // FfiConverter for FederationLike | undefined
 const FfiConverterOptionalTypeFederation = new FfiConverterOptional(
   FfiConverterTypeFederation,
@@ -17560,6 +18119,14 @@ function uniffiEnsureInitialized() {
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_func_create_fedimint_sdk',
+    )
+  }
+  if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_func_default_discovery_relays() !==
+    43030
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_func_default_discovery_relays',
     )
   }
   if (
@@ -17892,7 +18459,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_federation_capabilities() !==
-    44324
+    13842
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_federation_capabilities',
@@ -18171,7 +18738,7 @@ function uniffiEnsureInitialized() {
     )
   }
   if (
-    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_meta_all() !== 17691
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_meta_all() !== 28170
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_meta_all',
@@ -18179,7 +18746,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_meta_config_metadata() !==
-    5102
+    3949
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_meta_config_metadata',
@@ -18194,7 +18761,7 @@ function uniffiEnsureInitialized() {
     )
   }
   if (
-    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_meta_get() !== 53450
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_meta_get() !== 35728
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_meta_get',
@@ -18230,6 +18797,22 @@ function uniffiEnsureInitialized() {
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_notes_display',
+    )
+  }
+  if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_notes_federation_id() !==
+    41994
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_notes_federation_id',
+    )
+  }
+  if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_notes_invite_code() !==
+    16194
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_notes_invite_code',
     )
   }
   if (
@@ -18473,6 +19056,14 @@ function uniffiEnsureInitialized() {
     )
   }
   if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_sdk_discover_federations() !==
+    2929
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_sdk_discover_federations',
+    )
+  }
+  if (
     nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_sdk_export_mnemonic() !==
     7225
   ) {
@@ -18569,7 +19160,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_sdk_shutdown() !==
-    5792
+    7393
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_sdk_shutdown',
@@ -18602,6 +19193,8 @@ export default Object.freeze({
     FfiConverterTypeDetailEnvelope,
     FfiConverterTypeDiagnostic,
     FfiConverterTypeDirection,
+    FfiConverterTypeDiscoveredFederation,
+    FfiConverterTypeDiscoverySource,
     FfiConverterTypeEcash,
     FfiConverterTypeEcashQuote,
     FfiConverterTypeEcashReceiveDetails,

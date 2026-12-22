@@ -133,6 +133,10 @@ RustBuffer uniffi_fedimint_sdk_fn_method_error_details(
     /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
 RustBuffer uniffi_fedimint_sdk_fn_method_error_reason(
     /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
+RustBuffer uniffi_fedimint_sdk_fn_method_error_uniffi_trait_debug(
+    /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
+RustBuffer uniffi_fedimint_sdk_fn_method_error_uniffi_trait_display(
+    /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
 /*handle*/ uint64_t uniffi_fedimint_sdk_fn_clone_balanceupdates(
     /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
 void uniffi_fedimint_sdk_fn_free_balanceupdates(
@@ -439,6 +443,8 @@ void uniffi_fedimint_sdk_fn_free_sdk(
     /*handle*/ uint64_t ptr, RustBuffer id);
 /*handle*/ uint64_t uniffi_fedimint_sdk_fn_method_sdk_resume_recovery(
     /*handle*/ uint64_t ptr, RustBuffer id);
+/*handle*/ uint64_t uniffi_fedimint_sdk_fn_method_sdk_discover_federations(
+    /*handle*/ uint64_t ptr, RustBuffer source);
 RustBuffer uniffi_fedimint_sdk_fn_method_sdk_federation(
     /*handle*/ uint64_t ptr, RustBuffer id, RustCallStatus *uniffi_out_err);
 RustBuffer uniffi_fedimint_sdk_fn_method_sdk_federation_status(
@@ -492,13 +498,19 @@ void uniffi_fedimint_sdk_fn_free_notes(
 /*handle*/ uint64_t
 uniffi_fedimint_sdk_fn_constructor_notes_parse(RustBuffer notes,
                                                RustCallStatus *uniffi_out_err);
+RustBuffer uniffi_fedimint_sdk_fn_method_notes_invite_code(
+    /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
 RustBuffer uniffi_fedimint_sdk_fn_method_notes_display(
+    /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
+RustBuffer uniffi_fedimint_sdk_fn_method_notes_federation_id(
     /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
 uint64_t uniffi_fedimint_sdk_fn_method_notes_value(
     /*handle*/ uint64_t ptr, RustCallStatus *uniffi_out_err);
 /*handle*/ uint64_t
 uniffi_fedimint_sdk_fn_func_create_fedimint_sdk(RustBuffer data_dir,
                                                 RustBuffer mnemonic);
+RustBuffer uniffi_fedimint_sdk_fn_func_default_discovery_relays(
+    RustCallStatus *uniffi_out_err);
 RustBuffer ffi_fedimint_sdk_rustbuffer_alloc(uint64_t size,
                                              RustCallStatus *uniffi_out_err);
 RustBuffer
@@ -618,6 +630,7 @@ void ffi_fedimint_sdk_rust_future_free_void(
 void ffi_fedimint_sdk_rust_future_complete_void(
     /*handle*/ uint64_t handle, RustCallStatus *uniffi_out_err);
 uint16_t uniffi_fedimint_sdk_checksum_func_create_fedimint_sdk();
+uint16_t uniffi_fedimint_sdk_checksum_func_default_discovery_relays();
 uint16_t uniffi_fedimint_sdk_checksum_method_ecash_quote();
 uint16_t uniffi_fedimint_sdk_checksum_method_ecash_receive();
 uint16_t uniffi_fedimint_sdk_checksum_method_ecash_send();
@@ -730,6 +743,7 @@ uint16_t uniffi_fedimint_sdk_checksum_method_federationstatusupdates_next();
 uint16_t uniffi_fedimint_sdk_checksum_method_sdk_recover();
 uint16_t uniffi_fedimint_sdk_checksum_method_sdk_recovery_status();
 uint16_t uniffi_fedimint_sdk_checksum_method_sdk_resume_recovery();
+uint16_t uniffi_fedimint_sdk_checksum_method_sdk_discover_federations();
 uint16_t uniffi_fedimint_sdk_checksum_method_sdk_federation();
 uint16_t uniffi_fedimint_sdk_checksum_method_sdk_federation_status();
 uint16_t uniffi_fedimint_sdk_checksum_method_sdk_federations();
@@ -745,7 +759,9 @@ uint16_t uniffi_fedimint_sdk_checksum_method_sdk_stored_federations();
 uint16_t uniffi_fedimint_sdk_checksum_method_invitecode_display();
 uint16_t uniffi_fedimint_sdk_checksum_method_invitecode_federation_id();
 uint16_t uniffi_fedimint_sdk_checksum_method_mnemonic_words();
+uint16_t uniffi_fedimint_sdk_checksum_method_notes_invite_code();
 uint16_t uniffi_fedimint_sdk_checksum_method_notes_display();
+uint16_t uniffi_fedimint_sdk_checksum_method_notes_federation_id();
 uint16_t uniffi_fedimint_sdk_checksum_method_notes_value();
 uint16_t uniffi_fedimint_sdk_checksum_constructor_invitecode_parse();
 uint16_t uniffi_fedimint_sdk_checksum_constructor_mnemonic_from_words();
@@ -2354,6 +2370,32 @@ NativeFedimintSdk::NativeFedimintSdk(
                  const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_fedimint_sdk_fn_method_error_reason(
                 rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_debug"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_debug"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_debug(
+                    rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_display"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_display"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_display(
+                    rt, thisVal, args, count);
           });
   props["ubrn_uniffi_fedimint_sdk_fn_clone_balanceupdates"] =
       jsi::Function::createFromHostFunction(
@@ -4049,6 +4091,19 @@ NativeFedimintSdk::NativeFedimintSdk(
             return this->cpp_uniffi_fedimint_sdk_fn_method_sdk_resume_recovery(
                 rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_sdk_discover_federations"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_fedimint_sdk_fn_method_sdk_discover_federations"),
+          2,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_fn_method_sdk_discover_federations(
+                    rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_fedimint_sdk_fn_method_sdk_federation"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -4335,6 +4390,17 @@ NativeFedimintSdk::NativeFedimintSdk(
             return this->cpp_uniffi_fedimint_sdk_fn_constructor_notes_parse(
                 rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_notes_invite_code"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_method_notes_invite_code"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_fedimint_sdk_fn_method_notes_invite_code(
+                rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_fedimint_sdk_fn_method_notes_display"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -4344,6 +4410,17 @@ NativeFedimintSdk::NativeFedimintSdk(
           [this](jsi::Runtime &rt, const jsi::Value &thisVal,
                  const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_fedimint_sdk_fn_method_notes_display(
+                rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_method_notes_federation_id"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_method_notes_federation_id"),
+          1,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this->cpp_uniffi_fedimint_sdk_fn_method_notes_federation_id(
                 rt, thisVal, args, count);
           });
   props["ubrn_uniffi_fedimint_sdk_fn_method_notes_value"] =
@@ -4367,6 +4444,18 @@ NativeFedimintSdk::NativeFedimintSdk(
                  const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_fedimint_sdk_fn_func_create_fedimint_sdk(
                 rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_fn_func_default_discovery_relays"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_fn_func_default_discovery_relays"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_fn_func_default_discovery_relays(
+                    rt, thisVal, args, count);
           });
   props["ubrn_ffi_fedimint_sdk_rust_future_poll_u8"] =
       jsi::Function::createFromHostFunction(
@@ -4906,6 +4995,18 @@ NativeFedimintSdk::NativeFedimintSdk(
                  const jsi::Value *args, size_t count) -> jsi::Value {
             return this
                 ->cpp_uniffi_fedimint_sdk_checksum_func_create_fedimint_sdk(
+                    rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_checksum_func_default_discovery_relays"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(rt, "ubrn_uniffi_fedimint_sdk_checksum_"
+                                        "func_default_discovery_relays"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_func_default_discovery_relays(
                     rt, thisVal, args, count);
           });
   props["ubrn_uniffi_fedimint_sdk_checksum_method_ecash_quote"] =
@@ -6200,6 +6301,18 @@ NativeFedimintSdk::NativeFedimintSdk(
                 ->cpp_uniffi_fedimint_sdk_checksum_method_sdk_resume_recovery(
                     rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_fedimint_sdk_checksum_method_sdk_discover_federations"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(rt, "ubrn_uniffi_fedimint_sdk_checksum_"
+                                        "method_sdk_discover_federations"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_method_sdk_discover_federations(
+                    rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_fedimint_sdk_checksum_method_sdk_federation"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -6381,6 +6494,18 @@ NativeFedimintSdk::NativeFedimintSdk(
             return this->cpp_uniffi_fedimint_sdk_checksum_method_mnemonic_words(
                 rt, thisVal, args, count);
           });
+  props["ubrn_uniffi_fedimint_sdk_checksum_method_notes_invite_code"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt, "ubrn_uniffi_fedimint_sdk_checksum_method_notes_invite_code"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_method_notes_invite_code(
+                    rt, thisVal, args, count);
+          });
   props["ubrn_uniffi_fedimint_sdk_checksum_method_notes_display"] =
       jsi::Function::createFromHostFunction(
           rt,
@@ -6391,6 +6516,19 @@ NativeFedimintSdk::NativeFedimintSdk(
                  const jsi::Value *args, size_t count) -> jsi::Value {
             return this->cpp_uniffi_fedimint_sdk_checksum_method_notes_display(
                 rt, thisVal, args, count);
+          });
+  props["ubrn_uniffi_fedimint_sdk_checksum_method_notes_federation_id"] =
+      jsi::Function::createFromHostFunction(
+          rt,
+          jsi::PropNameID::forAscii(
+              rt,
+              "ubrn_uniffi_fedimint_sdk_checksum_method_notes_federation_id"),
+          0,
+          [this](jsi::Runtime &rt, const jsi::Value &thisVal,
+                 const jsi::Value *args, size_t count) -> jsi::Value {
+            return this
+                ->cpp_uniffi_fedimint_sdk_checksum_method_notes_federation_id(
+                    rt, thisVal, args, count);
           });
   props["ubrn_uniffi_fedimint_sdk_checksum_method_notes_value"] =
       jsi::Function::createFromHostFunction(
@@ -7730,6 +7868,38 @@ jsi::Value NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_error_reason(
   RustCallStatus status =
       uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
   auto value = uniffi_fedimint_sdk_fn_method_error_reason(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi::fedimint_sdk::Bridging<RustBuffer>::toJs(rt, callInvoker,
+                                                          value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_debug(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_method_error_uniffi_trait_debug(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi::fedimint_sdk::Bridging<RustBuffer>::toJs(rt, callInvoker,
+                                                          value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_error_uniffi_trait_display(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_method_error_uniffi_trait_display(
       uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
                                                         args[0]),
       &status);
@@ -9780,6 +9950,19 @@ NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_sdk_resume_recovery(
   return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
                                                          value);
 }
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_sdk_discover_federations(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  auto value = uniffi_fedimint_sdk_fn_method_sdk_discover_federations(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      uniffi::fedimint_sdk::Bridging<RustBuffer>::fromJs(rt, callInvoker,
+                                                         args[1]));
+
+  return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
+                                                         value);
+}
 jsi::Value NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_sdk_federation(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
@@ -10146,12 +10329,44 @@ NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_constructor_notes_parse(
   return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
                                                          value);
 }
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_notes_invite_code(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_method_notes_invite_code(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi::fedimint_sdk::Bridging<RustBuffer>::toJs(rt, callInvoker,
+                                                          value);
+}
 jsi::Value NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_notes_display(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
   RustCallStatus status =
       uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
   auto value = uniffi_fedimint_sdk_fn_method_notes_display(
+      uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
+                                                        args[0]),
+      &status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi::fedimint_sdk::Bridging<RustBuffer>::toJs(rt, callInvoker,
+                                                          value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_method_notes_federation_id(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_method_notes_federation_id(
       uniffi_jsi::Bridging</*handle*/ uint64_t>::fromJs(rt, callInvoker,
                                                         args[0]),
       &status);
@@ -10187,6 +10402,19 @@ NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_func_create_fedimint_sdk(
 
   return uniffi_jsi::Bridging</*handle*/ uint64_t>::toJs(rt, callInvoker,
                                                          value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_fn_func_default_discovery_relays(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  RustCallStatus status =
+      uniffi::fedimint_sdk::Bridging<RustCallStatus>::rustSuccess(rt);
+  auto value = uniffi_fedimint_sdk_fn_func_default_discovery_relays(&status);
+  uniffi::fedimint_sdk::Bridging<RustCallStatus>::copyIntoJs(
+      rt, callInvoker, status, args[count - 1]);
+
+  return uniffi::fedimint_sdk::Bridging<RustBuffer>::toJs(rt, callInvoker,
+                                                          value);
 }
 jsi::Value NativeFedimintSdk::cpp_ffi_fedimint_sdk_rust_future_poll_u8(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
@@ -10748,6 +10976,14 @@ NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_func_create_fedimint_sdk(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
   auto value = uniffi_fedimint_sdk_checksum_func_create_fedimint_sdk();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value NativeFedimintSdk::
+    cpp_uniffi_fedimint_sdk_checksum_func_default_discovery_relays(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_func_default_discovery_relays();
 
   return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
@@ -11634,6 +11870,14 @@ NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_sdk_resume_recovery(
 
   return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
+jsi::Value NativeFedimintSdk::
+    cpp_uniffi_fedimint_sdk_checksum_method_sdk_discover_federations(
+        jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+        size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_method_sdk_discover_federations();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
 jsi::Value
 NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_sdk_federation(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
@@ -11755,10 +11999,26 @@ NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_mnemonic_words(
   return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }
 jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_notes_invite_code(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_method_notes_invite_code();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value
 NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_notes_display(
     jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
     size_t count) {
   auto value = uniffi_fedimint_sdk_checksum_method_notes_display();
+
+  return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
+}
+jsi::Value
+NativeFedimintSdk::cpp_uniffi_fedimint_sdk_checksum_method_notes_federation_id(
+    jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+    size_t count) {
+  auto value = uniffi_fedimint_sdk_checksum_method_notes_federation_id();
 
   return uniffi_jsi::Bridging<uint16_t>::toJs(rt, callInvoker, value);
 }

@@ -3,6 +3,9 @@ set shell := ["bash", "-c"]
 # Native libraries only (.so), via Nix. Shared by every binding generator,
 # and what the two-job CI split (android-native.yaml, android-sdk.yaml) uses
 # so a binding job can read an artifact instead of rebuilding.
+#
+# ANDROID_TARGETS="arm64" (or "arm64-v8a") narrows to arm64-v8a for local
+# emulator/device iteration (roughly half the work).
 build-android-so:
     ./scripts/nix-build-android-so.sh
 
@@ -31,7 +34,7 @@ build-android-apk:
 # Boot an emulator, install the example app and drive it with the Appium suite
 # (js/android/integration-tests) against a devimint federation — the Android
 # counterpart of `just test`, which does the same for the browser package's
-# tests (js/web/sdk-web), through the same scripts/setup_test_shell.sh. There is
+# tests (js/web/web-sdk), through the same scripts/setup_test_shell.sh. There is
 # deliberately no federation-free variant: one way to run this suite, so what CI
 # does and what you can reproduce are the same thing. Builds the APK first (see
 # build-android-apk); the script itself only installs one. `shape` picks the
@@ -40,16 +43,24 @@ build-android-apk:
 test-android-e2e shape="v1": build-android-apk
     FM_SDK_SHAPE={{shape}} nix develop --accept-flake-config .#android-tests -c scripts/setup_test_shell.sh bash scripts/e2e-android/run-android-e2e.sh
 
-# Test the release gates: the version and changelog scripts the release, tag
-# and bump workflows rely on. Needs only bash and git, no build.
-test-android-sdk-scripts:
-    ./scripts/test-android-sdk-scripts.sh
+# Test the release checks: the component, version and changelog scripts the
+# release, tag and bump workflows rely on. Needs only bash and git, no build.
+test-sdk-release-scripts:
+    ./scripts/test-sdk-release-scripts.sh
 
-# Test the React Native release scripts: what a valid release tag is, how the packages are
-# packed and checked, and when they are published. Needs only bash, git and node, no build.
+# Test the React Native scripts: how the packages are packed and checked, when they are published,
+# and how the iOS libraries are built, have their symbols hidden and are assembled into the
+# xcframework. Needs only bash, git and node, no build.
 test-react-native-sdk-scripts:
     ./scripts/test-react-native-sdk-scripts.sh
     ./scripts/test-assemble-rn-ios-xcframework.sh
+    ./scripts/test-build-sdk-rn-ios.sh
+    ./scripts/test-hide-ios-symbols.sh
+
+# Test the script behind the wasm module size check of a pull request. Needs only bash, gzip and
+# the usual POSIX tools, no build.
+test-sdk-web-scripts:
+    ./scripts/test-sdk-web-wasm-size.sh
 
 # Assemble the release AAR. Publishing to Maven Central is .github/workflows/android-sdk-release.yaml.
 build-android-aar: build-android-sdk
@@ -139,9 +150,10 @@ build-rn-android: generate-sdk-rn-bindings
     nix develop --accept-flake-config .#android -c pnpm --dir js run build:reactnative
 
 # iOS: cargo cross-compiles rust/fedimint-sdk inside the `.#ios` shell (macOS with Xcode only),
-# ubrn assembles the xcframework and regenerates the bindings. UBRN_IOS_TARGETS (comma separated)
-# narrows the slices; CI passes aarch64-apple-ios on pull requests. NIX_CONFIG serialises the
-# build so rocksdb and aws-lc-sys do not exhaust macos-latest's memory.
+# then ubrn assembles the xcframework from those libraries and regenerates the bindings, building
+# nothing itself (scripts/build-sdk-rn-ios.sh). UBRN_IOS_TARGETS (comma separated) narrows the
+# slices; CI passes aarch64-apple-ios on pull requests. NIX_CONFIG serialises the build so rocksdb
+# and aws-lc-sys do not exhaust macos-latest's memory.
 build-rn-ios:
     nix develop --accept-flake-config .#ios -c pnpm --dir js install
     NIX_CONFIG=$'max-jobs = 1\ncores = 1' \

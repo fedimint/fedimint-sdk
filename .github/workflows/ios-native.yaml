@@ -36,26 +36,16 @@ on:
 
   workflow_dispatch:
 
-  # On `main`, repopulate Cachix after anything that can invalidate the
-  # cross-compile — including the crate itself, so a PR that merges without
-  # having run this still lands warm.
-  push:
-    branches: [main]
-    paths:
-      - 'rust/fedimint-sdk/**'
-      - 'rust/uniffi-bindgen/**'
-      - 'nix/**'
-      - 'flake.nix'
-      - 'flake.lock'
-      - 'scripts/nix-build-ios-lib.sh'
-      - '.github/workflows/ios-native.yaml'
-
-  # Deliberately no `pull_request` trigger, matching android-native.yaml:
-  # swift-sdk.yaml calls this workflow and covers the same paths, so a PR
-  # trigger here would mean two cross-compiles of the same commit for any PR
-  # that touched both a Nix file and something under ios/. As two separate
+  # Deliberately no `pull_request`, `merge_group` or `push` trigger:
+  # swift-sdk.yaml calls this workflow and covers the same paths, so a trigger
+  # here would mean two cross-compiles of the same commit. As two separate
   # workflows they have different concurrency groups, so neither would cancel
-  # the other. One PR entry point instead: whatever needs the `.a` asks for it.
+  # the other. One entry point instead: whatever needs the `.a` asks for it.
+  #
+  # That includes refilling Cachix for main. swift-sdk.yaml runs in the merge
+  # queue whenever its path list changed, which covers everything that can
+  # invalidate this cross-compile, and main then moves to the commit the queue
+  # built, so the entries the queue's run pushed are the ones main needs.
 
 concurrency:
   group: ios-native-${{ github.head_ref || github.run_id }}
@@ -68,11 +58,18 @@ jobs:
   build:
     name: 'Cross-compile the Apple slices via Nix'
     # Apple Silicon, and it must be a macOS runner: every slice here compiles
-    # against the SDK inside Xcode. Unlike android-native.yaml there is no
-    # self-hosted mac with a persistent /nix/store, so a cold run downloads
-    # everything from Cachix — fast once warm, a full source build when not.
-    runs-on: macos-15
+    # against the SDK inside Xcode. Self-hosted, like android-native.yaml, for
+    # the persistent /nix/store. It is android-e2e.yml's Mac; see its header
+    # on fork runs and what a job leaves behind.
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
+    env:
+      # `relaxed` is what lets a derivation opt out of the sandbox with
+      # `__noChroot`. Without it these builds cannot see /usr/bin/clang or
+      # the Xcode SDK and fail at the first C dependency. Set here, not in
+      # install-nix-action, which skips its config where Nix is installed;
+      # the runner's user is trusted, so the daemon takes it.
+      NIX_CONFIG: sandbox = relaxed
     outputs:
       slices-artifact: apple-slices
 
@@ -83,17 +80,12 @@ jobs:
           persist-credentials: false
 
       - name: 'Install Nix'
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@v32
         with:
           nix_path: nixpkgs=channel:nixos-unstable
-          # `relaxed` is what lets a derivation opt out of the sandbox with
-          # `__noChroot`. Without it these builds cannot see /usr/bin/clang or
-          # the Xcode SDK and fail at the first C dependency.
-          extra_nix_config: |
-            sandbox = relaxed
 
       - name: 'Setup Cachix'
-        uses: cachix/cachix-action@v17
+        uses: cachix/cachix-action@v18
         with:
           name: fedimint
           authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
@@ -117,7 +109,7 @@ jobs:
         run: ./scripts/nix-build-ios-lib.sh
 
       - name: 'Upload Apple slices'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: apple-slices
           path: |
