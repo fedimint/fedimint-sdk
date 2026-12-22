@@ -1,8 +1,10 @@
 name: Rust SDK Continuous Integration
 
-# Continuous integration for the fedimint-sdk crate: build, test, clippy
-# (default + `--features uniffi`), rustfmt, doc, and the wasm-target check,
-# with and without `--features uniffi`.
+# Continuous integration for the fedimint-sdk crate: build, test, ast-grep, clippy
+# (default, `--features uniffi`, `--features extension-api`, `--features multisig`
+# and their combinations), rustfmt, doc, and the wasm-target check, with each
+# feature and all of them. The default build has the V2 modules only, so every
+# kind of check also runs with `--features v1-modules`, which adds the V1 ones.
 # The `--features uniffi` clippy is the cheap Android-surface gate: it
 # compiles the `#[uniffi::export]` blocks and type derives on the host, no
 # cross-compile. The real Android build (2 ABIs) lives in android-native.yaml,
@@ -26,6 +28,10 @@ on:
       # The host-side generator that reads fedimint-sdk's `uniffi` metadata;
       # the check job builds it and lints the crate under `--features uniffi`.
       - 'rust/uniffi-bindgen/**'
+      # ast-grep checks Rust files throughout the repository and its own rules.
+      - '**/*.rs'
+      - 'sgconfig.yml'
+      - '.config/ast-grep/**'
       - '.github/workflows/rust-sdk-ci.yaml'
       # The crate requires the fedimint release the flake pins, so a flake
       # bump has to re-run this workflow: pins-agree below checks flake.nix
@@ -113,7 +119,8 @@ jobs:
             case "$path" in
               # The list under `on.push.paths`, whose comments say why each
               # entry is in it.
-              rust/fedimint-sdk/* | rust/uniffi-bindgen/* | \
+              rust/fedimint-sdk/* | rust/uniffi-bindgen/* | *.rs | \
+                sgconfig.yml | .config/ast-grep/* | \
                 .github/workflows/rust-sdk-ci.yaml | flake.nix | flake.lock)
                 rust=true
                 ;;
@@ -121,6 +128,30 @@ jobs:
           done < "$changed_files"
 
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
+  ast-grep:
+    name: 'Check ast-grep rules and Rust source'
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 'Install ast-grep'
+        run: npm install --prefix "$RUNNER_TEMP/ast-grep" --ignore-scripts --no-audit --no-fund @ast-grep/cli@0.51.2
+
+      - name: 'Test and run ast-grep rules'
+        shell: bash
+        run: |
+          ast_grep="$RUNNER_TEMP/ast-grep/node_modules/.bin/ast-grep"
+          "$ast_grep" test --config sgconfig.yml
+          # Scan checked-in Rust sources, not local dependencies or build output.
+          git ls-files -z -- '*.rs' | xargs -0 -r "$ast_grep" scan --config sgconfig.yml --
 
   pins-agree:
     name: 'Check the fedimint pins agree'
@@ -167,8 +198,11 @@ jobs:
               | sed -nE 's/^[[:space:]]*url[[:space:]]*=[[:space:]]*"([^"]*)";[[:space:]]*$/\1/p'
           }
 
-          # Only an exact requirement keeps every later `cargo update` on this release.
-          deps=$(grep -E '^[[:space:]]*fedimint-' "$manifest" || true)
+          # Only an exact requirement keeps every later `cargo update` on this release. An
+          # optional one, `{ version = "=<version>", optional = true }`, is read as the same.
+          deps=$(grep -E '^[[:space:]]*fedimint-' "$manifest" \
+            | sed -E 's/^(fedimint-[A-Za-z0-9_-]+) = \{ version = ("[^"]*"), optional = true \}$/\1 = \2/' \
+            || true)
           [ -n "$deps" ] || fail "$manifest has no fedimint-* dependency"
           bad=$(printf '%s\n' "$deps" \
             | grep -vE '^fedimint-[A-Za-z0-9_-]+ = "=[0-9][0-9A-Za-z.+-]*"$' | head -n1 || true)
@@ -258,7 +292,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang libclang-dev cmake
 
       - name: 'Set up Rust'
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           # The crate is not at the repo root, and `defaults.run` does not
           # reach inside a composite action, so the build cache would key off
@@ -274,6 +308,15 @@ jobs:
         # fail a build; it aborts the process on the first rocksdb
         # transaction. See `async_compat_runtime` in src/lib.rs.
         run: cargo test --locked --lib --features uniffi async_compat
+
+      - name: 'Test the extension API and the multisig facade'
+        # Off by default, so the default test run above compiles none of it.
+        run: cargo test --locked --lib --features extension-api,multisig
+
+      - name: 'Test the V1 modules'
+        # Off by default, so the default test run above compiles none of their code. With the
+        # other features too, which add V1 code paths of their own.
+        run: cargo test --locked --lib --features v1-modules,extension-api,multisig
 
   check:
     name: 'Run clippy, fmt, docs and wasm'
@@ -298,7 +341,7 @@ jobs:
         # "Unable to find libclang".
         run: sudo apt-get update && sudo apt-get install -y clang libclang-dev cmake
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           components: clippy, rustfmt
           target: wasm32-unknown-unknown
@@ -315,8 +358,43 @@ jobs:
       - name: 'Check clippy (uniffi feature)'
         run: cargo clippy --locked --lib --features uniffi -- -D warnings
 
+      - name: 'Check clippy (extension-api feature)'
+        run: cargo clippy --locked --all-targets --features extension-api -- -D warnings
+
+      - name: 'Check clippy (multisig feature)'
+        run: cargo clippy --locked --all-targets --features multisig -- -D warnings
+
+      - name: 'Check clippy (extension-api and multisig features)'
+        run: cargo clippy --locked --all-targets --features extension-api,multisig -- -D warnings
+
+      - name: 'Check clippy (uniffi, extension-api and multisig features)'
+        # All three add fields and methods to the same types, so they are compiled together too.
+        run: cargo clippy --locked --lib --features uniffi,extension-api,multisig -- -D warnings
+
+      - name: 'Check clippy (v1-modules feature)'
+        run: cargo clippy --locked --all-targets --features v1-modules -- -D warnings
+
+      - name: 'Check clippy (uniffi and v1-modules features)'
+        # What every binding is built with.
+        run: cargo clippy --locked --lib --features uniffi,v1-modules -- -D warnings
+
+      - name: 'Check clippy (every feature)'
+        run: >-
+          cargo clippy --locked --all-targets
+          --features uniffi,extension-api,multisig,v1-modules -- -D warnings
+
       - name: 'Check docs'
         run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: 'Check docs (extension-api and multisig features)'
+        run: cargo doc --no-deps --locked --features extension-api,multisig
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: 'Check docs (v1-modules feature)'
+        run: cargo doc --no-deps --locked --features v1-modules,extension-api,multisig
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -324,10 +402,25 @@ jobs:
         run: cargo check --locked --target wasm32-unknown-unknown
 
       - name: 'Check wasm (uniffi feature)'
-        # The same surface the browser binding is generated from; see js/web/web-sdk. The
-        # Android build of it is also what js/react-native/react-native-bindings is generated
-        # from.
         run: cargo check --locked --target wasm32-unknown-unknown --features uniffi
+
+      - name: 'Check wasm (uniffi and v1-modules features)'
+        # What the browser binding is built with; see js/web/web-sdk. The Android build of it
+        # is also what js/react-native/react-native-bindings is generated from.
+        run: cargo check --locked --target wasm32-unknown-unknown --features uniffi,v1-modules
+
+      - name: 'Check wasm (extension-api feature)'
+        run: cargo check --locked --target wasm32-unknown-unknown --features extension-api
+
+      - name: 'Check wasm (uniffi, extension-api and multisig features)'
+        run: >-
+          cargo check --locked --target wasm32-unknown-unknown
+          --features uniffi,extension-api,multisig
+
+      - name: 'Check wasm (every feature)'
+        run: >-
+          cargo check --locked --target wasm32-unknown-unknown
+          --features uniffi,extension-api,multisig,v1-modules
 
   # The one check of this workflow for branch protection to require. It runs on
   # every pull request and merge group whatever they touched, so the check
@@ -339,7 +432,7 @@ jobs:
   # a skip that would read as a pass.
   result:
     name: 'Rust SDK result'
-    needs: [changes, pins-agree, test, check]
+    needs: [changes, ast-grep, pins-agree, test, check]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -2,11 +2,13 @@
 
 use core::hash::{Hash, Hasher};
 
+#[cfg(feature = "v1-modules")]
 use fedimint_core::encoding::Encodable;
+#[cfg(feature = "v1-modules")]
 use fedimint_mint_client::OOBNotes;
 use fedimint_mintv2_client::ECash;
 
-use super::Amount;
+use super::{Amount, FederationId, InviteCode};
 use crate::{Error, ErrorCode};
 
 /// An out-of-band ecash token string, handed from a sender to a receiver
@@ -47,8 +49,12 @@ pub struct Notes {
 
 #[derive(Clone)]
 enum NotesInner {
+    #[cfg(feature = "v1-modules")]
     V1(OOBNotes),
-    V2 { ecash: ECash, encoded: String },
+    V2 {
+        ecash: ECash,
+        encoded: String,
+    },
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -61,6 +67,7 @@ impl Notes {
     /// a receive call does that.
     pub fn value(&self) -> Amount {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => Amount::from_msats(notes.total_amount().msats),
             NotesInner::V2 { ecash, .. } => Amount::from_msats(ecash.amount().msats),
         }
@@ -76,6 +83,9 @@ impl Notes {
     /// # Errors
     ///
     /// [`InvalidInput`](crate::ErrorCode::InvalidInput) for a malformed value.
+    // A build without the `v1-modules` feature reads mintv2 notes only, and refuses a v1 token as
+    // InvalidInput too. Not in the doc comment: the bindings carry it, and it would differ by
+    // build.
     #[cfg_attr(feature = "uniffi", uniffi::constructor)]
     pub fn parse(notes: String) -> crate::Result<Notes> {
         notes.parse()
@@ -88,6 +98,22 @@ impl Notes {
     pub fn display(&self) -> String {
         self.to_string()
     }
+
+    /// An unverified federation ID hint from the token, if present.
+    ///
+    /// Reads token metadata without contacting a federation or verifying the
+    /// issuer. For v1 notes, no full ID is available without an extractable
+    /// invite. For mintv2 notes, no ID is available if the mint ID field is absent.
+    /// The mintv2 ID and invite ID can disagree. If they do, do not present
+    /// either as the verified issuer.
+    pub fn federation_id(&self) -> Option<FederationId> {
+        let id = match &self.notes {
+            #[cfg(feature = "v1-modules")]
+            NotesInner::V1(notes) => notes.federation_invite()?.federation_id(),
+            NotesInner::V2 { ecash, .. } => ecash.mint()?,
+        };
+        Some(FederationId::from_upstream(id))
+    }
 }
 
 impl Notes {
@@ -97,6 +123,7 @@ impl Notes {
     /// part of the public API. Validation belongs in
     /// [`FromStr`](core::str::FromStr), which is the only way a caller
     /// outside this crate can build one.
+    #[cfg(feature = "v1-modules")]
     pub(crate) fn from_upstream(notes: OOBNotes) -> Self {
         Self {
             notes: NotesInner::V1(notes),
@@ -120,6 +147,7 @@ impl Notes {
     /// lowercase hex characters, the upstream `FederationIdPrefix` form.
     pub(crate) fn federation_id_prefix(&self) -> String {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => notes.federation_id_prefix().to_string(),
             NotesInner::V2 { ecash, .. } => {
                 if let Some(mint) = ecash.mint() {
@@ -131,7 +159,27 @@ impl Notes {
         }
     }
 
+    /// An unverified invite hint extracted from the token, if available.
+    ///
+    /// Reads token metadata without contacting a federation or verifying the
+    /// issuer. An invite field may exist without usable peer endpoints, so an
+    /// invite may not be available. The invite’s federation ID can conflict with
+    /// the mintv2 ID from [`Notes::federation_id`]. If they disagree, do not present either as the
+    /// verified issuer. [`Sdk::preview`](crate::Sdk::preview) contacts the
+    /// invite’s guardians and checks their configuration, but does not prove
+    /// they issued these notes. The invite can contain an API secret; protect it
+    /// like the notes.
+    pub fn invite_code(&self) -> Option<InviteCode> {
+        let code = match &self.notes {
+            #[cfg(feature = "v1-modules")]
+            NotesInner::V1(notes) => notes.federation_invite(),
+            NotesInner::V2 { ecash, .. } => ecash.federation_invite(),
+        }?;
+        Some(InviteCode::from_upstream(code))
+    }
+
     /// Returns a clone of the underlying upstream `OOBNotes` if this is a v1 token.
+    #[cfg(feature = "v1-modules")]
     pub(crate) fn to_upstream(&self) -> Option<OOBNotes> {
         match &self.notes {
             NotesInner::V1(notes) => Some(notes.clone()),
@@ -140,6 +188,7 @@ impl Notes {
     }
 
     /// Borrows the underlying upstream `OOBNotes` if this is a v1 token.
+    #[cfg(feature = "v1-modules")]
     pub(crate) fn as_upstream(&self) -> Option<&OOBNotes> {
         match &self.notes {
             NotesInner::V1(notes) => Some(notes),
@@ -150,6 +199,7 @@ impl Notes {
     /// Returns a clone of the underlying mintv2 `ECash` if this is a v2 token.
     pub(crate) fn to_mintv2(&self) -> Option<ECash> {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(_) => None,
             NotesInner::V2 { ecash, .. } => Some(ecash.clone()),
         }
@@ -158,6 +208,7 @@ impl Notes {
     /// Borrows the underlying mintv2 `ECash` if this is a v2 token.
     pub(crate) fn as_mintv2(&self) -> Option<&ECash> {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(_) => None,
             NotesInner::V2 { ecash, .. } => Some(ecash),
         }
@@ -167,8 +218,10 @@ impl Notes {
 impl PartialEq for Notes {
     fn eq(&self, other: &Self) -> bool {
         match (&self.notes, &other.notes) {
+            #[cfg(feature = "v1-modules")]
             (NotesInner::V1(a), NotesInner::V1(b)) => a == b,
             (NotesInner::V2 { encoded: a, .. }, NotesInner::V2 { encoded: b, .. }) => a == b,
+            #[cfg(feature = "v1-modules")]
             _ => false,
         }
     }
@@ -182,6 +235,7 @@ impl Hash for Notes {
         H: Hasher,
     {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => {
                 0u8.hash(state);
                 notes.consensus_encode_to_vec().hash(state);
@@ -209,6 +263,7 @@ impl core::fmt::Display for Notes {
     /// documentation for why [`Debug`] is not.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match &self.notes {
+            #[cfg(feature = "v1-modules")]
             NotesInner::V1(notes) => core::fmt::Display::fmt(notes, f),
             NotesInner::V2 { encoded, .. } => f.write_str(encoded),
         }
@@ -223,6 +278,7 @@ impl core::str::FromStr for Notes {
     /// [`ErrorCode::InvalidInput`](crate::ErrorCode::InvalidInput) for a
     /// malformed value.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
+        #[cfg(feature = "v1-modules")]
         if let Ok(notes) = s.parse::<OOBNotes>() {
             return Ok(Self {
                 notes: NotesInner::V1(notes),
@@ -239,173 +295,16 @@ impl core::str::FromStr for Notes {
         ) {
             return Ok(Self::from_mintv2(ecash));
         }
-        Err(Error::new(ErrorCode::InvalidInput, "invalid ecash notes"))
+        // Without the v1 modules a v1 token is refused here too. A malformed token cannot be told
+        // from one without them, so the message names both.
+        let message = if cfg!(feature = "v1-modules") {
+            "invalid ecash notes"
+        } else {
+            "invalid ecash notes, or v1 notes, which this build does not read"
+        };
+        Err(Error::new(ErrorCode::InvalidInput, message))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A real out-of-band ecash token worth 1 satoshi, built once from the
-    /// single spendable-note vector in `fedimint-mint-client`'s own tests and
-    /// the upstream dummy federation id. The parse validates a consensus
-    /// encoding, so a stand-in string no longer works here.
-    const TOKEN: &str = "AgEEKioqKgBVAf0D6AGl3T66ytG8SL2HGO7VqNodaPkTI77yhIrE-i5vju1xDzF4_UrvBHzCNOaxEnCG8zzECLOYGHgdlSFHU2DeayBfMyjkkKbZnV4lU6RVMgfIvQ==";
-
-    #[test]
-    fn debug_prints_the_marker_and_nothing_else() {
-        let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
-        let rendered = format!("{notes:?}");
-        // Not merely "does not contain the token": the whole rendering is
-        // the type name and the redaction marker, so there is nowhere for a
-        // prefix, suffix, or truncated fragment of the value to hide.
-        assert_eq!(rendered, "Notes(<redacted>)");
-        assert!(!rendered.contains(TOKEN));
-    }
-
-    #[test]
-    fn debug_stays_redacted_when_nested_in_another_value() {
-        // The transitive case is the dangerous one: a `Notes` inside a struct
-        // that derives `Debug` (`EcashSend` does) must not print the token
-        // just because the outer value was logged.
-        let nested = Some(TOKEN.parse::<Notes>().expect("a valid ecash token"));
-        let rendered = format!("{nested:?}");
-        assert_eq!(rendered, "Some(Notes(<redacted>))");
-        assert!(!rendered.contains(TOKEN));
-    }
-
-    #[test]
-    fn notes_round_trip_through_display_and_from_str() {
-        let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
-        assert_eq!(notes.to_string(), TOKEN);
-    }
-
-    #[test]
-    fn parsing_tolerates_a_wrapped_token() {
-        // A token copied out of an email or a chat message arrives with line
-        // breaks in it, and it is still the same money.
-        let wrapped = TOKEN
-            .chars()
-            .collect::<Vec<_>>()
-            .chunks(20)
-            .map(|chunk| chunk.iter().collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(
-            wrapped.parse::<Notes>().expect("a wrapped token"),
-            TOKEN.parse::<Notes>().expect("a valid ecash token")
-        );
-    }
-
-    #[test]
-    fn parsing_trims_a_mintv2_token_and_displays_it_canonically() {
-        let encoded = fedimint_core::base32::encode_prefixed(
-            fedimint_core::base32::FEDIMINT_PREFIX,
-            &ECash::new(fedimint_core::config::FederationId::dummy(), vec![]),
-        );
-        let padded = format!("  {encoded}\n");
-        let notes = padded.parse::<Notes>().expect("a padded mintv2 token");
-        assert!(notes.as_mintv2().is_some());
-        assert_eq!(notes.to_string(), encoded);
-        assert_eq!(
-            notes,
-            encoded.parse::<Notes>().expect("a valid mintv2 token")
-        );
-    }
-
-    #[test]
-    fn parsing_tolerates_a_wrapped_mintv2_token() {
-        let encoded = fedimint_core::base32::encode_prefixed(
-            fedimint_core::base32::FEDIMINT_PREFIX,
-            &ECash::new(fedimint_core::config::FederationId::dummy(), vec![]),
-        );
-        let (head, tail) = encoded.split_at(encoded.len() / 2);
-        let wrapped = format!("{head}\r\n {tail}");
-        let notes = wrapped.parse::<Notes>().expect("a wrapped mintv2 token");
-        assert_eq!(notes.to_string(), encoded);
-    }
-
-    #[test]
-    fn parsing_an_uppercase_mintv2_token_stores_the_canonical_one() {
-        let encoded = fedimint_core::base32::encode_prefixed(
-            fedimint_core::base32::FEDIMINT_PREFIX,
-            &ECash::new(fedimint_core::config::FederationId::dummy(), vec![]),
-        );
-        let notes = encoded
-            .to_uppercase()
-            .parse::<Notes>()
-            .expect("an uppercase mintv2 token");
-        assert_eq!(notes.to_string(), encoded);
-        assert_eq!(
-            notes,
-            encoded.parse::<Notes>().expect("a valid mintv2 token")
-        );
-    }
-
-    #[test]
-    fn value_is_read_out_of_the_notes_themselves() {
-        let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
-        assert_eq!(notes.value(), Amount::from_msats(1_000));
-    }
-
-    #[test]
-    fn federation_id_prefix_names_the_issuing_federation() {
-        let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
-        assert_eq!(notes.federation_id_prefix(), "2a2a2a2a");
-    }
-
-    #[test]
-    fn equal_notes_hash_equally() {
-        use std::collections::HashSet;
-
-        let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
-        let same = TOKEN.parse::<Notes>().expect("a valid ecash token");
-        // `OOBNotes` is not `Hash` upstream, so this type writes its own; the
-        // law that matters is that equal values hash equally.
-        let mut set = HashSet::new();
-        set.insert(notes);
-        assert!(set.contains(&same));
-    }
-
-    #[test]
-    fn a_malformed_token_is_invalid_input_and_is_not_echoed() {
-        for rejected in ["", "notes-secret-bearer-value-0123456789", "not a token"] {
-            let error = rejected
-                .parse::<Notes>()
-                .expect_err("a malformed token is rejected");
-            assert_eq!(error.code, crate::ErrorCode::InvalidInput);
-            // The value is the money: a rejected token must not reach a log
-            // through the error message: the message is fixed, not built from
-            // the rejected string.
-            assert_eq!(error.message, "invalid ecash notes");
-        }
-    }
-
-    #[test]
-    fn v1_notes_accessors() {
-        let notes = TOKEN.parse::<Notes>().expect("a valid ecash token");
-        assert!(notes.as_upstream().is_some());
-        assert!(notes.to_upstream().is_some());
-        assert!(notes.as_mintv2().is_none());
-        assert!(notes.to_mintv2().is_none());
-    }
-
-    #[test]
-    fn mintv2_notes_accessors() {
-        let federation_id = fedimint_core::config::FederationId::dummy();
-        let ecash = fedimint_mintv2_client::ECash::new(federation_id, vec![]);
-        let encoded =
-            fedimint_core::base32::encode_prefixed(fedimint_core::base32::FEDIMINT_PREFIX, &ecash);
-        let notes = Notes::from_mintv2(ecash);
-        assert!(notes.as_upstream().is_none());
-        assert!(notes.to_upstream().is_none());
-        assert!(notes.as_mintv2().is_some());
-        assert!(notes.to_mintv2().is_some());
-        assert_eq!(notes.to_string(), encoded);
-        assert_eq!(
-            notes.federation_id_prefix(),
-            federation_id.to_prefix().to_string()
-        );
-    }
-}
+mod tests;

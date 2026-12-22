@@ -65,9 +65,20 @@ echo "fedimint-sdk integration tests: shape=${shape} fed_size=${FM_FED_SIZE}"
 devimint --version || true
 grep -m1 '^fedimint-client = ' Cargo.toml
 
+# Built with the extension API and the multisig facade, so their tests run
+# against the federation too. Neither feature changes anything until an
+# extension is registered.
+features=extension-api,multisig
+# The crate has the V2 modules only unless `v1-modules` adds the V1 ones, which a
+# federation of the v1 shape runs.
+if [ "$shape" = v1 ]; then
+  features="$features,v1-modules"
+fi
+cargo_test=(cargo test --locked --features "$features" --test integration)
+
 # Compile before devimint starts, so build time is not charged to the
 # federation's uptime and a compile error does not cost a full DKG.
-cargo test --locked --test integration --no-run
+"${cargo_test[@]}" --no-run
 
 # devimint integration tests can be flaky in constrained CI environments (e.g. timeouts).
 # Retry up to 3 times to ensure flakiness doesn't fail the build.
@@ -89,7 +100,7 @@ for ((i=1; i<=MAX_RETRIES; i++)); do
   export TMPDIR="$FM_TEST_DIR"
 
   rc=0
-  devimint wasm-test-setup --exec cargo test --locked --test integration "$@" || rc=$?
+  devimint wasm-test-setup --exec "${cargo_test[@]}" "$@" || rc=$?
   if [ "$rc" -eq 0 ]; then
     echo "Tests passed on attempt $i"
     exit 0

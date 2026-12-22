@@ -40,7 +40,9 @@ that bundle from the libraries the Swift SDK is built from instead (see Packing 
 The two packages share one version, which is on the SDK's shared line of versions:
 [`RELEASING.md`](../../RELEASING.md#versions) has the rules and says which bump a change calls
 for. A version is `X.Y.Z-beta.N` (a beta, published under the npm dist-tag `beta`) or `X.Y.Z` (a
-release, published under `latest`), and nothing else.
+release, published under `latest`), and nothing else. A beta moves `latest` to itself as well, as
+long as `latest` is on no `X.Y.Z`, so until the first release a plain install gets the newest
+beta.
 
 The version is in the tree, in both `package.json` files, and the SDK Version Bump workflow sets
 it. Both files stay `"private": true`, which keeps everything else in the repository that
@@ -51,9 +53,8 @@ no `private`.
 its own version. The generated API and the native library behind it only fit together when they
 come from the same build.
 
-While every release is a beta, the install commands in
-[`react-native/README.md`](react-native/README.md) name the `beta` tag. They lose it with the
-first `X.Y.Z`, which is what moves `latest`.
+The install commands in [`react-native/README.md`](react-native/README.md) name no dist-tag, so
+they install the version `latest` is on.
 
 ### Releases
 
@@ -73,7 +74,9 @@ workflow:
    emulator, where it opens the SDK and generates a mnemonic;
 6. publishes both tarballs to npm, bindings first, once a reviewer of the `npm` environment has
    approved the job;
-7. creates the GitHub Release from the version's section of [`CHANGELOG.md`](CHANGELOG.md), with
+7. checks the documentation site in [`docs/`](../../docs) and deploys it to sdk.fedimint.org,
+   through [`docs.yaml`](../../.github/workflows/docs.yaml);
+8. creates the GitHub Release from the version's section of [`CHANGELOG.md`](CHANGELOG.md), with
    both tarballs and their checksums attached.
 
 A release is refused if the tag is not a `react-native-sdk-v*` tag that names the version the
@@ -147,16 +150,17 @@ in place before a release:
 
 - **npm trusted publishing.** Each of the two packages on npmjs.com (Settings → Trusted
   Publisher) names this repository, the workflow file `react-native-sdk-release.yaml` and the
-  environment `npm` as its publisher, with `npm publish` among the allowed actions. npm drops a
-  trusted publisher that has not published within two days of being set up, so set it up right
-  before the first release. Once a release has gone through, set both packages' publishing access
-  to "Require two-factor authentication and disallow tokens": no token can publish them then.
-  That leaves this workflow and a maintainer who publishes by hand, signed in with two-factor
-  authentication.
+  environment `npm` as its publisher, with `npm publish` and "Allow npm dist-tag" among the
+  allowed actions: a beta moves `latest` while no `X.Y.Z` is out. npm drops a trusted publisher
+  that has not published within two days of being set up, so set it up right before the first
+  release. Once a release has gone through, set both packages' publishing access to "Require
+  two-factor authentication and disallow tokens": no token can publish them then. That leaves
+  this workflow and a maintainer who publishes by hand, signed in with two-factor authentication.
 - **The `npm` environment** (Settings → Environments), with required reviewers and with
-  deployments limited to tags matching `react-native-sdk-v*`. It has "Prevent self-review" on, so
-  that whoever started a release run, for example by pushing a tag by hand, cannot approve it,
-  and more than one reviewer for that reason. A run that the SDK Tag workflow started was started
+  deployments limited to tags matching `react-native-sdk-v*` and `web-sdk-v*` (the web SDK
+  publishes in it too). It has "Prevent self-review" on, so that whoever started a release run,
+  for example by pushing a tag by hand, cannot approve it, and more than one reviewer for that
+  reason. A run that the SDK Tag workflow started was started
   by GitHub Actions, so every reviewer can approve it. The `publish` job is the only one that
   names the environment. A job that names an environment which does not exist creates it without
   any limit, so it has to exist first.
@@ -173,8 +177,8 @@ workflow runs as its file is in the tagged commit, so the workflow's own check s
 misuse.
 
 Both packages also have versions on npm that this release did not make: `0.0.0` and a number of
-`0.0.0-*` snapshots of an earlier API, with `latest` on `0.0.0`. An npm maintainer deprecates
-them, so that installing one prints where to go:
+`0.0.0-*` snapshots of an earlier API. An npm maintainer deprecates them, so that installing one
+prints where to go:
 
 ```sh
 npm deprecate "@fedimint/react-native@<=0.0.0" \

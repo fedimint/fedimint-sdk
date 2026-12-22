@@ -1,6 +1,6 @@
 [package]
 name = "fedimint-sdk"
-version = "0.1.0-beta.2"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["The Fedimint Developers"]
@@ -32,6 +32,9 @@ exclude = ["/AGENTS.md"]
 # The public API is the same on every native target, so documenting one covers all of them.
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]
+# The extension API and the multisig facade are documented too, marked as needing their features.
+# `v1-modules` changes no public item; it is on so the documented build has every module.
+features = ["extension-api", "multisig", "v1-modules"]
 cargo-args = ["--config", 'env.ROCKSDB_LIB_DIR="/nonexistent"']
 
 [features]
@@ -47,6 +50,29 @@ cargo-args = ["--config", 'env.ROCKSDB_LIB_DIR="/nonexistent"']
 # `dep:async-compat` is what turns that entry (and its `multi-thread` feature) on: left out, the
 # fallback runtime is current-thread and the first RocksDB transaction aborts the process.
 uniffi = ["dep:uniffi", "dep:async-compat", "dep:uniffi-runtime-wasm"]
+# `SdkBuilder::extension`, `Extension` and `Federation::client`: how another crate adds client
+# modules this one does not ship. With `multisig` too, `MultisigBackend` and what a backend needs
+# to build and read the facade's values: how an extension puts a module behind the `Multisig`
+# facade. Off by default. The one place fedimint's own types are part of the public API (the
+# client, module inits, keys, operation ids), which the rule against foreign types below
+# otherwise forbids, so an extension must be built against the exact fedimint release this crate
+# requires, and this part of the API is not covered by this crate's semver.
+extension-api = []
+# The `Multisig` facade: `Federation::multisig`, `Capabilities::multisig`, the accounts,
+# proposals and approvals, and the three operation kinds. This crate ships no module behind it,
+# so it is only of use to a build that also carries one, through `extension-api`. Off by
+# default, so the facade is in no build that cannot back it.
+multisig = []
+# The first-generation mint, wallet and lightning modules (`mint`, `wallet`, `ln`). Off by
+# default: a build without them runs v2 federations only, and refuses an all-v1 one as
+# `UnsupportedFederation`. The public API is the same either way.
+v1-modules = [
+    "dep:fedimint-mint-client",
+    "dep:fedimint-mint-common",
+    "dep:fedimint-ln-client",
+    "dep:fedimint-wallet-client",
+    "dep:fedimint-wallet-common",
+]
 
 [dependencies]
 # Every fedimint crate below is required at one exact version, the same for
@@ -65,41 +91,41 @@ uniffi = ["dep:uniffi", "dep:async-compat", "dep:uniffi-runtime-wasm"]
 # boxed inside its own error, and telling that apart from the module's other failures means
 # naming the type. Already resolved at the identical version as a dependency of
 # `fedimint-client`.
-fedimint-api-client = "=0.13.0-beta.1"
-fedimint-bip39 = "=0.13.0-beta.1"
-fedimint-client = "=0.13.0-beta.1"
-fedimint-client-module = "=0.13.0-beta.1"
-fedimint-connectors = "=0.13.0-beta.1"
-fedimint-core = "=0.13.0-beta.1"
+fedimint-api-client = "=0.13.0"
+fedimint-bip39 = "=0.13.0"
+fedimint-client = "=0.13.0"
+fedimint-client-module = "=0.13.0"
+fedimint-connectors = "=0.13.0"
+fedimint-core = "=0.13.0"
 # `EventLogId` and the client's `get_event_log`/`log_event_added_rx` read positions in it, needed
 # to scan for a walletv2 deposit's `ReceivePaymentEvent`; nothing already listed here re-exports
 # it (`fedimint-client` only re-exports `EventHandlerError` from this crate).
-fedimint-eventlog = "=0.13.0-beta.1"
-fedimint-ln-client = "=0.13.0-beta.1"
-fedimint-ln-common = "=0.13.0-beta.1"
-fedimint-lnv2-client = "=0.13.0-beta.1"
-fedimint-lnv2-common = "=0.13.0-beta.1"
-fedimint-meta-client = "=0.13.0-beta.1"
-fedimint-meta-common = "=0.13.0-beta.1"
-fedimint-mint-client = "=0.13.0-beta.1"
+fedimint-eventlog = "=0.13.0"
+fedimint-ln-client = { version = "=0.13.0", optional = true }
+fedimint-ln-common = "=0.13.0"
+fedimint-lnv2-client = "=0.13.0"
+fedimint-lnv2-common = "=0.13.0"
+fedimint-meta-client = "=0.13.0"
+fedimint-meta-common = "=0.13.0"
+fedimint-mint-client = { version = "=0.13.0", optional = true }
 # `MintClientModule` keeps its `MintClientConfig` (and the `FeeConsensus`/denomination
 # rounding on it) private, and re-exports nothing that names the type from
 # `fedimint-mint-client` itself, so reading the fee schedule at all means naming
 # `MintClientConfig` at its own defining crate. Already resolved at the identical
 # version as a transitive dependency of `fedimint-mint-client`; this only makes it
 # directly nameable, it does not change what's compiled.
-fedimint-mint-common = "=0.13.0-beta.1"
-fedimint-mintv2-client = "=0.13.0-beta.1"
+fedimint-mint-common = { version = "=0.13.0", optional = true }
+fedimint-mintv2-client = "=0.13.0"
 # Named directly for the same reason as `fedimint-mint-common` above: a claim transaction's
 # output amount is read off the concrete `mintv2_common::MintOutput` the client's own state
 # store holds, and `MintClientConfig::fee_consensus` is only nameable through this crate.
 # Already resolved at the identical version as a transitive dependency of
 # `fedimint-mintv2-client`.
-fedimint-mintv2-common = "=0.13.0-beta.1"
-fedimint-wallet-client = "=0.13.0-beta.1"
-fedimint-wallet-common = "=0.13.0-beta.1"
-fedimint-walletv2-client = "=0.13.0-beta.1"
-fedimint-walletv2-common = "=0.13.0-beta.1"
+fedimint-mintv2-common = "=0.13.0"
+fedimint-wallet-client = { version = "=0.13.0", optional = true }
+fedimint-wallet-common = { version = "=0.13.0", optional = true }
+fedimint-walletv2-client = "=0.13.0"
+fedimint-walletv2-common = "=0.13.0"
 
 # `bip39` is named directly only to switch its `zeroize` feature on, which
 # `fedimint-bip39` does not: features are unioned, so this is the same single
@@ -115,6 +141,12 @@ serde_json = { version = "1.0.149", features = ["arbitrary_precision"] }
 tracing = "0.1.44"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Native WebSocket client for Nostr NIP-87 federation discovery (target-gated to non-wasm).
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["rustls-tls-webpki-roots", "connect"] }
+# Named directly to configure an isolated TLS ClientConfig with ring crypto provider for
+# Nostr relay WebSocket connections, without mutating process-global crypto provider state.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+webpki-roots = "0.26"
 # Must equal the `uniffi` that `rust/uniffi-bindgen` builds: the generator reads the metadata this
 # version bakes into the built library, so a mismatch fails codegen. `tokio` is what makes
 # `#[uniffi::export(async_runtime = "tokio")]` available.
@@ -147,7 +179,13 @@ async-trait = "0.1.92"
 # lock: this one is the SDK's single-opener claim, and it has to give up after a
 # bounded retry on contention rather than block. See src/storage.rs.
 fd-lock = "4"
-fedimint-rocksdb = "=0.13.0-beta.1"
+# Named only to spell the type of the store `fedimint-rocksdb` opens, `Locked<RocksDb>`, which the
+# closable wrapper in src/storage.rs has to name to hold it. Pinned with the rest of fedimint.
+fedimint-db-locked = "=0.13.0"
+fedimint-rocksdb = "=0.13.0"
+# Ties each store transaction to the read guard that keeps the store open under it, without
+# `unsafe`, so that src/storage.rs can close a store while handles over it are still alive.
+self_cell = "1.3"
 tokio = { version = "1.48.0", features = [
     "rt",
     "rt-multi-thread",
@@ -204,7 +242,7 @@ uniffi = { version = "0.32.0", optional = true, features = ["wasm-unstable-singl
 # Exports `__ubrn_alloc`/`__ubrn_free` and the panic hook the wasm player installs before any
 # SDK code runs. Nothing here calls it, so `src/lib.rs` force-links it with `extern crate`.
 uniffi-runtime-wasm = { version = "0.31.0-6", optional = true }
-fedimint-cursed-redb = "=0.13.0-beta.1"
+fedimint-cursed-redb = "=0.13.0"
 js-sys = "0.3.83"
 # `macros` is not about tests here: `tokio::select!` lives behind it, and both
 # subscription types select a stream against a shutdown watch on every target.
@@ -214,6 +252,11 @@ tokio = { version = "1.48.0", features = ["sync", "macros"] }
 # it in one graph do not link.
 wasm-bindgen = "=0.2.106"
 wasm-bindgen-futures = "0.4.56"
+
+# Lightweight WebSocket client for Nostr NIP-87 discovery on WASM targets.
+# Delegates to the browser's native WebSocket API via web-sys.
+gloo-net = { version = "0.6", default-features = false, features = ["websocket"] }
+gloo-timers = "0.3"
 web-sys = { version = "0.3.83", features = [
     "FileSystemDirectoryHandle",
     "FileSystemFileHandle",
@@ -255,3 +298,4 @@ strip = "debuginfo"
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 tempfile = "3.20.0"
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros", "time", "test-util"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }

@@ -416,7 +416,56 @@ impl Sdk {
         SdkBuilder {
             storage: None,
             mnemonic: None,
+            #[cfg(feature = "extension-api")]
+            extensions: Vec::new(),
         }
+    }
+
+    /// Discovers joinable federations from Nostr NIP-87 (`kind:38173`) announcements
+    /// or a local dev mock.
+    ///
+    /// In [`DiscoverySource::Dev`](crate::DiscoverySource::Dev) mode, returns a
+    /// deterministic hardcoded test federation without any network queries.
+    ///
+    /// In [`DiscoverySource::Nostr`](crate::DiscoverySource::Nostr) mode, queries
+    /// the provided Nostr relay WebSockets for NIP-87 federation announcements.
+    ///
+    /// The returned [`DiscoveredFederation`](crate::DiscoveredFederation) records are *advertisements*,
+    /// not verified federation state. Each entry's invite code has been
+    /// parsed and cross-checked against its declared federation ID, but the
+    /// metadata is unverified. To verify a federation, take its
+    /// [`invite`](crate::DiscoveredFederation::invite) field and feed it to
+    /// [`Sdk::preview`] or [`Sdk::join`].
+    ///
+    /// # Nostr Discovery Policy & Continuation
+    ///
+    /// When querying [`DiscoverySource::Nostr`](crate::DiscoverySource::Nostr), the SDK
+    /// queries Nostr relays for NIP-87 announcements with up to 100 raw events per page.
+    /// To defend against raw-window crowdout by spam or non-announcement events, the query
+    /// performs bounded continuation backfill (up to 3 pages per relay) using `until`
+    /// timestamp filters within the query deadline. If a full page shares a single
+    /// timestamp (a "full timestamp bucket"), the client detects this immediately and
+    /// expands the per-request `limit` to reach past the bucket, capped at 300.
+    /// Callers should provide multiple curated relays to ensure discovery resilience.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidInput`](crate::ErrorCode::InvalidInput) when no Nostr relays are provided,
+    /// or when any relay URL is malformed (checked before any connections are opened).
+    /// [`Timeout`](crate::ErrorCode::Timeout) when all queries failed, none returned
+    /// [`InvalidInput`](crate::ErrorCode::InvalidInput), and at least one timed out.
+    /// [`FederationUnreachable`](crate::ErrorCode::FederationUnreachable) when all
+    /// specified relays fail to connect, reject the subscription, or terminate without
+    /// responding. Note: relay failures reuse this code; it does not imply that a
+    /// federation's guardians are down.
+    /// [`FederationClosed`](crate::ErrorCode::FederationClosed) if the SDK instance
+    /// has shut down.
+    pub async fn discover_federations(
+        &self,
+        source: crate::DiscoverySource,
+    ) -> Result<Vec<crate::DiscoveredFederation>> {
+        self.inner.alive()?;
+        crate::discovery::discover_federations(source).await
     }
 
     /// Every federation this instance currently has open.
@@ -677,6 +726,18 @@ impl Sdk {
         }
 
         let record = existing.record();
+        // A build without the v1 modules cannot run a v1 federation. It is refused before the
+        // recovery record below is repaired, so a build with them finds it as it was, and it is
+        // quarantined as a failed `start` would leave it.
+        #[cfg(not(feature = "v1-modules"))]
+        if record.generation == Some(1) {
+            let err = crate::modules::no_v1_modules();
+            existing.set_status(FederationStatus::Quarantined {
+                diagnostic: err.clone().into(),
+            });
+            self.inner.announce(&existing);
+            return Err(err);
+        }
         // Read from records alone, before `start` invokes the underlying open: a `Failed`
         // attempt is replaced and a missing operation record is repaired here, so the open
         // below always runs under a durable, current attempt. Its own failure quarantines
@@ -882,6 +943,17 @@ impl Sdk {
     /// state durably. Only then is eligibility evaluated, so nothing can
     /// start new work on a federation that is already retired.
     ///
+    // Rust callers only: the bindings carry this documentation, and the generated bindings must
+    // not change with the crate's features.
+    #[cfg_attr(
+        not(feature = "uniffi"),
+        doc = "In a build without the `v1-modules` feature, a federation that runs the v1 \
+               modules and is not already [`Forgetting`](FederationStatus::Forgetting) is \
+               refused before this phase with \
+               [`UnsupportedFederation`](crate::ErrorCode::UnsupportedFederation): it is not \
+               retired, it keeps its status, and nothing that is stored changes.",
+        doc = ""
+    )]
     /// # 2. Refuse unless it is safe, leaving the data intact
     ///
     /// The call then refuses unless all of the following hold:
@@ -984,6 +1056,13 @@ impl Sdk {
     /// retryable either way; and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) after
     /// shutdown. Never [`Recovering`](crate::ErrorCode::Recovering).
+    #[cfg_attr(
+        not(feature = "uniffi"),
+        doc = "",
+        doc = "[`UnsupportedFederation`](crate::ErrorCode::UnsupportedFederation), in a build \
+               without the `v1-modules` feature, for a federation that runs the v1 modules and \
+               is not already [`Forgetting`](FederationStatus::Forgetting): see phase 1."
+    )]
     pub async fn forget_federation(&self, id: &FederationId) -> Result<()> {
         let _lifecycle = self.inner.lifecycle.lock().await;
         self.inner.alive()?;
@@ -992,6 +1071,18 @@ impl Sdk {
             // An id with no local state is not an error.
             return Ok(());
         };
+
+        // A build without the v1 modules has no client that can read a v1 federation's balance
+        // and operations, so the guards below could not see its ecash, and it is not forgotten.
+        // It is refused before anything is stopped or written, so a build with them finds it as
+        // it was. An erase that is committed already is finished.
+        #[cfg(not(feature = "v1-modules"))]
+        {
+            let record = federation.record();
+            if record.generation == Some(1) && record.status != StoredStatus::Forgetting {
+                return Err(crate::modules::no_v1_modules());
+            }
+        }
 
         // Phase 1: retire it first, so nothing can start new work on a federation that is
         // already on its way out. Taking the write lock waits for the calls already in flight,
@@ -1111,22 +1202,27 @@ impl Sdk {
     /// [`Sdk::federation_status`]) and the infallible accessors on
     /// [`Federation`]. Shutdown is idempotent.
     ///
-    /// # It does not release the storage
+    /// # It gives the storage back
     ///
-    /// The location stays claimed until the store on it is closed, which
-    /// happens when the last handle built on this instance is dropped:
-    /// every [`Sdk`], this one included, every [`Federation`], and every
-    /// operation handle and subscriber taken from a federation. Until then a
-    /// [`SdkBuilder::build`] against the same location is refused with
-    /// [`StorageInUse`](crate::ErrorCode::StorageInUse), promptly rather
-    /// than by waiting, whether the attempt comes from this process or
-    /// another one.
+    /// Once this returns `Ok`, the store is closed and the location can be
+    /// opened again at once, by this process or another one, even while
+    /// handles built on this instance are still alive: this [`Sdk`], a
+    /// [`Federation`], an operation handle or a subscriber that a garbage
+    /// collector has not got round to yet. Those handles keep answering as
+    /// described above and never reach the location again, so an application
+    /// can switch wallets or restore one in place without destroying them
+    /// first. In a browser the location is handed back when the worker
+    /// hosting the instance ends instead, which the web package does on
+    /// `close()`.
     ///
-    /// So an application that opens a location, closes it and opens it
-    /// again, to switch wallets or to restore one, has to let go of
-    /// everything it holds from the first instance between the two. On a
-    /// binding where handles are foreign objects, letting go means
-    /// destroying them rather than waiting for a garbage collector.
+    /// Closing waits for the storage transactions already running to end, up
+    /// to a deadline of a few seconds. If one is still running then, this
+    /// returns [`Storage`](crate::ErrorCode::Storage), and the store is closed
+    /// as soon as that transaction ends; an attempt to open the location
+    /// before then is refused with
+    /// [`StorageInUse`](crate::ErrorCode::StorageInUse). Calling this again
+    /// waits for that same close, under the same deadline, and returns `Ok`
+    /// only once it has finished.
     ///
     /// # It is an optimisation, not a requirement
     ///
@@ -1174,14 +1270,17 @@ impl Sdk {
     ///
     /// # Errors
     ///
-    /// [`Storage`](crate::ErrorCode::Storage) if the final flush fails. The
-    /// instance is closed either way.
+    /// [`Storage`](crate::ErrorCode::Storage) if the final flush fails, or
+    /// if the storage could not be closed by the deadline above. The instance
+    /// is closed either way.
     pub async fn shutdown(&self) -> Result<()> {
         let _lifecycle = self.inner.lifecycle.lock().await;
-        if self.inner.shutdown_tx.send_replace(true) {
-            // Idempotent: a second call has nothing left to stop.
-            return Ok(());
-        }
+        // Every call does the whole of the work rather than returning early once the flag is set:
+        // a first call that was cancelled, or that timed out waiting for the storage to close, has
+        // not finished it, and a later call must not report that it has. Stopping a federation
+        // that has already stopped does nothing, and the storage is closed by one task whose
+        // outcome every call waits for.
+        self.inner.shutdown_tx.send_replace(true);
 
         // Shut the federations down together rather than one after another: upstream waits up to
         // thirty seconds per client, and a wallet with several federations should not pay that
@@ -1193,6 +1292,10 @@ impl Sdk {
                 outcome
             }))
             .await;
+
+        // Closed even when a federation failed to stop: the instance is closed either way, and
+        // the location is given back with it.
+        self.close_storage().await?;
 
         for outcome in results {
             outcome?;
@@ -1208,6 +1311,44 @@ impl Sdk {
     /// The shared state behind this handle, for the crate's own internals.
     pub(crate) fn inner(&self) -> &Arc<SdkInner> {
         &self.inner
+    }
+
+    /// Closes the storage under this instance, or waits for the close an earlier call started.
+    ///
+    /// The close runs in a task of its own, started by the first call to get here, and publishes
+    /// its outcome once it ends. It is not tied to any one call, so a call that is cancelled, or
+    /// that gives up at [`CLOSE_DEADLINE`], leaves it running, and the next call waits for that
+    /// same close instead of starting another or assuming it is done.
+    async fn close_storage(&self) -> Result<()> {
+        let closer = self
+            .inner
+            .closer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(closer) = closer {
+            let published = self.inner.store_closed.clone();
+            fedimint_core::runtime::spawn("sdk-storage-close", async move {
+                published.send_replace(Some(closer.close().await));
+            });
+        }
+
+        let mut closed = self.inner.store_closed.subscribe();
+        match fedimint_core::runtime::timeout(CLOSE_DEADLINE, closed.wait_for(Option::is_some))
+            .await
+        {
+            Ok(Ok(outcome)) => outcome.clone().unwrap_or(Ok(())),
+            // The sender lives in `SdkInner`, which `self` holds, so it cannot be gone: only the
+            // deadline lands here.
+            _ => Err(crate::Error::new(
+                crate::ErrorCode::Storage,
+                format!(
+                    "the storage at {} is still held by a transaction in progress: it is given \
+                     back once that transaction ends",
+                    self.inner.location
+                ),
+            )),
+        }
     }
 
     /// Records a phase-2 refusal: nothing deleted, and the federation left stopped.
@@ -1233,6 +1374,8 @@ impl Sdk {
 pub struct SdkBuilder {
     storage: Option<Storage>,
     mnemonic: Option<Mnemonic>,
+    #[cfg(feature = "extension-api")]
+    extensions: Vec<Arc<dyn crate::Extension>>,
 }
 
 impl SdkBuilder {
@@ -1275,6 +1418,18 @@ impl SdkBuilder {
     /// different [`Storage`].
     pub fn mnemonic(mut self, mnemonic: Mnemonic) -> Self {
         self.mnemonic = Some(mnemonic);
+        self
+    }
+
+    /// Adds an [`Extension`](crate::Extension) to the instance: client modules this crate does
+    /// not ship, and work that runs on each client a federation starts.
+    ///
+    /// Call it once per extension, in any order. Nothing is checked here:
+    /// [`SdkBuilder::build`] refuses a module kind added twice, before it opens the storage.
+    #[cfg(feature = "extension-api")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "extension-api")))]
+    pub fn extension(mut self, extension: Arc<dyn crate::Extension>) -> Self {
+        self.extensions.push(extension);
         self
     }
 
@@ -1371,7 +1526,10 @@ impl SdkBuilder {
     /// # Errors
     ///
     /// [`InvalidInput`](crate::ErrorCode::InvalidInput) if no storage was
-    /// set, [`StorageInUse`](crate::ErrorCode::StorageInUse),
+    /// set, if an extension adds a module kind that is already registered,
+    /// or if more than one extension provides a multisig backend (all
+    /// refused before the storage is opened),
+    /// [`StorageInUse`](crate::ErrorCode::StorageInUse),
     /// [`SeedMismatch`](crate::ErrorCode::SeedMismatch),
     /// [`Entropy`](crate::ErrorCode::Entropy) if a fresh seed had to be
     /// generated and the platform's secure random source failed,
@@ -1394,10 +1552,18 @@ impl SdkBuilder {
                 "no storage was set: use SdkBuilder::storage to say where state is kept",
             ));
         };
+        // A builder that cannot work is refused before the storage is touched, like a missing
+        // storage above.
+        #[cfg(feature = "extension-api")]
+        let module_inits = crate::modules::module_inits_with(&self.extensions)?;
+        #[cfg(all(feature = "extension-api", feature = "multisig"))]
+        let multisig = multisig_backend_of(&self.extensions)?;
+        #[cfg(not(feature = "extension-api"))]
+        let module_inits = crate::modules::module_inits();
         let location = storage.location();
 
         // Step 1: open the location and claim it. Nothing has been touched if this fails.
-        let db = storage.open().await?;
+        let (db, closer) = storage.open().await?;
 
         // Step 2: reconcile the seed, under that claim and before any write this call makes.
         let mnemonic = reconcile_seed(&db, &location, self.mnemonic).await?;
@@ -1407,7 +1573,11 @@ impl SdkBuilder {
         let inner = Arc::new(SdkInner {
             db,
             connectors: crate::modules::connectors().await,
-            module_inits: crate::modules::module_inits(),
+            module_inits,
+            #[cfg(feature = "extension-api")]
+            extensions: self.extensions,
+            #[cfg(all(feature = "extension-api", feature = "multisig"))]
+            multisig,
             root_secret: RootSecret::StandardDoubleDerive(
                 Bip39RootSecretStrategy::<12>::to_root_secret(mnemonic.inner()),
             ),
@@ -1417,6 +1587,8 @@ impl SdkBuilder {
             federations: std::sync::RwLock::new(BTreeMap::new()),
             status_tx: tokio::sync::broadcast::Sender::new(STATUS_CAPACITY),
             shutdown_tx: tokio::sync::watch::Sender::new(false),
+            closer: std::sync::Mutex::new(Some(closer)),
+            store_closed: tokio::sync::watch::Sender::new(None),
         });
 
         // Steps 3 and 4: finish committed erases, then reopen everything else. They run
@@ -1434,12 +1606,17 @@ impl SdkBuilder {
 
 impl core::fmt::Debug for SdkBuilder {
     /// Prints the builder with the mnemonic redacted: whether one is set
-    /// is visible, its contents never are.
+    /// is visible, its contents never are. With the extension API, it
+    /// also says how many extensions are registered.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("SdkBuilder")
+        let mut builder = f.debug_struct("SdkBuilder");
+        builder
             .field("storage", &self.storage)
-            .field("mnemonic", &self.mnemonic.as_ref().map(|_| Redacted))
-            .finish()
+            .field("mnemonic", &self.mnemonic.as_ref().map(|_| Redacted));
+        // A count, since an extension has no `Debug` of its own.
+        #[cfg(feature = "extension-api")]
+        builder.field("extensions", &self.extensions.len());
+        builder.finish()
     }
 }
 
@@ -1732,6 +1909,12 @@ pub(crate) struct SdkInner {
     pub(crate) connectors: ConnectorRegistry,
     /// The canonical module init registry, cloned per federation.
     pub(crate) module_inits: ClientModuleInitRegistry,
+    /// What `SdkBuilder::extension` registered, told about every client a federation starts.
+    #[cfg(feature = "extension-api")]
+    pub(crate) extensions: Vec<Arc<dyn crate::Extension>>,
+    /// The one multisig backend the extensions provide, if any.
+    #[cfg(all(feature = "extension-api", feature = "multisig"))]
+    pub(crate) multisig: Option<Arc<dyn crate::MultisigBackend>>,
     /// The instance seed, in the form `fedimint-client` wants it. Every federation is handed this
     /// same value: the client hashes the federation id in itself, twice, and applications must
     /// not do that derivation any more.
@@ -1759,6 +1942,12 @@ pub(crate) struct SdkInner {
     status_tx: tokio::sync::broadcast::Sender<FederationInfo>,
     /// Set once, by `shutdown`; every subscriber and every fallible call watches it.
     shutdown_tx: tokio::sync::watch::Sender<bool>,
+    /// Closes the store under `db`, which is what gives the location back while handles over
+    /// this instance are still alive. Taken by the first `shutdown` to get that far.
+    closer: std::sync::Mutex<Option<crate::storage::StoreCloser>>,
+    /// The outcome of closing the store, published once by the task that closes it, and waited
+    /// for by every `shutdown`.
+    store_closed: tokio::sync::watch::Sender<Option<Result<()>>>,
 }
 
 impl core::fmt::Debug for SdkInner {
@@ -2040,6 +2229,10 @@ impl SdkInner {
                 status,
                 None,
             ));
+            // Nothing brings it up, but its `multisig` answers from the configuration it last
+            // came up with, as its other facades answer from the record.
+            #[cfg(all(feature = "extension-api", feature = "multisig"))]
+            federation.read_module_kinds().await;
             self.insert(federation.clone());
             self.announce(&federation);
             return;
@@ -2066,6 +2259,9 @@ impl SdkInner {
                 },
                 None,
             ));
+            // As for a closed federation above.
+            #[cfg(all(feature = "extension-api", feature = "multisig"))]
+            federation.read_module_kinds().await;
             self.insert(federation.clone());
             self.announce(&federation);
             return;
@@ -2086,6 +2282,11 @@ impl SdkInner {
         // the underlying open, and its own failure quarantines exactly as a failed `start` does:
         // both are folded into the one `?`-chain below.
         let outcome: Result<()> = async {
+            // As in `Sdk::reopen_federation`: refused before the recovery record is repaired.
+            #[cfg(not(feature = "v1-modules"))]
+            if record.generation == Some(1) {
+                return Err(crate::modules::no_v1_modules());
+            }
             let attempt = crate::recovery::engine::prepare_open(self, &federation).await?;
             let (client, revalidated, new_config_meta) =
                 self.start(id, &record, config_meta.clone()).await?;
@@ -2133,6 +2334,12 @@ impl SdkInner {
         record: &FederationRecord,
         current_meta: BTreeMap<String, String>,
     ) -> Result<(ClientHandleArc, FederationRecord, BTreeMap<String, String>)> {
+        // A build without the v1 modules cannot run a federation it joined with them. It is
+        // refused before its client state is opened, or wiped and joined again.
+        #[cfg(not(feature = "v1-modules"))]
+        if record.generation == Some(1) {
+            return Err(crate::modules::no_v1_modules());
+        }
         let (client, opened) = if record.status == StoredStatus::Joining {
             crate::db::wipe_federation(&self.db, id).await?;
             let client = match crate::db::read_recovery(&self.db, id).await? {
@@ -2217,6 +2424,24 @@ impl SdkInner {
     }
 }
 
+/// The one multisig backend `extensions` provide, if any, or the refusal of a second one.
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+fn multisig_backend_of(
+    extensions: &[Arc<dyn crate::Extension>],
+) -> Result<Option<Arc<dyn crate::MultisigBackend>>> {
+    let mut backends = extensions
+        .iter()
+        .filter_map(|extension| extension.multisig());
+    let first = backends.next();
+    if backends.next().is_some() {
+        return Err(crate::Error::new(
+            crate::ErrorCode::InvalidInput,
+            "more than one extension provides a multisig backend",
+        ));
+    }
+    Ok(first)
+}
+
 /// The code for a client that could not be opened, joined or recovered.
 ///
 /// A failure of the stored state, its migration or its decoding is a storage fault, as is a
@@ -2288,11 +2513,63 @@ struct StatusCursor {
     shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
+/// Runs a call that uses storage without holding a federation's client, and answers
+/// `FederationClosed` instead if the instance shuts down before the call ends.
+///
+/// `shutdown` closes the store under every handle, and a transaction asked for after that never
+/// starts (see `storage::ClaimedStore`). A call that passed its closed check just before the
+/// shutdown would otherwise wait for good, and so would the promise or coroutine a binding holds
+/// over it. Dropping the call at that point is safe: it holds neither the store nor the claim, and
+/// every write it made either committed or did not happen.
+///
+/// `shutdown` is `None` when the instance has already been dropped. Nothing can shut it down any
+/// more then, and if it was shut down first the call's own closed check refuses it.
+pub(crate) async fn until_shut_down<T>(
+    shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+    work: impl core::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let shut_down = async move {
+        // `wait_for` looks at the current value first, so a shutdown that happened before this
+        // subscribed is seen too. It fails only once the instance is gone without one, and then
+        // nothing will close the store.
+        if let Some(mut shutdown) = shutdown
+            && shutdown.wait_for(|down| *down).await.is_ok()
+        {
+            return;
+        }
+        core::future::pending::<()>().await;
+    };
+    // Biased so the work is polled first: a call that can answer on its own gets its own answer
+    // after a shutdown too, rather than one picked at random. A parked call stays pending, and the
+    // shutdown branch still ends it.
+    tokio::select! {
+        biased;
+        result = work => result,
+        () = shut_down => Err(crate::Error::new(
+            crate::ErrorCode::FederationClosed,
+            "this SDK instance has been shut down",
+        )),
+    }
+}
+
 /// How many status changes a subscriber may fall behind before it is re-synchronised.
 ///
 /// A subscriber that falls further behind is given a fresh snapshot of every federation rather
 /// than an error, so a slow list screen goes stale and then correct, never broken.
 const STATUS_CAPACITY: usize = 256;
+
+/// How long `shutdown` waits for the storage transactions still running before it reports the
+/// location as held.
+///
+/// The federations have stopped by the time this starts, so what is left is a call on a handle
+/// that was already past its closed check: short work that ends in well under this.
+#[cfg(not(test))]
+const CLOSE_DEADLINE: core::time::Duration = core::time::Duration::from_secs(10);
+/// Shortened under `cfg(test)` so a test that holds a transaction across a shutdown does not
+/// have to sit out the production deadline to see it reported. Every shutdown in the suite must
+/// close its store within this, so it leaves room for a slow runner.
+#[cfg(test)]
+const CLOSE_DEADLINE: core::time::Duration = core::time::Duration::from_secs(2);
 
 /// Establishes the instance's seed, or refuses in a way that changes nothing.
 ///
@@ -2372,957 +2649,4 @@ async fn reconcile_seed(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ErrorCode;
-
-    /// The upstream dummy federation id: 32 bytes of `0x2a`, printed as hex.
-    const TEST_FEDERATION_ID: &str =
-        "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a";
-
-    #[test]
-    fn builder_debug_redacts_the_mnemonic() {
-        // The builder must be printable without the phrase escaping into a
-        // log line; only whether one is present may show.
-        let builder = Sdk::builder();
-        let rendered = format!("{builder:?}");
-        assert!(rendered.contains("mnemonic"));
-        assert!(rendered.contains("None"));
-
-        // The canonical all-zero-entropy BIP-39 phrase, the same fixture
-        // `types::mnemonic`'s own tests use.
-        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
-                              abandon abandon abandon about";
-        let mnemonic = PHRASE.parse::<Mnemonic>().expect("a valid phrase");
-        let rendered = format!("{:?}", Sdk::builder().mnemonic(mnemonic));
-        assert!(!rendered.contains("abandon"));
-        assert_eq!(
-            rendered,
-            "SdkBuilder { storage: None, mnemonic: Some(<redacted>) }"
-        );
-    }
-
-    #[test]
-    fn a_client_that_cannot_open_is_a_storage_fault_only_when_its_state_is_at_fault() {
-        use fedimint_core::encoding::DecodeError;
-
-        for storage_fault in [
-            ClientBuildError::DatabaseNotInitialized,
-            ClientBuildError::DatabaseAlreadyInitialized,
-            ClientBuildError::SecretMismatch,
-            ClientBuildError::ConfigDecode(DecodeError::from_str("garbled")),
-        ] {
-            assert_eq!(
-                build_error_code(&storage_fault),
-                ErrorCode::Storage,
-                "{storage_fault}"
-            );
-        }
-
-        let module_init = ClientBuildError::ModuleInit {
-            kind: fedimint_core::core::ModuleKind::from_static_str("mint"),
-            instance_id: 1,
-            source: ClientModuleError::other("the module refused"),
-        };
-        assert_eq!(build_error_code(&module_init), ErrorCode::Internal);
-        assert_eq!(
-            build_error_code(&ClientBuildError::AlreadyStopped),
-            ErrorCode::Internal
-        );
-    }
-
-    #[test]
-    fn a_module_that_could_not_reach_the_federation_is_the_federation_being_unreachable() {
-        // What a module reports when the request it makes of the federation fails.
-        let no_answer = || {
-            ClientModuleError::other(FederationError {
-                method: "recovery_count".to_owned(),
-                params: serde_json::Value::Null,
-                general: None,
-                peer_errors: BTreeMap::new(),
-            })
-        };
-        let kind = || fedimint_core::core::ModuleKind::from_static_str("mintv2");
-
-        let preparing = ClientBuildError::ModuleRecoveryPrepare {
-            kind: kind(),
-            instance_id: 1,
-            source: no_answer(),
-        };
-        assert_eq!(
-            build_error_code(&preparing),
-            ErrorCode::FederationUnreachable
-        );
-        let initialising = ClientBuildError::ModuleInit {
-            kind: kind(),
-            instance_id: 1,
-            source: no_answer(),
-        };
-        assert_eq!(
-            build_error_code(&initialising),
-            ErrorCode::FederationUnreachable
-        );
-
-        // Any other failure of the same step is the module's own.
-        let refused = ClientBuildError::ModuleRecoveryPrepare {
-            kind: kind(),
-            instance_id: 1,
-            source: ClientModuleError::other("the module refused"),
-        };
-        assert_eq!(build_error_code(&refused), ErrorCode::Internal);
-    }
-
-    #[test]
-    fn a_quarantine_carries_the_code_to_branch_on() {
-        // The point of the status is that an application learns *why* a
-        // federation is unavailable without provoking an error, so the
-        // code has to be readable straight off the value. The diagnosis
-        // carries the same envelope an `Error` would, so the modules that
-        // conflict are too.
-        let status = FederationStatus::Quarantined {
-            diagnostic: Diagnostic::with_details(
-                ErrorCode::UnsupportedFederation,
-                "modules mint=v1, ln=v2",
-                crate::ErrorDetails::MixedModuleGenerations {
-                    modules: vec![
-                        crate::ModuleGeneration::new("mint", 1),
-                        crate::ModuleGeneration::new("ln", 2),
-                    ],
-                },
-            ),
-        };
-        match &status {
-            FederationStatus::Quarantined { diagnostic } => {
-                assert_eq!(diagnostic.code, ErrorCode::UnsupportedFederation);
-                match diagnostic.detail() {
-                    Some(crate::ErrorDetails::MixedModuleGenerations { modules }) => {
-                        let named: Vec<(&str, u32)> = modules
-                            .iter()
-                            .map(|module| (module.kind.as_str(), module.generation))
-                            .collect();
-                        assert_eq!(named, vec![("mint", 1), ("ln", 2)]);
-                    }
-                    other => panic!("expected the conflicting modules, got {other:?}"),
-                }
-            }
-            other => panic!("expected a quarantine, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn statuses_distinguish_deliberate_closure_from_quarantine() {
-        // These two are both "stored, intact, not running" and differ only
-        // in whether a later build retries. Collapsing them would lose the
-        // difference between a wallet the user left and one that broke.
-        assert_ne!(
-            FederationStatus::Closed,
-            FederationStatus::Quarantined {
-                diagnostic: Diagnostic::new(ErrorCode::FederationUnreachable, ""),
-            }
-        );
-    }
-
-    #[test]
-    fn a_committed_erase_is_a_listable_state_of_its_own() {
-        // `Forgetting` is what `stored_federations` shows for a federation
-        // whose erase is committed but unfinished, so the listing record
-        // has to be able to carry it. It must also stay distinguishable
-        // from the "stored and intact" states an application offers a
-        // reconnect for, and from the `Forgotten` notification that drops
-        // the row.
-        let info = FederationInfo {
-            id: TEST_FEDERATION_ID.parse().expect("a valid federation id"),
-            name: Some("Test Federation".to_owned()),
-            network: Network::Regtest,
-            status: FederationStatus::Forgetting,
-        };
-        assert_eq!(info.status, FederationStatus::Forgetting);
-        assert_ne!(FederationStatus::Forgetting, FederationStatus::Closed);
-        assert_ne!(FederationStatus::Forgetting, FederationStatus::Forgotten);
-    }
-
-    #[test]
-    fn a_stored_federation_is_describable_without_a_live_handle() {
-        // The listing record must be constructible for a federation that
-        // has no handle at all, that is the case it exists for.
-        let info = FederationInfo {
-            id: TEST_FEDERATION_ID.parse().expect("a valid federation id"),
-            name: Some("Test Federation".to_owned()),
-            network: Network::Regtest,
-            status: FederationStatus::Closed,
-        };
-        assert_eq!(info.status, FederationStatus::Closed);
-        assert_eq!(info.clone(), info);
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    mod building {
-        use fedimint_core::db::IDatabaseTransactionOpsCore;
-
-        use crate::{ErrorDetails, Storage};
-
-        use super::super::*;
-
-        /// A valid twelve-word phrase, and a different valid one.
-        const ONE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
-                           abandon abandon abandon about";
-        const TWO: &str = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong";
-
-        fn mnemonic(phrase: &str) -> Mnemonic {
-            phrase.parse().expect("a valid phrase")
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_builder_without_storage_refuses_to_guess() {
-            let err = Sdk::builder()
-                .build()
-                .await
-                .expect_err("there is no default location");
-            assert_eq!(err.code, crate::ErrorCode::InvalidInput);
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_fresh_store_keeps_the_seed_it_was_given() {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-
-            let sdk = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .mnemonic(mnemonic(ONE))
-                .build()
-                .await
-                .expect("a fresh store accepts a supplied seed");
-            assert_eq!(sdk.export_mnemonic().words(), mnemonic(ONE).words());
-            assert!(sdk.stored_federations().is_empty());
-            drop(sdk);
-
-            let reopened = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("the stored seed is used when none is supplied");
-            assert_eq!(reopened.export_mnemonic().words(), mnemonic(ONE).words());
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_location_is_refused_while_the_instance_on_it_is_still_held() {
-            // A shut-down instance still holds its location: what releases it is dropping the
-            // last handle over it, and until that happens a second build has to be told so.
-            // This used to be a build that never returned: the claim came free at `shutdown`
-            // while the store behind it stayed open, so the next opener took the free claim and
-            // then waited inside the store's own file lock, which has no timeout and no error.
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-
-            let sdk = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("an instance opens");
-            sdk.shutdown().await.expect("shutdown succeeds");
-
-            let err = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                Sdk::builder()
-                    .storage(Storage::at(&path).expect("a valid path"))
-                    .build(),
-            )
-            .await
-            .expect("the second build answers rather than waiting on the first")
-            .expect_err("a location whose instance is still held cannot be opened again");
-            assert_eq!(err.code, crate::ErrorCode::StorageInUse);
-
-            drop(sdk);
-
-            Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("the location comes free once nothing holds it any more");
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_federation_handle_holds_the_location_on_its_own() {
-            // What made the hang survive letting go of the instance once a federation had been
-            // joined: a federation gets its own slice of the store, so a handle on one holds the
-            // whole store open after the `Sdk` it came from is gone.
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-
-            let sdk = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("an instance opens");
-            let planted = fedimint_core::config::FederationId::dummy();
-            plant_closed_federation(&sdk, planted).await;
-            let federation = crate::Federation::new(
-                sdk.inner()
-                    .federation_inner(&planted)
-                    .expect("the planted federation is there"),
-            );
-
-            sdk.shutdown().await.expect("shutdown succeeds");
-            drop(sdk);
-
-            let err = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                Sdk::builder()
-                    .storage(Storage::at(&path).expect("a valid path"))
-                    .build(),
-            )
-            .await
-            .expect("the second build answers rather than waiting on the handle")
-            .expect_err("a federation handle is enough to hold the location");
-            assert_eq!(err.code, crate::ErrorCode::StorageInUse);
-
-            drop(federation);
-
-            Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("the location comes free once the last handle goes");
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_fresh_store_generates_a_seed_when_none_is_supplied() {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-
-            let sdk = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("a fresh store generates a seed");
-            let generated = sdk.export_mnemonic().words();
-            assert_eq!(generated.len(), 12);
-            drop(sdk);
-
-            let reopened = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("the generated seed was written durably");
-            assert_eq!(reopened.export_mnemonic().words(), generated);
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_different_seed_is_refused_rather_than_papered_over() {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-
-            let sdk = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .mnemonic(mnemonic(ONE))
-                .build()
-                .await
-                .expect("the first seed is established");
-            drop(sdk);
-
-            let err = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .mnemonic(mnemonic(TWO))
-                .build()
-                .await
-                .expect_err("a second seed over the first is refused");
-            assert_eq!(err.code, crate::ErrorCode::SeedMismatch);
-            match err.detail() {
-                Some(ErrorDetails::SeedMismatch { location }) => assert_eq!(location, &path),
-                other => panic!("expected the location and nothing else, got {other:?}"),
-            }
-
-            let reopened = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("the refusal changed nothing");
-            assert_eq!(reopened.export_mnemonic().words(), mnemonic(ONE).words());
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn state_without_a_usable_seed_is_orphaned_and_nothing_is_written() {
-            // "No seed" must never be read as "fresh storage": writing one over
-            // existing state would bind it to a derivation root it did not come
-            // from, and the funds would be gone with no local trace of which seed
-            // they belonged to.
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-            {
-                let db = Storage::at(&path)
-                    .expect("a valid path")
-                    .open()
-                    .await
-                    .expect("the store opens");
-                let mut dbtx = db.begin_transaction().await;
-                dbtx.raw_insert_bytes(&[0x01, 0x02, 0x03], b"someone else's state")
-                    .await
-                    .expect("the write succeeds");
-                crate::db::commit(dbtx).await.expect("the commit succeeds");
-                drop(db);
-            }
-
-            let err = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect_err("orphaned storage is refused");
-            assert_eq!(err.code, crate::ErrorCode::StorageOrphaned);
-            match err.detail() {
-                Some(ErrorDetails::StorageOrphaned {
-                    location,
-                    seed_present,
-                }) => {
-                    assert_eq!(location, &path);
-                    assert!(!seed_present);
-                }
-                other => panic!("expected the orphan detail, got {other:?}"),
-            }
-
-            let db = Storage::at(&path)
-                .expect("a valid path")
-                .open()
-                .await
-                .expect("the store opens");
-            let sdk_db = db.with_prefix(crate::db::sdk_prefix().to_vec());
-            let mut dbtx = sdk_db.begin_transaction_nc().await;
-            assert!(
-                crate::db::read(&mut dbtx, &crate::db::SeedKey)
-                    .await
-                    .expect("the read succeeds")
-                    .is_none(),
-                "the refusal must leave the store byte-identical"
-            );
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn an_unusable_seed_entry_is_reported_as_present_and_left_alone() {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-            let planted: &[u8] = b"\xff\xff\xff";
-            {
-                let db = Storage::at(&path)
-                    .expect("a valid path")
-                    .open()
-                    .await
-                    .expect("the store opens");
-                let mut dbtx = db.begin_transaction().await;
-                // The seed lives at the SDK tag, then the seed record's own prefix.
-                dbtx.raw_insert_bytes(&[crate::db::SDK_NAMESPACE_TAG, 0x01], planted)
-                    .await
-                    .expect("the write succeeds");
-                crate::db::commit(dbtx).await.expect("the commit succeeds");
-                drop(db);
-            }
-
-            let err = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect_err("an unreadable seed is refused");
-            assert_eq!(err.code, crate::ErrorCode::StorageOrphaned);
-            match err.detail() {
-                Some(ErrorDetails::StorageOrphaned { seed_present, .. }) => assert!(seed_present),
-                other => panic!("expected the orphan detail, got {other:?}"),
-            }
-
-            let db = Storage::at(&path)
-                .expect("a valid path")
-                .open()
-                .await
-                .expect("the store opens");
-            let mut dbtx = db.begin_transaction_nc().await;
-            let found = dbtx
-                .raw_get_bytes(&[crate::db::SDK_NAMESPACE_TAG, 0x01])
-                .await
-                .expect("the read succeeds");
-            assert_eq!(
-                found.as_deref(),
-                Some(planted),
-                "the entry is left as it was found"
-            );
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn an_in_memory_store_never_mismatches() {
-            // Each value names a store of its own and always starts empty, so a
-            // supplied seed is always the first one.
-            for phrase in [ONE, TWO] {
-                let sdk = Sdk::builder()
-                    .storage(Storage::in_memory())
-                    .mnemonic(mnemonic(phrase))
-                    .build()
-                    .await
-                    .expect("an in-memory store accepts any seed");
-                assert_eq!(sdk.export_mnemonic().words(), mnemonic(phrase).words());
-            }
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_second_instance_on_one_location_is_refused() {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-
-            let first = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("the first instance opens");
-            let err = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect_err("the second instance is refused");
-            assert_eq!(err.code, crate::ErrorCode::StorageInUse);
-            drop(first);
-        }
-
-        // No test here exercises `close_federation`'s write-failure -> quarantine path (the
-        // federation is already stopped, but the durable write of `Closed` fails);
-        // `crate::db::failing` provides a `Database` whose commits fail on demand for one. The fix
-        // is reviewed by inspection instead: setting the in-memory status right after the
-        // federation is retired, before its durable write is even attempted, is the same ordering
-        // `forget_federation` below already uses (its own phase 1 sets `Closed` right after
-        // `quiesce`); the quarantine-on-failure half is new here and has no analogue to lean on.
-
-        // No test here exercises `reopen_federation`/`restore` preserving `start`'s revalidated
-        // record instead of clobbering it with the pre-revalidation snapshot: `start` only
-        // refreshes the record when the live client's configuration disagrees with what was last
-        // written, which needs a client actually opened against a federation, and neither
-        // `plant_closed_federation` below nor any other planted-record helper in this module opens
-        // one. Exercising the refresh itself needs a real federation whose configuration changed
-        // between two opens, which is beyond what `tests/integration.rs`'s devimint harness drives
-        // today. Reviewed by inspection instead: `reopen_federation` and `restore` both now build
-        // on `start`'s returned record rather than on the snapshot taken before calling it.
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn closing_an_unknown_federation_is_not_an_error() {
-            // "An id that names no open federation" includes one this storage has
-            // never heard of: an application retrying a close should not have to
-            // tell those two apart.
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let id =
-                crate::FederationId::from_upstream(fedimint_core::config::FederationId::dummy());
-            sdk.close_federation(&id)
-                .await
-                .expect("closing is idempotent");
-            assert_eq!(sdk.federation_status(&id), None);
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn reopening_an_unknown_federation_is_refused() {
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let id =
-                crate::FederationId::from_upstream(fedimint_core::config::FederationId::dummy());
-            let err = sdk
-                .reopen_federation(&id)
-                .await
-                .expect_err("there is nothing to reopen");
-            assert_eq!(err.code, crate::ErrorCode::InvalidInput);
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn forgetting_an_unknown_federation_is_not_an_error() {
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let id =
-                crate::FederationId::from_upstream(fedimint_core::config::FederationId::dummy());
-            sdk.forget_federation(&id)
-                .await
-                .expect("erasing nothing succeeds");
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn shutdown_is_idempotent_and_closes_every_fallible_call() {
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .mnemonic(mnemonic(ONE))
-                .build()
-                .await
-                .expect("an instance opens");
-            sdk.shutdown().await.expect("the first shutdown succeeds");
-            sdk.shutdown().await.expect("and so does the second");
-
-            let id =
-                crate::FederationId::from_upstream(fedimint_core::config::FederationId::dummy());
-            let err = sdk
-                .reopen_federation(&id)
-                .await
-                .expect_err("a shut-down instance refuses");
-            assert_eq!(err.code, crate::ErrorCode::FederationClosed);
-
-            // The three exceptions keep working, which is what makes shutdown safe
-            // to call from a teardown path.
-            assert_eq!(sdk.export_mnemonic().words(), mnemonic(ONE).words());
-            assert!(sdk.stored_federations().is_empty());
-            assert_eq!(sdk.federation_status(&id), None);
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_subscriber_taken_after_shutdown_reports_it_first() {
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            sdk.shutdown().await.expect("shutdown succeeds");
-
-            let mut updates = sdk.federation_status_updates();
-            let err = updates
-                .next()
-                .await
-                .expect_err("the very first call reports it");
-            assert_eq!(err.code, crate::ErrorCode::FederationClosed);
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_subscriber_drains_the_current_state_of_every_federation_first() {
-            // A list screen has to be able to read nothing but this stream, so the
-            // first calls are the snapshot rather than only what changes next.
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let planted = fedimint_core::config::FederationId::dummy();
-            plant_closed_federation(&sdk, planted).await;
-
-            let mut updates = sdk.federation_status_updates();
-            let first = updates.next().await.expect("the snapshot is delivered");
-            assert_eq!(first.id, crate::FederationId::from_upstream(planted));
-            assert_eq!(first.status, FederationStatus::Closed);
-        }
-
-        /// Puts a closed federation into an instance without a live federation to
-        /// join, so the lifecycle calls that need no client can be tested natively.
-        async fn plant_closed_federation(sdk: &Sdk, id: fedimint_core::config::FederationId) {
-            use crate::db::{FederationRecord, StoredCapabilities, StoredNetwork, StoredStatus};
-
-            let record = FederationRecord {
-                invite: fedimint_core::invite_code::InviteCode::new(
-                    fedimint_core::util::SafeUrl::parse("wss://guardian.example:5000")
-                        .expect("a valid url"),
-                    fedimint_core::PeerId::from(0),
-                    id,
-                    None,
-                ),
-                network: StoredNetwork::Regtest,
-                status: StoredStatus::Closed,
-                capabilities: StoredCapabilities {
-                    ecash: true,
-                    lightning: false,
-                    onchain: false,
-                },
-                generation: Some(1),
-                name: Some("Planted".to_owned()),
-            };
-            crate::db::write_federation(&sdk.inner().db, &id, &record)
-                .await
-                .expect("the row is written");
-            let config_meta = std::collections::BTreeMap::new();
-            sdk.inner()
-                .insert(Arc::new(crate::federation::FederationInner::new(
-                    id,
-                    Arc::downgrade(sdk.inner()),
-                    sdk.inner()
-                        .db
-                        .with_prefix(crate::db::federation_prefix(&id).to_vec()),
-                    record,
-                    config_meta,
-                    FederationStatus::Closed,
-                    None,
-                )));
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn an_erase_arrives_as_an_ordinary_update_carrying_forgotten() {
-            // Being forgotten is not the end of the stream: it is the last update
-            // for that id, so a list screen drops the row and keeps listening.
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let id = fedimint_core::config::FederationId::dummy();
-            plant_closed_federation(&sdk, id).await;
-
-            let mut updates = sdk.federation_status_updates();
-            let snapshot = updates.next().await.expect("the snapshot is delivered");
-            assert_eq!(snapshot.status, FederationStatus::Closed);
-
-            let public = crate::FederationId::from_upstream(id);
-            sdk.forget_federation(&public)
-                .await
-                .expect("the erase completes");
-
-            // The tombstone and the completion are both changes, in that order.
-            let committed = updates.next().await.expect("the tombstone is announced");
-            assert_eq!(committed.id, public);
-            assert_eq!(committed.status, FederationStatus::Forgetting);
-            let gone = updates.next().await.expect("the completion is announced");
-            assert_eq!(gone.id, public);
-            assert_eq!(gone.status, FederationStatus::Forgotten);
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_committed_erase_survives_a_restart_and_is_finished_by_the_next_build() {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-            let id = fedimint_core::config::FederationId::dummy();
-
-            let sdk = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("an instance opens");
-            plant_closed_federation(&sdk, id).await;
-            let public = crate::FederationId::from_upstream(id);
-            sdk.forget_federation(&public)
-                .await
-                .expect("the erase completes");
-            assert_eq!(sdk.federation_status(&public), None);
-            drop(sdk);
-
-            let reopened = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("the instance reopens");
-            assert_eq!(reopened.federation_status(&public), None);
-            assert!(reopened.stored_federations().is_empty());
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn finish_erase_removes_the_recovery_record() {
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let id = fedimint_core::config::FederationId::dummy();
-            plant_closed_federation(&sdk, id).await;
-            crate::db::write_recovery(
-                &sdk.inner().db,
-                &id,
-                &crate::db::RecoveryRecord {
-                    attempt: fedimint_core::core::OperationId([1u8; 32]),
-                },
-            )
-            .await
-            .expect("the recovery record is written");
-
-            sdk.inner()
-                .finish_erase(&id)
-                .await
-                .expect("the erase finishes");
-
-            assert_eq!(
-                crate::db::read_recovery(&sdk.inner().db, &id)
-                    .await
-                    .expect("read"),
-                None
-            );
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_closed_federation_is_listed_and_stays_closed_across_a_restart() {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let path = dir.path().to_str().expect("a utf-8 path").to_owned();
-            let id = fedimint_core::config::FederationId::dummy();
-            let public = crate::FederationId::from_upstream(id);
-
-            let sdk = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("an instance opens");
-            plant_closed_federation(&sdk, id).await;
-            assert_eq!(
-                sdk.federation_status(&public),
-                Some(FederationStatus::Closed)
-            );
-            assert!(sdk.federation(&public).is_none());
-            assert_eq!(sdk.stored_federations().len(), 1);
-            drop(sdk);
-
-            let reopened = Sdk::builder()
-                .storage(Storage::at(&path).expect("a valid path"))
-                .build()
-                .await
-                .expect("the instance reopens");
-            // Later builds do not undo a deliberate close.
-            assert_eq!(
-                reopened.federation_status(&public),
-                Some(FederationStatus::Closed)
-            );
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn forget_refuses_repeatedly_with_unsettled_ecash_send() {
-            use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
-
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let id = fedimint_core::config::FederationId::dummy();
-            let public = crate::FederationId::from_upstream(id);
-            plant_closed_federation(&sdk, id).await;
-
-            let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
-            let op_id = fedimint_core::core::OperationId([42u8; 32]);
-            let record = crate::db::OperationRecord {
-                schema_version: 0,
-                kind: crate::operation::kinds::ECASH_SEND.to_string(),
-                module: "mintv2".to_string(),
-                created_at: 1_000,
-                details: "{}".to_string(),
-                phase: None,
-                cancel_requested_at: None,
-                final_state: None,
-            };
-            let db = fed_inner.db();
-            let mut dbtx = db.begin_transaction().await;
-            dbtx.insert_entry(&crate::db::OperationRecordKey(op_id), &record)
-                .await;
-            dbtx.commit_tx().await;
-
-            // The first forget attempt must refuse because of the unsettled send.
-            let err1 = sdk
-                .forget_federation(&public)
-                .await
-                .expect_err("first forget must refuse");
-            assert_eq!(err1.code, crate::ErrorCode::PendingOperations);
-
-            // A second forget attempt (where the client is already None/closed) must STILL refuse,
-            // never falling through to erase the federation and discard notes.
-            let err2 = sdk
-                .forget_federation(&public)
-                .await
-                .expect_err("second forget must also refuse");
-            assert_eq!(err2.code, crate::ErrorCode::PendingOperations);
-
-            // The federation remains stored and closed.
-            assert_eq!(
-                sdk.federation_status(&public),
-                Some(FederationStatus::Closed)
-            );
-            assert_eq!(sdk.stored_federations().len(), 1);
-        }
-
-        /// A deposit the wallet found while nothing was reading its announcements has no record
-        /// yet. The erase guard reads them first, so the claim in progress still blocks the
-        /// erase.
-        #[tokio::test(flavor = "multi_thread")]
-        async fn forget_refuses_a_deposit_the_wallet_found_and_nothing_recorded() {
-            use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
-
-            use crate::onchain::deposit_fixtures::{a_paid_v1_address, txid};
-
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let id = fedimint_core::config::FederationId::dummy();
-            let public = crate::FederationId::from_upstream(id);
-            plant_closed_federation(&sdk, id).await;
-
-            let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
-            let deposit = fedimint_core::core::OperationId([44u8; 32]);
-            let db = fed_inner.db();
-            a_paid_v1_address(&db, deposit, txid(1), 0).await;
-            assert!(
-                db.begin_transaction_nc()
-                    .await
-                    .get_value(&crate::db::OperationRecordKey(deposit))
-                    .await
-                    .is_none(),
-                "nothing has read the announcement yet"
-            );
-
-            let err = sdk
-                .forget_federation(&public)
-                .await
-                .expect_err("a deposit that is still being claimed must refuse the erase");
-            assert_eq!(err.code, crate::ErrorCode::PendingOperations);
-            // And again, with the record now written.
-            let err = sdk
-                .forget_federation(&public)
-                .await
-                .expect_err("a second forget must also refuse");
-            assert_eq!(err.code, crate::ErrorCode::PendingOperations);
-
-            assert_eq!(
-                sdk.federation_status(&public),
-                Some(FederationStatus::Closed)
-            );
-            assert_eq!(sdk.stored_federations().len(), 1);
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn close_then_forget_refuses_with_unsettled_ecash_send() {
-            use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
-
-            let sdk = Sdk::builder()
-                .storage(Storage::in_memory())
-                .build()
-                .await
-                .expect("an instance opens");
-            let id = fedimint_core::config::FederationId::dummy();
-            let public = crate::FederationId::from_upstream(id);
-            plant_closed_federation(&sdk, id).await;
-
-            let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
-            let op_id = fedimint_core::core::OperationId([43u8; 32]);
-            let record = crate::db::OperationRecord {
-                schema_version: 0,
-                kind: crate::operation::kinds::ECASH_SEND.to_string(),
-                module: "mintv2".to_string(),
-                created_at: 1_000,
-                details: "{}".to_string(),
-                phase: None,
-                cancel_requested_at: None,
-                final_state: None,
-            };
-            let db = fed_inner.db();
-            let mut dbtx = db.begin_transaction().await;
-            dbtx.insert_entry(&crate::db::OperationRecordKey(op_id), &record)
-                .await;
-            dbtx.commit_tx().await;
-
-            // Calling close explicitly first.
-            sdk.close_federation(&public).await.expect("close succeeds");
-            assert_eq!(
-                sdk.federation_status(&public),
-                Some(FederationStatus::Closed)
-            );
-
-            // Forgetting a federation that was already closed must still check SDK records
-            // and refuse deletion when an unsettled send exists.
-            let err = sdk
-                .forget_federation(&public)
-                .await
-                .expect_err("forgetting closed federation with unsettled send must refuse");
-            assert_eq!(err.code, crate::ErrorCode::PendingOperations);
-
-            assert_eq!(
-                sdk.federation_status(&public),
-                Some(FederationStatus::Closed)
-            );
-            assert_eq!(sdk.stored_federations().len(), 1);
-        }
-    }
-}
+mod tests;

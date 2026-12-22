@@ -29,6 +29,17 @@
 use std::io::{Read, Write};
 
 use fedimint_sdk::{ErrorCode, ErrorDetails, Sdk, Storage};
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+use {
+    fedimint_client::Client,
+    fedimint_core::core::OperationId,
+    fedimint_core::secp256k1::{Message, schnorr},
+    fedimint_core::util::{BoxFuture, BoxStream},
+    fedimint_sdk::{
+        Approval, MemberKey, MultisigAccount, MultisigAmount, MultisigDenomination,
+        MultisigDepositState, MultisigSweepState, MultisigTransferState, Proposal,
+    },
+};
 
 /// Everything devimint hands this process. `None` when not running under devimint.
 #[derive(Debug)]
@@ -119,10 +130,25 @@ fn faucet(method: &str, path: &str, body: &str) -> Option<String> {
 /// "not requested" if the wrapper had to pass `--ignored`, and this way one `cargo test --locked`
 /// covers both situations. `FM_SDK_REQUIRE_DEVIMINT` is what keeps the skip from being silent
 /// where a federation was meant to be there.
+///
+/// A build without the `v1-modules` feature also leaves early on the v1 shape, whose federation
+/// it refuses, and fails there instead when `FM_SDK_REQUIRE_DEVIMINT` is set.
 macro_rules! devimint {
     () => {
         match Devimint::detect() {
-            Some(devimint) => devimint,
+            Some(devimint) => {
+                #[cfg(not(feature = "v1-modules"))]
+                if devimint.shape == "v1" {
+                    assert!(
+                        std::env::var_os("FM_SDK_REQUIRE_DEVIMINT").is_none(),
+                        "FM_SDK_REQUIRE_DEVIMINT is set, and the v1 shape needs the \
+                         `v1-modules` feature, which this build does not have"
+                    );
+                    eprintln!("skipping: the v1 shape needs the `v1-modules` feature");
+                    return;
+                }
+                devimint
+            }
             None => {
                 assert!(
                     std::env::var_os("FM_SDK_REQUIRE_DEVIMINT").is_none(),
@@ -681,33 +707,23 @@ async fn lightning_send_pays_an_invoice_from_outside_the_federation() {
     assert_eq!(details.total, total);
     assert_eq!(details.route, route);
 
-    if devimint.shape == "v1" {
-        // fedimint/fedimint#8969: the v1 client strips two characters off the preimage the
-        // gateway returns, so the SDK cannot decode the success state. The payment itself goes
-        // through; only its observation fails, and the record and the reattached handle are
-        // still checked below. Remove this branch once the pin includes the fix.
-        let err = operation.await_final().await.expect_err("fedimint#8969");
-        assert_eq!(err.code, ErrorCode::Internal);
-        assert!(err.message.contains("preimage"), "{}", err.message);
-    } else {
-        let last = operation.await_final().await.expect("settles");
-        match last {
-            LnSendState::Success {
-                preimage,
-                fee: reported_fee,
-                route: reported_route,
-            } => {
-                assert_eq!(reported_fee, fee);
-                assert_eq!(reported_route, route);
-                assert_eq!(preimage.to_string().len(), 64);
-            }
-            other => panic!("expected Success, got {other:?}"),
+    let last = operation.await_final().await.expect("settles");
+    match last {
+        LnSendState::Success {
+            preimage,
+            fee: reported_fee,
+            route: reported_route,
+        } => {
+            assert_eq!(reported_fee, fee);
+            assert_eq!(reported_route, route);
+            assert_eq!(preimage.to_string().len(), 64);
         }
-        assert_eq!(
-            federation.balance().await.expect("balance"),
-            funded.checked_sub(total).expect("the total was debited")
-        );
+        other => panic!("expected Success, got {other:?}"),
     }
+    assert_eq!(
+        federation.balance().await.expect("balance"),
+        funded.checked_sub(total).expect("the total was debited")
+    );
 
     let any = federation
         .operation(&id)
@@ -717,16 +733,54 @@ async fn lightning_send_pays_an_invoice_from_outside_the_federation() {
     assert_eq!(any.kind(), OperationKind::LnSend);
     let typed = any.as_ln_send().expect("a typed handle");
     assert_eq!(typed.details().await.expect("details"), details);
-    if devimint.shape == "v1" {
-        // Same cause as above: `state()` replays the same undecodable stream.
-        let err = typed.state().await.expect_err("fedimint#8969");
-        assert_eq!(err.code, ErrorCode::Internal);
-    } else {
-        assert!(matches!(
-            typed.state().await.expect("state"),
-            LnSendState::Success { .. }
-        ));
+    assert!(matches!(
+        typed.state().await.expect("state"),
+        LnSendState::Success { .. }
+    ));
+    sdk.shutdown().await.expect("shuts down");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ecash_send_carries_the_federation_invite() {
+    use fedimint_sdk::Amount;
+
+    let devimint = devimint!();
+    if devimint.shape == "mixed" {
+        eprintln!("skipping: the mixed shape is covered by its own test");
+        return;
     }
+    pin_lnv2_gateway_to_lnd(&devimint);
+    let (_storage, _path, sdk, federation) = joined(&devimint).await;
+    let lightning = federation
+        .lightning()
+        .expect("devimint runs a lightning module");
+    fund(&lightning, 200_000).await;
+    let ecash = federation.ecash().expect("devimint runs a mint module");
+
+    // Only amounts the funded notes cover exactly can be sent; mintv2 sends multiples of 512 msat.
+    let candidates: &[u64] = if devimint.shape == "v2" {
+        &[10_240, 8_192, 4_096, 1_024, 512]
+    } else {
+        &[10_000, 8_192, 4_096, 1_024]
+    };
+    let mut quote = None;
+    for &msats in candidates {
+        match ecash.quote(Amount::from_msats(msats)).await {
+            Ok(found) => {
+                quote = Some(found);
+                break;
+            }
+            Err(err) if err.code == ErrorCode::NotSupported => {}
+            Err(err) => panic!("quoting {msats} msat failed: {err:?}"),
+        }
+    }
+    let quote = quote.expect("one candidate amount is covered exactly");
+
+    let sent = ecash.send(quote).await.expect("the notes are issued");
+    let invite = sent.notes.invite_code().expect("the notes carry an invite");
+    assert_eq!(invite.federation_id(), federation.id());
+    assert_eq!(sent.notes.federation_id(), Some(federation.id()));
+
     sdk.shutdown().await.expect("shuts down");
 }
 
@@ -831,7 +885,7 @@ async fn lightning_send_refuses_a_quote_used_twice() {
     let lightning = federation
         .lightning()
         .expect("devimint runs a lightning module");
-    let funded = fund(&lightning, 200_000).await;
+    fund(&lightning, 200_000).await;
 
     let invoice: fedimint_sdk::Bolt11Invoice = faucet("POST", "/invoice", "10000")
         .expect("the faucet issues an invoice")
@@ -841,25 +895,10 @@ async fn lightning_send_refuses_a_quote_used_twice() {
     let first = lightning.quote(&invoice).await.expect("a quote");
     let second = lightning.quote(&invoice).await.expect("a second quote");
     let operation = lightning.send(first).await.expect("the payment starts");
-    if devimint.shape == "v1" {
-        // fedimint/fedimint#8969: the v1 client strips two characters off the preimage the
-        // gateway returns, so `await_final` cannot decode the success state. The payment itself
-        // goes through, so the second send below is still refused as already executed; the
-        // balance drop confirms the first payment settled since `await_final` cannot.
-        let _ = operation.await_final().await.expect_err("fedimint#8969");
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
-        let mut balance = federation.balance().await.expect("balance");
-        while balance >= funded && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            balance = federation.balance().await.expect("balance");
-        }
-        assert!(balance < funded, "the payment never debited the balance");
-    } else {
-        assert!(matches!(
-            operation.await_final().await.expect("settles"),
-            LnSendState::Success { .. }
-        ));
-    }
+    assert!(matches!(
+        operation.await_final().await.expect("settles"),
+        LnSendState::Success { .. }
+    ));
     // The invoice is paid; a second quote for it is refused as already executed.
     let err = lightning.send(second).await.expect_err("already paid");
     assert_eq!(err.code, ErrorCode::QuoteExpired);
@@ -903,16 +942,7 @@ async fn activity_lists_what_the_federation_was_used_for() {
     let send = lightning.send(quote).await.expect("the payment starts");
     let send_id = send.id();
 
-    if devimint.shape == "v1" {
-        // fedimint/fedimint#8969: the v1 client strips two characters off the preimage the
-        // gateway returns, so the SDK cannot decode the success state. The payment itself goes
-        // through; only its observation fails.
-        let err = send.await_final().await.expect_err("fedimint#8969");
-        assert_eq!(err.code, ErrorCode::Internal);
-        assert!(err.message.contains("preimage"), "{}", err.message);
-    } else {
-        send.await_final().await.expect("settles");
-    }
+    send.await_final().await.expect("settles");
 
     let history = federation.activity(None, 10).await.expect("both rows");
     assert_eq!(history.items.len(), 2);
@@ -922,22 +952,11 @@ async fn activity_lists_what_the_federation_was_used_for() {
 
     assert_eq!(send_row.operation_id, send_id);
     assert_eq!(send_row.kind, OperationKind::LnSend);
-    if devimint.shape == "v1" {
-        // The record has no final state and the current one cannot be read
-        // (fedimint/fedimint#8969, as above): the outcome is unknown, not pending, and an
-        // unknown outcome carries no figures.
-        assert_eq!(send_row.status, ActivityStatus::Unknown);
-        assert!(!send_row.is_final);
-        assert_eq!(send_row.direction, None);
-        assert_eq!(send_row.amount, None);
-        assert_eq!(send_row.fee, None);
-    } else {
-        assert_eq!(send_row.status, ActivityStatus::Success);
-        assert!(send_row.is_final);
-        assert_eq!(send_row.direction, Some(Direction::Outgoing));
-        assert_eq!(send_row.amount, Some(Amount::from_msats(50_000)));
-        assert_eq!(send_row.fee, Some(fee));
-    }
+    assert_eq!(send_row.status, ActivityStatus::Success);
+    assert!(send_row.is_final);
+    assert_eq!(send_row.direction, Some(Direction::Outgoing));
+    assert_eq!(send_row.amount, Some(Amount::from_msats(50_000)));
+    assert_eq!(send_row.fee, Some(fee));
 
     assert_eq!(receive_row.kind, OperationKind::LnReceive);
     assert_eq!(receive_row.direction, Some(Direction::Incoming));
@@ -989,17 +1008,11 @@ async fn activity_lists_what_the_federation_was_used_for() {
     let receive_row = &restarted.items[1];
     assert_eq!(send_row.operation_id, send_id);
     assert_eq!(send_row.kind, OperationKind::LnSend);
-    if devimint.shape == "v1" {
-        assert_eq!(send_row.status, ActivityStatus::Unknown);
-        assert!(!send_row.is_final);
-        assert_eq!(send_row.amount, None);
-    } else {
-        assert_eq!(send_row.status, ActivityStatus::Success);
-        assert!(send_row.is_final);
-        assert_eq!(send_row.direction, Some(Direction::Outgoing));
-        assert_eq!(send_row.amount, Some(Amount::from_msats(50_000)));
-        assert_eq!(send_row.fee, Some(fee));
-    }
+    assert_eq!(send_row.status, ActivityStatus::Success);
+    assert!(send_row.is_final);
+    assert_eq!(send_row.direction, Some(Direction::Outgoing));
+    assert_eq!(send_row.amount, Some(Amount::from_msats(50_000)));
+    assert_eq!(send_row.fee, Some(fee));
     assert_eq!(receive_row.kind, OperationKind::LnReceive);
     assert_eq!(receive_row.direction, Some(Direction::Incoming));
     assert_eq!(receive_row.amount, Some(Amount::from_msats(200_000)));
@@ -1169,20 +1182,10 @@ async fn recovery_restores_a_wallet_with_history() {
         .expect("a bolt11 invoice");
     let quote = lightning_b.quote(&invoice).await.expect("a quote");
     let send = lightning_b.send(quote).await.expect("the payment starts");
-    if devimint.shape == "v1" {
-        // fedimint/fedimint#8969: the v1 client strips two characters off the preimage the
-        // gateway returns, so the SDK cannot decode the success state. The payment itself goes
-        // through; only its observation fails, as in
-        // `lightning_send_pays_an_invoice_from_outside_the_federation`.
-        let err = send.await_final().await.expect_err("fedimint#8969");
-        assert_eq!(err.code, ErrorCode::Internal);
-        assert!(err.message.contains("preimage"), "{}", err.message);
-    } else {
-        assert!(matches!(
-            send.await_final().await.expect("settles"),
-            LnSendState::Success { .. }
-        ));
-    }
+    assert!(matches!(
+        send.await_final().await.expect("settles"),
+        LnSendState::Success { .. }
+    ));
     // The subscription opened during recovery is the one that reports the payment.
     let paid = tokio::time::timeout(std::time::Duration::from_secs(60), updates.next())
         .await
@@ -1230,6 +1233,391 @@ async fn recovery_restores_a_wallet_with_history() {
     assert_eq!(federation.meta().config_metadata(), config_meta);
 
     reopened.shutdown().await.expect("the instance shuts down");
+}
+
+/// Hands back work on each client it is told about that holds the client and never ends on its
+/// own, so only the SDK stopping it ends it.
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+struct ClientWatcher {
+    /// One entry for each client it was told about, in order: whether its task has ended.
+    ended: std::sync::Arc<tokio::sync::watch::Sender<Vec<bool>>>,
+}
+
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+impl fedimint_sdk::Extension for ClientWatcher {
+    fn client_started(
+        &self,
+        _federation: &fedimint_sdk::Federation,
+        client: &fedimint_client::ClientHandleArc,
+    ) -> BoxFuture<'static, ()> {
+        let mut index = 0;
+        self.ended.send_modify(|ended| {
+            index = ended.len();
+            ended.push(false);
+        });
+        let ended = Ended {
+            ended: self.ended.clone(),
+            index,
+        };
+        let client = client.clone();
+        Box::pin(async move {
+            let _ended = ended;
+            let _client = client;
+            std::future::pending::<()>().await;
+        })
+    }
+}
+
+/// Notes that the work on a client ended when it is dropped, which is how the SDK ends it.
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+struct Ended {
+    ended: std::sync::Arc<tokio::sync::watch::Sender<Vec<bool>>>,
+    index: usize,
+}
+
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.ended.send_modify(|ended| ended[self.index] = true);
+    }
+}
+
+/// Provides a [`MintBackend`] for the multisig facade, and notes for each client it is told about
+/// whether the federation offered multisig by then.
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+struct MultisigWatcher {
+    backend: std::sync::Arc<MintBackend>,
+    /// One entry for each client it was told about, in order: whether multisig was offered.
+    offered: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+impl fedimint_sdk::Extension for MultisigWatcher {
+    fn client_started(
+        &self,
+        federation: &fedimint_sdk::Federation,
+        _client: &fedimint_client::ClientHandleArc,
+    ) -> BoxFuture<'static, ()> {
+        let offered = federation.multisig().is_some() && federation.capabilities().multisig;
+        self.offered.lock().expect("not poisoned").push(offered);
+        Box::pin(std::future::ready(()))
+    }
+
+    fn multisig(&self) -> Option<std::sync::Arc<dyn fedimint_sdk::MultisigBackend>> {
+        Some(self.backend.clone())
+    }
+}
+
+/// A multisig backend on the mint module, which every federation devimint stands up runs. It does
+/// nothing: the tests only need the facade offered, and never call it.
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+struct MintBackend {
+    kind: &'static str,
+}
+
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+impl MintBackend {
+    /// The backend for the mint of a federation of devimint's `shape`.
+    fn of(shape: &str) -> MintBackend {
+        let kind = match shape {
+            "v1" => "mint",
+            "v2" => "mintv2",
+            _ => panic!("no single mint in the {shape} shape"),
+        };
+        MintBackend { kind }
+    }
+}
+
+/// What every call into a [`MintBackend`] fails with.
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+fn does_nothing() -> fedimint_sdk::Error {
+    fedimint_sdk::Error::new(ErrorCode::Internal, "this backend does nothing")
+}
+
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+impl fedimint_sdk::MultisigBackend for MintBackend {
+    fn module_kind(&self) -> String {
+        self.kind.to_owned()
+    }
+
+    fn denominations(&self) -> Vec<MultisigDenomination> {
+        Vec::new()
+    }
+
+    fn member_key(&self, _client: &Client, _group: &str) -> fedimint_sdk::Result<MemberKey> {
+        Err(does_nothing())
+    }
+
+    fn sign(
+        &self,
+        _client: &Client,
+        _group: &str,
+        _message: Message,
+    ) -> fedimint_sdk::Result<schnorr::Signature> {
+        Err(does_nothing())
+    }
+
+    fn balance<'a>(
+        &'a self,
+        _client: &'a Client,
+        _account: &'a MultisigAccount,
+    ) -> BoxFuture<'a, fedimint_sdk::Result<MultisigAmount>> {
+        Box::pin(async { Err(does_nothing()) })
+    }
+
+    fn deposit<'a>(
+        &'a self,
+        _client: &'a Client,
+        _account: &'a MultisigAccount,
+        _amount: fedimint_sdk::Amount,
+    ) -> BoxFuture<'a, fedimint_sdk::Result<OperationId>> {
+        Box::pin(async { Err(does_nothing()) })
+    }
+
+    fn propose<'a>(
+        &'a self,
+        _client: &'a Client,
+        _account: &'a MultisigAccount,
+        _amount: &'a MultisigAmount,
+    ) -> BoxFuture<'a, fedimint_sdk::Result<Vec<u8>>> {
+        Box::pin(async { Err(does_nothing()) })
+    }
+
+    fn approve(
+        &self,
+        _client: &Client,
+        _group: &str,
+        _proposal: &Proposal,
+    ) -> fedimint_sdk::Result<Vec<u8>> {
+        Err(does_nothing())
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _client: &'a Client,
+        _proposal: &'a Proposal,
+        _approvals: &'a [Approval],
+    ) -> BoxFuture<'a, fedimint_sdk::Result<OperationId>> {
+        Box::pin(async { Err(does_nothing()) })
+    }
+
+    fn sweep<'a>(
+        &'a self,
+        _client: &'a Client,
+    ) -> BoxFuture<'a, fedimint_sdk::Result<Option<OperationId>>> {
+        Box::pin(async { Err(does_nothing()) })
+    }
+
+    fn deposit_updates<'a>(
+        &'a self,
+        _client: &'a Client,
+        _id: OperationId,
+    ) -> BoxFuture<
+        'a,
+        fedimint_sdk::Result<BoxStream<'static, fedimint_sdk::Result<MultisigDepositState>>>,
+    > {
+        Box::pin(async { Err(does_nothing()) })
+    }
+
+    fn transfer_updates<'a>(
+        &'a self,
+        _client: &'a Client,
+        _id: OperationId,
+    ) -> BoxFuture<
+        'a,
+        fedimint_sdk::Result<BoxStream<'static, fedimint_sdk::Result<MultisigTransferState>>>,
+    > {
+        Box::pin(async { Err(does_nothing()) })
+    }
+
+    fn sweep_updates<'a>(
+        &'a self,
+        _client: &'a Client,
+        _id: OperationId,
+    ) -> BoxFuture<
+        'a,
+        fedimint_sdk::Result<BoxStream<'static, fedimint_sdk::Result<MultisigSweepState>>>,
+    > {
+        Box::pin(async { Err(does_nothing()) })
+    }
+}
+
+/// Opens an instance on `location` with a [`ClientWatcher`] reporting to `ended`, once whatever
+/// held the location has let go of it, failing the test after a minute.
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+async fn reopen(
+    location: &str,
+    ended: &std::sync::Arc<tokio::sync::watch::Sender<Vec<bool>>>,
+) -> Sdk {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let opened = Sdk::builder()
+            .storage(Storage::at(location).expect("valid"))
+            .extension(std::sync::Arc::new(ClientWatcher {
+                ended: ended.clone(),
+            }))
+            .build()
+            .await;
+        match opened {
+            Ok(sdk) => return sdk,
+            Err(err)
+                if err.code == ErrorCode::StorageInUse
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(err) => panic!("the location did not open again: {err:?}"),
+        }
+    }
+}
+
+/// Waits for the clients `ended` reports to match `expected`, failing the test after a minute.
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+async fn clients_settle(
+    ended: &std::sync::Arc<tokio::sync::watch::Sender<Vec<bool>>>,
+    what: &str,
+    expected: impl Fn(&[bool]) -> bool,
+) {
+    let mut updates = ended.subscribe();
+    let waited = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        updates.wait_for(|ended| expected(ended)),
+    )
+    .await;
+    let Ok(settled) = waited else {
+        panic!("timed out waiting for {what}: {:?}", *ended.borrow());
+    };
+    settled.expect("the extension is still alive");
+}
+
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn extensions_follow_the_client_through_a_recovery() {
+    let devimint = devimint!();
+    if devimint.shape == "mixed" {
+        eprintln!("skipping: the mixed shape is covered by its own test");
+        return;
+    }
+    let invite: fedimint_sdk::InviteCode = devimint
+        .invite
+        .parse()
+        .expect("devimint's invite code parses");
+    let only_the_last_runs = |ended: &[bool]| {
+        ended
+            .split_last()
+            .is_some_and(|(last, earlier)| !last && earlier.iter().all(|ended| *ended))
+    };
+
+    // Instance A joins plainly: one client, told about once.
+    let ended_a = std::sync::Arc::new(tokio::sync::watch::Sender::new(Vec::new()));
+    let offered_a = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let storage_a = tempfile::tempdir().expect("a temporary directory");
+    let location_a = storage_a.path().to_str().expect("a utf-8 path");
+    let sdk_a = Sdk::builder()
+        .storage(Storage::at(location_a).expect("valid"))
+        .extension(std::sync::Arc::new(ClientWatcher {
+            ended: ended_a.clone(),
+        }))
+        .extension(std::sync::Arc::new(MultisigWatcher {
+            backend: std::sync::Arc::new(MintBackend::of(&devimint.shape)),
+            offered: offered_a.clone(),
+        }))
+        .build()
+        .await
+        .expect("an instance opens on a fresh directory");
+    let federation_a = sdk_a.join(&invite).await.expect("the federation joins");
+    assert_eq!(
+        *ended_a.borrow(),
+        vec![false],
+        "the joined client is announced once"
+    );
+    assert_eq!(
+        *offered_a.lock().expect("not poisoned"),
+        vec![true],
+        "multisig is offered by the time the joined client is announced"
+    );
+    let mnemonic = sdk_a.export_mnemonic();
+
+    // The application lets go of every handle without shutting down. The work still holds the
+    // client, yet it ends, and the location opens again.
+    drop(federation_a);
+    drop(sdk_a);
+    clients_settle(&ended_a, "the work on A's client to end", |ended| {
+        ended == [true]
+    })
+    .await;
+    let ended_reopened = std::sync::Arc::new(tokio::sync::watch::Sender::new(Vec::new()));
+    let reopened = reopen(location_a, &ended_reopened).await;
+    clients_settle(
+        &ended_reopened,
+        "the client the build brought back to be announced",
+        |ended| ended == [false],
+    )
+    .await;
+    reopened.shutdown().await.expect("the instance shuts down");
+    clients_settle(
+        &ended_reopened,
+        "the work to end with the instance's shutdown",
+        |ended| ended == [true],
+    )
+    .await;
+    drop(reopened);
+
+    // Instance B recovers the same seed. Whatever clients the recovery goes through, once it is
+    // done the work on every retired one has ended and the work on the one in place runs.
+    let ended_b = std::sync::Arc::new(tokio::sync::watch::Sender::new(Vec::new()));
+    let offered_b = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let storage_b = tempfile::tempdir().expect("a temporary directory");
+    let sdk_b = Sdk::builder()
+        .storage(Storage::at(storage_b.path().to_str().expect("a utf-8 path")).expect("valid"))
+        .mnemonic(mnemonic)
+        .extension(std::sync::Arc::new(ClientWatcher {
+            ended: ended_b.clone(),
+        }))
+        .extension(std::sync::Arc::new(MultisigWatcher {
+            backend: std::sync::Arc::new(MintBackend::of(&devimint.shape)),
+            offered: offered_b.clone(),
+        }))
+        .build()
+        .await
+        .expect("an instance opens on a fresh directory");
+    let recovery = sdk_b.recover(&invite).await.expect("the recovery starts");
+    let id = recovery.federation.id();
+    let last = recovery
+        .progress
+        .await_final()
+        .await
+        .expect("the recovery finishes");
+    assert_eq!(last, fedimint_sdk::RecoveryState::Done);
+    clients_settle(
+        &ended_b,
+        "only the work on the recovered client to run",
+        only_the_last_runs,
+    )
+    .await;
+    // Every client the recovery went through, the one it swapped in included, was announced with
+    // multisig already offered.
+    let offered_b_now = offered_b.lock().expect("not poisoned").clone();
+    assert_eq!(
+        offered_b_now.len(),
+        ended_b.borrow().len(),
+        "both extensions are told about the same clients"
+    );
+    assert!(
+        offered_b_now.iter().all(|offered| *offered),
+        "multisig is offered by the time each client is announced: {offered_b_now:?}"
+    );
+
+    // The work that still runs is the live client's: closing the federation ends it.
+    sdk_b
+        .close_federation(&id)
+        .await
+        .expect("the federation closes");
+    clients_settle(&ended_b, "the work on B's client to end", |ended| {
+        ended.iter().all(|ended| *ended)
+    })
+    .await;
+    sdk_b.shutdown().await.expect("the instance shuts down");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -25,6 +25,11 @@
 //! requires at an exact version. The Kotlin, Swift and JavaScript SDKs are
 //! generated from this surface, behind the `uniffi` feature.
 //!
+//! The `Multisig` facade, behind the `multisig` feature, is the one with no
+//! module behind it in this crate: a build that carries one adds it with the
+//! `extension-api` feature, and everywhere else `Federation::multisig` is
+//! `None`.
+//!
 //! # A worked example
 //!
 //! `examples/walkthrough.rs` is this same happy path, runnable end to end: it
@@ -157,8 +162,8 @@
 //!
 //! Not every federation runs every module. Rather than making an application
 //! find that out by attempting an operation and catching the failure,
-//! [`Federation::ecash`], [`Federation::lightning`] and
-//! [`Federation::onchain`] return `Option`, and
+//! [`Federation::ecash`], [`Federation::lightning`] and [`Federation::onchain`]
+//! (and `Federation::multisig`, behind its feature) return `Option`, and
 //! [`Federation::capabilities`] reports the same information as plain
 //! booleans so a screen can be laid out before the user touches anything. An
 //! absent capability is an ordinary value to branch on.
@@ -179,6 +184,17 @@
 //! and it covers every module the federation runs rather than only the ones
 //! this crate exposes as facades. A configuration this SDK cannot reason
 //! about completely is not one it is willing to hold funds in.
+//!
+//! The v1 modules are behind the `v1-modules` feature. A build without it
+//! runs v2 federations only and refuses an all-v1 one the same way.
+//! [`Notes::parse`] then reads mintv2 notes only. A v1 federation that a
+//! build with the feature stored is quarantined at startup unless it was closed, and
+//! [`Sdk::reopen_federation`] and [`Sdk::forget_federation`] refuse it with
+//! [`ErrorCode::UnsupportedFederation`] without changing what is stored. A
+//! federation whose erase was already committed is the exception: the erase
+//! is finished, and reopening it is refused with [`ErrorCode::InvalidInput`].
+//! A build with the feature gives back a retained v1 federation: an open one
+//! reopens at startup, and a closed one stays closed until it is reopened.
 //!
 //! ## Handles, threads, and the runtime
 //!
@@ -330,6 +346,7 @@
     forbid(unsafe_code)
 )]
 #![cfg_attr(any(target_os = "android", target_vendor = "apple"), deny(unsafe_code))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 #![warn(missing_debug_implementations)]
 // These attributes stay: dropping them does not surface leftover skeleton work, it surfaces
@@ -357,8 +374,11 @@ mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
 mod db;
+mod discovery;
 mod ecash;
 mod error;
+#[cfg(feature = "extension-api")]
+mod extension;
 mod federation;
 #[cfg(feature = "uniffi")]
 mod ffi;
@@ -369,6 +389,8 @@ mod lightning;
 mod logging;
 mod meta;
 mod modules;
+#[cfg(feature = "multisig")]
+mod multisig;
 mod onchain;
 mod operation;
 mod recovery;
@@ -398,12 +420,22 @@ pub use error::{
     DetailEnvelope, Diagnostic, Error, ErrorCode, ErrorDetails, ModuleGeneration, RawErrorDetails,
     Result,
 };
+#[cfg(feature = "extension-api")]
+pub use extension::Extension;
 pub use federation::{BalanceUpdates, Capabilities, Federation};
 pub use lightning::{
     Lightning, LightningRoute, LnFeeBreakdown, LnQuote, LnReceive, LnReceiveDetails,
     LnReceiveState, LnSendDetails, LnSendState,
 };
 pub use meta::{ConsensusMetadata, Meta};
+#[cfg(all(feature = "extension-api", feature = "multisig"))]
+pub use multisig::MultisigBackend;
+#[cfg(feature = "multisig")]
+pub use multisig::{
+    Approval, MemberKey, Multisig, MultisigAccount, MultisigAccountId, MultisigAmount,
+    MultisigDenomination, MultisigDepositDetails, MultisigDepositState, MultisigSweepDetails,
+    MultisigSweepState, MultisigTransferDetails, MultisigTransferState, Policy, Proposal,
+};
 pub use onchain::{
     Onchain, OnchainDeposits, OnchainQuote, OnchainReceiveDetails, OnchainReceiveFeeBreakdown,
     OnchainReceiveState, OnchainSendDetails, OnchainSendFeeBreakdown, OnchainSendState,
@@ -418,7 +450,7 @@ pub use sdk::{FederationInfo, FederationStatus, FederationStatusUpdates, Sdk, Sd
 // the `uniffi` feature; the rest of the surface is `#[uniffi::export]` methods on
 // `Sdk`, `Federation` and what they hand out, and derives on the value types.
 #[cfg(feature = "uniffi")]
-pub use ffi::create_fedimint_sdk;
+pub use ffi::{create_fedimint_sdk, default_discovery_relays};
 pub use storage::Storage;
 pub use types::{
     Address, Amount, Bolt11Invoice, Cursor, DiscoveredFederation, DiscoverySource, FederationId,
@@ -432,46 +464,4 @@ pub use types::{
 // first `fedimint-rocksdb` transaction instead. These tests are what turns that into a failure
 // before release rather than on a device.
 #[cfg(all(test, feature = "uniffi", not(target_family = "wasm")))]
-mod async_compat_runtime {
-    /// What an exported async fn sees: no runtime is current on the foreign thread polling it,
-    /// so `Compat` enters its process-wide fallback.
-    #[test]
-    fn uniffi_fallback_runtime_is_multi_threaded() {
-        let flavor = futures::executor::block_on(async_compat::Compat::new(async {
-            tokio::runtime::Handle::current().runtime_flavor()
-        }));
-        assert_eq!(
-            flavor,
-            tokio::runtime::RuntimeFlavor::MultiThread,
-            "async-compat's fallback runtime is not multi-threaded: `block_in_place` in \
-             fedimint-rocksdb would abort the process. See the `async-compat` entry in Cargo.toml."
-        );
-
-        // The failure mode itself, on a task the future spawns, the way the client's
-        // `sm-executor` is. On a current-thread runtime this panics inside the task.
-        let spawned = futures::executor::block_on(async_compat::Compat::new(async {
-            tokio::spawn(async { tokio::task::block_in_place(|| 1) }).await
-        }));
-        assert_eq!(
-            spawned.expect("block_in_place panicked on the fallback runtime"),
-            1
-        );
-    }
-
-    /// The test above checks this crate's copy. Only one copy in the graph makes it the one
-    /// `uniffi_core` uses too: an `async-compat` release uniffi moves to that does not unify
-    /// with ours would leave uniffi's fallback current-thread with this crate's still passing.
-    #[test]
-    fn async_compat_resolves_to_one_copy() {
-        let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock"));
-        let copies = lock
-            .lines()
-            .filter(|line| line.trim() == r#"name = "async-compat""#)
-            .count();
-        assert_eq!(
-            copies, 1,
-            "Cargo.lock resolves {copies} copies of async-compat; uniffi_core's no longer gets \
-             the `multi-thread` feature. See the `async-compat` entry in Cargo.toml."
-        );
-    }
-}
+mod async_compat_runtime;
