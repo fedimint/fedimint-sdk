@@ -156,7 +156,7 @@ export async function watchRecovery(
   show: (text: string) => void,
 ): Promise<boolean> {
   // The first value is the current state. undefined means the stream ended.
-  for (const updates = progress.updates(); ; ) {
+  for (const updates = progress.updates(); ;) {
     const state = await updates.next()
     if (state === undefined) {
       return (await progress.awaitFinal()).tag === RecoveryState_Tags.Done

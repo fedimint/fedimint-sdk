@@ -14,6 +14,11 @@ export default defineConfig({
     projects: [
       {
         plugins: [wasm()],
+        optimizeDeps: {
+          // Found only once a test runs, these make Vite reload the page mid-run, and the next
+          // test file then never starts.
+          include: ['@ubjs/core', '@ubjs/wasm', '@ubjs/wasm/core'],
+        },
         test: {
           environment: 'happy-dom',
           name: 'web-sdk',

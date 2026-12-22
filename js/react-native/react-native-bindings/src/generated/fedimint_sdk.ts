@@ -5502,8 +5502,7 @@ type LightningRoute_Gateway_interface = {
   inner: Readonly<{ gatewayId: GatewayId }>
 }
 export type LightningRoute =
-  | LightningRoute_Internal_interface
-  | LightningRoute_Gateway_interface
+  LightningRoute_Internal_interface | LightningRoute_Gateway_interface
 
 export const LightningRoute = (() => {
   /**
@@ -15308,8 +15307,7 @@ type DiscoverySource_Nostr_interface = {
   inner: Readonly<{ relays: Array<string> }>
 }
 export type DiscoverySource =
-  | DiscoverySource_Dev_interface
-  | DiscoverySource_Nostr_interface
+  DiscoverySource_Dev_interface | DiscoverySource_Nostr_interface
 
 export const DiscoverySource = (() => {
   /**
