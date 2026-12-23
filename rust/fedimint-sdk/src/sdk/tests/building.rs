@@ -2043,3 +2043,238 @@ async fn forget_closed_corrupted_active_state_key_returns_internal() {
     );
     assert_eq!(sdk.stored_federations().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn force_forget_closed_with_balance_and_unsettled_send_erases() {
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::BITCOIN))]),
+    )
+    .await;
+    plant_v2_note(&sdk, id, 0, 10).await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.insert_entry(
+        &crate::db::OperationRecordKey(fedimint_core::core::OperationId([95u8; 32])),
+        &crate::db::OperationRecord {
+            schema_version: 0,
+            kind: crate::operation::kinds::ECASH_SEND.to_string(),
+            module: "mintv2".to_string(),
+            created_at: 1_000,
+            details: "{}".to_string(),
+            phase: None,
+            cancel_requested_at: None,
+            final_state: None,
+        },
+    )
+    .await;
+    dbtx.commit_tx().await;
+
+    sdk.force_forget_federation(&public)
+        .await
+        .expect("force forget erases closed federation with balance and unsettled send");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn force_forget_closed_with_corrupted_client_config_erases() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let config_key = DatabaseKeyPrefix::to_bytes(&fedimint_client::db::ClientConfigKey);
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&config_key, &[0xff, 0xff])
+        .await
+        .expect("corrupt config inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    sdk.force_forget_federation(&public)
+        .await
+        .expect("force forget erases closed federation with corrupt client config");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn force_forget_quarantined_with_active_operation_erases() {
+    use fedimint_client_module::transaction::TRANSACTION_SUBMISSION_MODULE_INSTANCE;
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+    use fedimint_core::encoding::Encodable;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_federation(
+        &sdk,
+        id,
+        Some(2),
+        crate::db::StoredStatus::Open,
+        FederationStatus::Quarantined {
+            diagnostic: crate::Error::new(
+                crate::ErrorCode::UnsupportedFederation,
+                "quarantined for test",
+            )
+            .into(),
+        },
+    )
+    .await;
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::BITCOIN))]),
+    )
+    .await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let op_tx = fedimint_core::core::OperationId([96u8; 32]);
+    let mut state_bytes =
+        Encodable::consensus_encode_to_vec(&TRANSACTION_SUBMISSION_MODULE_INSTANCE);
+    state_bytes.push(1);
+    let state_tx = fedimint_client::sm::executor::ActiveStateKeyBytes {
+        operation_id: op_tx,
+        module_instance_id: TRANSACTION_SUBMISSION_MODULE_INSTANCE,
+        state: state_bytes,
+    };
+    let meta = fedimint_client_module::sm::ActiveStateMeta {
+        created_at: std::time::SystemTime::UNIX_EPOCH,
+    };
+    let op_log_entry = fedimint_client_module::oplog::OperationLogEntry::new(
+        "tx".to_owned(),
+        fedimint_client_module::oplog::JsonStringed(serde_json::json!({})),
+        None,
+    );
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.insert_entry(&state_tx, &meta).await;
+    dbtx.insert_entry(
+        &fedimint_client::db::OperationLogKey {
+            operation_id: op_tx,
+        },
+        &op_log_entry,
+    )
+    .await;
+    dbtx.commit_tx().await;
+
+    sdk.force_forget_federation(&public)
+        .await
+        .expect("force forget erases quarantined federation with stuck operation");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn force_forget_forgetting_finishes_erase() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_federation(
+        &sdk,
+        id,
+        Some(2),
+        crate::db::StoredStatus::Forgetting,
+        FederationStatus::Forgetting,
+    )
+    .await;
+
+    sdk.force_forget_federation(&public)
+        .await
+        .expect("force forget finishes committed erase");
+    assert_eq!(sdk.federation_status(&public), None);
+    assert!(sdk.stored_federations().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn force_forget_unknown_is_ok() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let public = crate::FederationId::from_upstream(fedimint_core::config::FederationId::dummy());
+
+    sdk.force_forget_federation(&public)
+        .await
+        .expect("unknown federation is idempotent");
+}
+
+// No test here exercises `force_forget_federation` refusing `Running` because constructing a live
+// `ClientHandleArc` requires opening a federation; reviewed by inspection alongside the
+// `Recovering` refusal test below (both are rejected before `quiesce()`).
+#[tokio::test(flavor = "multi_thread")]
+async fn force_forget_refuses_recovering_without_closing() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_federation(
+        &sdk,
+        id,
+        Some(2),
+        crate::db::StoredStatus::Open,
+        FederationStatus::Recovering,
+    )
+    .await;
+
+    let err = sdk
+        .force_forget_federation(&public)
+        .await
+        .expect_err("force forget must refuse recovering federation");
+    assert_eq!(err.code, crate::ErrorCode::InvalidInput);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Recovering)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn force_forget_after_shutdown_returns_federation_closed() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    sdk.shutdown().await.expect("shutdown succeeds");
+
+    let err = sdk
+        .force_forget_federation(&public)
+        .await
+        .expect_err("force forget after shutdown must return FederationClosed");
+    assert_eq!(err.code, crate::ErrorCode::FederationClosed);
+}
