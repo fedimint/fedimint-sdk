@@ -415,3 +415,162 @@ fn aggregate_progress_saturates_rather_than_overflows() {
         })
     );
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn complete_returns_promptly_after_shutdown_without_holding_lifecycle() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().to_str().expect("a utf-8 path").to_owned();
+    let sdk = Sdk::builder()
+        .storage(Storage::at(&path).expect("a valid path"))
+        .build()
+        .await
+        .expect("an instance opens");
+    let federation = FederationInner::detached_in(
+        Arc::downgrade(sdk.inner()),
+        federation_namespace(&sdk.inner().db, [1u8; 32]),
+        true,
+    );
+    let attempt = UpstreamOperationId([11u8; 32]);
+    crate::db::write_recovery(&sdk.inner().db, &federation.id, &RecoveryRecord { attempt })
+        .await
+        .expect("write the root record");
+    plant_operation_record(&federation, attempt, None).await;
+    let observed = federation.recovery_changed();
+
+    // Closing storage while the detached federation still reports open ensures this test
+    // exercises the `sdk.is_shut_down()` guard rather than only `!federation.is_open()`.
+    sdk.shutdown().await.expect("shutdown succeeds");
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        complete(sdk.inner(), &federation, attempt),
+    )
+    .await
+    .expect("complete must return rather than park on closed storage");
+    assert!(
+        !observed.has_changed().expect("the sender is alive"),
+        "complete must not touch recovery state after shutdown"
+    );
+    assert!(
+        sdk.inner().lifecycle.try_lock().is_ok(),
+        "complete must not remain parked holding sdk.lifecycle"
+    );
+    sdk.shutdown()
+        .await
+        .expect("shutdown remains idempotent after complete returns");
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn conclude_settle_returns_promptly_after_shutdown_without_holding_lifecycle() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().to_str().expect("a utf-8 path").to_owned();
+    let sdk = Sdk::builder()
+        .storage(Storage::at(&path).expect("a valid path"))
+        .build()
+        .await
+        .expect("an instance opens");
+    let federation = FederationInner::detached_in(
+        Arc::downgrade(sdk.inner()),
+        federation_namespace(&sdk.inner().db, [1u8; 32]),
+        true,
+    );
+    federation.set_status(FederationStatus::Recovering);
+    let identity = federation
+        .try_start_settle()
+        .expect("nothing else is settling");
+    let attempt = UpstreamOperationId([12u8; 32]);
+    plant_operation_record(&federation, attempt, None).await;
+    let observed = federation.recovery_changed();
+
+    sdk.shutdown().await.expect("shutdown succeeds");
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        conclude_settle(sdk.inner(), &federation, identity, attempt),
+    )
+    .await
+    .expect("conclude_settle must return rather than park on closed storage");
+    assert!(
+        !observed.has_changed().expect("the sender is alive"),
+        "conclude_settle must not touch recovery state after shutdown"
+    );
+    assert!(
+        sdk.inner().lifecycle.try_lock().is_ok(),
+        "conclude_settle must not remain parked holding sdk.lifecycle"
+    );
+    sdk.shutdown()
+        .await
+        .expect("shutdown remains idempotent after conclude_settle returns");
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn record_attempt_failed_returns_promptly_after_shutdown() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().to_str().expect("a utf-8 path").to_owned();
+    let sdk = Sdk::builder()
+        .storage(Storage::at(&path).expect("a valid path"))
+        .build()
+        .await
+        .expect("an instance opens");
+    let federation = FederationInner::detached_in(
+        Arc::downgrade(sdk.inner()),
+        federation_namespace(&sdk.inner().db, [1u8; 32]),
+        true,
+    );
+    let attempt = UpstreamOperationId([13u8; 32]);
+    plant_operation_record(&federation, attempt, None).await;
+    let observed = federation.recovery_changed();
+
+    sdk.shutdown().await.expect("shutdown succeeds");
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        record_attempt_failed(&federation, attempt, "boom".to_owned()),
+    )
+    .await
+    .expect("record_attempt_failed must return rather than park on closed storage");
+    assert!(
+        !observed.has_changed().expect("the sender is alive"),
+        "record_attempt_failed must not publish a change after shutdown"
+    );
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn record_attempt_failed_returns_promptly_after_shutdown_and_sdk_drop() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().to_str().expect("a utf-8 path").to_owned();
+    let sdk = Sdk::builder()
+        .storage(Storage::at(&path).expect("a valid path"))
+        .build()
+        .await
+        .expect("an instance opens");
+    let federation = FederationInner::detached_in(
+        Arc::downgrade(sdk.inner()),
+        federation_namespace(&sdk.inner().db, [1u8; 32]),
+        true,
+    );
+    let attempt = UpstreamOperationId([14u8; 32]);
+    plant_operation_record(&federation, attempt, None).await;
+    let observed = federation.recovery_changed();
+
+    // Mirror what `Sdk::shutdown` does for a registered federation: close storage, mark the
+    // federation closed, and drop the last `Sdk` handle so `until_shut_down` has no receiver.
+    sdk.shutdown().await.expect("shutdown succeeds");
+    federation.set_status(FederationStatus::Closed);
+    drop(sdk);
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        record_attempt_failed(&federation, attempt, "boom".to_owned()),
+    )
+    .await
+    .expect("record_attempt_failed must return even after the last Sdk handle is dropped");
+    assert!(
+        !observed.has_changed().expect("the sender is alive"),
+        "record_attempt_failed must not publish a change after shutdown"
+    );
+}
