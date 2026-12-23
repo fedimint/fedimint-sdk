@@ -431,7 +431,7 @@ where
         let key = <P::Record as DatabaseRecord>::Key::from_bytes(&key_bytes, decoders).map_err(
             |err| {
                 Error::new(
-                    ErrorCode::Storage,
+                    ErrorCode::Internal,
                     format!("unreadable key: {}", err.fmt_compact()),
                 )
             },

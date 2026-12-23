@@ -1886,3 +1886,160 @@ async fn forget_closed_recovery_read_error_does_not_skip_guards() {
         .expect_err("spendable balance must block erase after Done recovery");
     assert_eq!(err.code, crate::ErrorCode::BalanceNotEmpty);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_corrupted_client_config_returns_internal() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let config_key = DatabaseKeyPrefix::to_bytes(&fedimint_client::db::ClientConfigKey);
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&config_key, &[0xff, 0xff])
+        .await
+        .expect("corrupt config inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("corrupted client config must return Internal");
+    assert_eq!(err.code, crate::ErrorCode::Internal);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_corrupted_mintv2_config_returns_internal() {
+    use fedimint_core::config::ClientModuleConfig;
+    use fedimint_core::encoding::DynRawFallback;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([(
+            0,
+            ClientModuleConfig {
+                kind: fedimint_mintv2_common::KIND,
+                version: fedimint_mintv2_common::MODULE_CONSENSUS_VERSION,
+                config: DynRawFallback::Raw {
+                    module_instance_id: 0,
+                    raw: vec![0xff, 0xff],
+                },
+            },
+        )]),
+    )
+    .await;
+
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("corrupted mintv2 config must return Internal");
+    assert_eq!(err.code, crate::ErrorCode::Internal);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_corrupted_note_key_returns_internal() {
+    use fedimint_core::db::DatabaseRecord;
+    use fedimint_mintv2_client::client_db::SpendableNoteKey;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::BITCOIN))]),
+    )
+    .await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let (module_db, _) = fed_inner.db().with_prefix_module_id(0);
+    let mut dbtx = module_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(
+        &[<SpendableNoteKey as DatabaseRecord>::DB_PREFIX, 0xff, 0xff],
+        &[],
+    )
+    .await
+    .expect("corrupt note key inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("corrupted note key must return Internal");
+    assert_eq!(err.code, crate::ErrorCode::Internal);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_corrupted_active_state_key_returns_internal() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::BITCOIN))]),
+    )
+    .await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let mut bad_key =
+        DatabaseKeyPrefix::to_bytes(&fedimint_client::sm::executor::ActiveStateKeyPrefixBytes);
+    bad_key.extend([0xff, 0xff]);
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&bad_key, &[])
+        .await
+        .expect("corrupt active state key inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("corrupted active state key must return Internal");
+    assert_eq!(err.code, crate::ErrorCode::Internal);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}

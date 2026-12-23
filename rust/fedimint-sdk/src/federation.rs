@@ -813,9 +813,7 @@ impl FederationInner {
     ) -> Result<Amount> {
         let db = self.db();
         let mut dbtx = db.begin_transaction_nc().await;
-        let Some(config) =
-            crate::db::read(&mut dbtx, &fedimint_client::db::ClientConfigKey).await?
-        else {
+        let Some(config) = read_client_config(&mut dbtx).await? else {
             // Client storage was never initialized (for example an interrupted `Joining`
             // record or a test fixture with no client database), so no notes can exist.
             return Ok(Amount::from_msats(0));
@@ -832,7 +830,7 @@ impl FederationInner {
             if kind == "mintv2" {
                 let redecoded = module_cfg.clone().redecode_raw(&decoders).map_err(|err| {
                     crate::Error::new(
-                        crate::ErrorCode::Storage,
+                        crate::ErrorCode::Internal,
                         format!("unreadable mintv2 configuration: {}", err.fmt_compact()),
                     )
                 })?;
@@ -840,7 +838,7 @@ impl FederationInner {
                     .cast::<fedimint_mintv2_common::config::MintClientConfig>()
                     .map_err(|err| {
                         crate::Error::new(
-                            crate::ErrorCode::Storage,
+                            crate::ErrorCode::Internal,
                             format!("unreadable mintv2 configuration: {}", err.fmt_compact()),
                         )
                     })?;
@@ -896,9 +894,7 @@ impl FederationInner {
 
         let db = self.db();
         let mut dbtx = db.begin_transaction_nc().await;
-        let Some(config) =
-            crate::db::read(&mut dbtx, &fedimint_client::db::ClientConfigKey).await?
-        else {
+        let Some(config) = read_client_config(&mut dbtx).await? else {
             return Ok(false);
         };
 
@@ -2052,12 +2048,26 @@ pub(crate) async fn balance_of(client: &Client, status: FederationStatus) -> Res
     Ok(Amount::from_msats(balance.msats))
 }
 
-/// Accumulates millisatoshi amounts with overflow reporting as `ErrorCode::Storage`.
+/// Reads the client config, mapping decode errors to `ErrorCode::Internal` while keeping backend
+/// I/O failures as `ErrorCode::Storage`.
+async fn read_client_config<Cap: Send>(
+    dbtx: &mut fedimint_core::db::DatabaseTransaction<'_, Cap>,
+) -> Result<Option<fedimint_core::config::ClientConfig>> {
+    match crate::db::read_raw_record(dbtx, &fedimint_client::db::ClientConfigKey).await? {
+        crate::db::RawRecord::Absent => Ok(None),
+        crate::db::RawRecord::Decoded(config) => Ok(Some(config)),
+        crate::db::RawRecord::Unreadable(err) => {
+            Err(crate::Error::new(crate::ErrorCode::Internal, err.message))
+        }
+    }
+}
+
+/// Accumulates millisatoshi amounts, reporting overflow as `ErrorCode::Internal`.
 fn sum_msats(acc: &mut u64, amounts: impl IntoIterator<Item = u64>) -> Result<()> {
     for msats in amounts {
         *acc = acc.checked_add(msats).ok_or_else(|| {
             crate::Error::new(
-                crate::ErrorCode::Storage,
+                crate::ErrorCode::Internal,
                 "stored ecash balance overflows u64",
             )
         })?;
