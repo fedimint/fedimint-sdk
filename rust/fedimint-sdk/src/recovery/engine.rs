@@ -515,6 +515,7 @@ async fn record_attempt_failed(
 ) {
     let outcome = federation
         .until_shut_down(async {
+            federation.ensure_open()?;
             let Some(record) = read_attempt_record(federation, attempt).await else {
                 return Ok(());
             };
