@@ -979,7 +979,7 @@ async fn close_succeeds_and_reports_closed_while_idle_reclaim_subscriber_remains
 
     // Drive the stream until it is parked waiting on consensus inside `wait_holding_client`.
     {
-        let mut next = Box::pin(subscriber.next());
+        let mut next = std::pin::pin!(subscriber.next());
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
         for _ in 0..100 {
             assert!(matches!(next.as_mut().poll(&mut cx), Poll::Pending));
