@@ -73,7 +73,7 @@ fn the_stored_enums_round_trip_through_their_one_byte_tag() {
 
 #[test]
 fn a_stored_enum_tag_this_build_does_not_know_fails_to_decode() {
-    // A row written by a newer build must surface as `ErrorCode::Storage`, not
+    // A row written by a newer build must surface as `ErrorCode::StorageCorrupt`, not
     // as a silently wrong variant.
     let modules = ModuleDecoderRegistry::default();
     assert!(StoredStatus::consensus_decode_whole(&[4], &modules).is_err());
@@ -350,4 +350,59 @@ async fn wiping_a_federation_leaves_every_other_key_alone() {
         read_federation(&db, &id).await.expect("read"),
         Some(record(id))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_returns_storage_corrupt_on_undecodable_record() {
+    let db = db();
+    let id = FederationId::dummy();
+    let sdk_db = db.with_prefix(sdk_prefix().to_vec());
+    let key_bytes = DatabaseKeyPrefix::to_bytes(&FederationKey(id));
+    let mut dbtx = sdk_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&key_bytes, &[0xff, 0xff])
+        .await
+        .expect("insert corrupt record");
+    commit(dbtx).await.expect("commit");
+
+    let mut dbtx = sdk_db.begin_transaction_nc().await;
+    let err = read(&mut dbtx, &FederationKey(id))
+        .await
+        .expect_err("undecodable record must fail");
+    assert_eq!(err.code, ErrorCode::StorageCorrupt);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_federations_returns_storage_corrupt_on_undecodable_record() {
+    let db = db();
+    let id = FederationId::dummy();
+    let sdk_db = db.with_prefix(sdk_prefix().to_vec());
+    let key_bytes = DatabaseKeyPrefix::to_bytes(&FederationKey(id));
+    let mut dbtx = sdk_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&key_bytes, &[0xff, 0xff])
+        .await
+        .expect("insert corrupt federation record");
+    commit(dbtx).await.expect("commit");
+
+    let err = list_federations(&db)
+        .await
+        .expect_err("undecodable federation record must fail");
+    assert_eq!(err.code, ErrorCode::StorageCorrupt);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_federations_returns_storage_corrupt_on_undecodable_key() {
+    let db = db();
+    let sdk_db = db.with_prefix(sdk_prefix().to_vec());
+    let mut bad_key = DatabaseKeyPrefix::to_bytes(&FederationKeyPrefix);
+    bad_key.extend_from_slice(&[0xaa, 0xbb]);
+    let mut dbtx = sdk_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&bad_key, &[])
+        .await
+        .expect("insert corrupt federation key");
+    commit(dbtx).await.expect("commit");
+
+    let err = list_federations(&db)
+        .await
+        .expect_err("undecodable federation key must fail");
+    assert_eq!(err.code, ErrorCode::StorageCorrupt);
 }

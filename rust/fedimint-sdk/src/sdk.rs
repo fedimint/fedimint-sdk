@@ -699,7 +699,9 @@ impl Sdk {
     /// [`FederationUnreachable`](crate::ErrorCode::FederationUnreachable)
     /// and [`Timeout`](crate::ErrorCode::Timeout) when the guardians cannot
     /// be reached in time, [`Storage`](crate::ErrorCode::Storage) if the
-    /// federation's local state cannot be read, and
+    /// storage backend fails,
+    /// [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) if the
+    /// federation's stored state cannot be decoded, and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) if the
     /// whole instance has been shut down.
     pub async fn reopen_federation(&self, id: &FederationId) -> Result<Federation> {
@@ -1710,8 +1712,10 @@ pub enum FederationStatus {
         /// most often),
         /// [`FederationUnreachable`](crate::ErrorCode::FederationUnreachable)
         /// or [`Timeout`](crate::ErrorCode::Timeout) when no guardian
-        /// answered in time, and [`Storage`](crate::ErrorCode::Storage)
-        /// when the federation's local state could not be read. A reopen
+        /// answered in time, [`Storage`](crate::ErrorCode::Storage) when the
+        /// storage backend fails, and
+        /// [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) when the
+        /// federation's stored state cannot be decoded. A reopen
         /// that fails for any other reason surfaces as
         /// [`Internal`](crate::ErrorCode::Internal).
         ///
@@ -2460,9 +2464,9 @@ fn build_error_code(err: &ClientBuildError) -> crate::ErrorCode {
         ClientBuildError::DatabaseNotInitialized
         | ClientBuildError::DatabaseAlreadyInitialized
         | ClientBuildError::SecretMismatch
-        | ClientBuildError::ConfigDecode(_)
         | ClientBuildError::Migration(_)
         | ClientBuildError::Database(_) => crate::ErrorCode::Storage,
+        ClientBuildError::ConfigDecode(_) => crate::ErrorCode::StorageCorrupt,
         ClientBuildError::ConfigDownload(_) => crate::ErrorCode::FederationUnreachable,
         ClientBuildError::ModuleInit { source, .. }
         | ClientBuildError::ModuleRecoveryPrepare { source, .. }
