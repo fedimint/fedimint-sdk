@@ -318,7 +318,11 @@ fun HomeScreen(
     onOpenRecoveryPhrase: () -> Unit,
 ) {
     val vm = appViewModel { HomeViewModel.from(it.session, it.history) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refresh() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        // Back here, so whatever a scan was handed to is done with it.
+        ScanHandoff.clear()
+        vm.refresh()
+    }
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var scanning by remember { mutableStateOf(false) }
@@ -375,24 +379,32 @@ fun HomeScreen(
                 val id = active?.id
                 when {
                     scanned is Scanned.Invite -> {
-                        ScanHandoff.put(scanned)
+                        ScanHandoff.put(scanned, federationId = null)
                         onJoinFederation()
                     }
+                    scanned is Scanned.Refused -> Toast.makeText(context, scanned.reason, Toast.LENGTH_LONG).show()
                     id == null || !canTransact ->
                         Toast.makeText(context, "Join a federation that can send and receive first.", Toast.LENGTH_LONG).show()
-                    scanned is Scanned.Notes -> {
-                        ScanHandoff.put(scanned)
-                        onReceive(id)
-                    }
+                    // Never handed to a screen that has no tab for it.
+                    !state.capabilities.canUse(scanned) ->
+                        Toast.makeText(context, "This federation can't handle that kind of code.", Toast.LENGTH_LONG).show()
                     else -> {
-                        ScanHandoff.put(scanned)
-                        onSend(id)
+                        ScanHandoff.put(scanned, id)
+                        if (scanned is Scanned.Notes) onReceive(id) else onSend(id)
                     }
                 }
             },
             onDismiss = { scanning = false },
         )
     }
+}
+
+/** Whether the federation runs the rail a scanned code is paid or redeemed on. */
+internal fun Capabilities?.canUse(scanned: Scanned): Boolean = when (scanned) {
+    is Scanned.Invoice -> this?.lightning == true
+    is Scanned.Address -> this?.onchain == true
+    is Scanned.Notes -> this?.ecash == true
+    is Scanned.Invite, is Scanned.Refused -> false
 }
 
 /** The federation on screen (a menu when there are several), and scan. */

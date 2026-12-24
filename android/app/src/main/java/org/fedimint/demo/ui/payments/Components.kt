@@ -227,16 +227,17 @@ fun rememberCopy(): (String) -> Unit {
 }
 
 /**
- * Copies ecash notes the way the recovery phrase is copied (SECURITY.md, rule
- * 4): they are a bearer instrument, so flagged sensitive and cleared a minute
- * later if still on the clipboard.
+ * Copies ecash notes or an invite code the way the recovery phrase is copied
+ * (SECURITY.md, rule 4): whoever holds one can use it, so flagged sensitive and cleared after a
+ * minute if still on the clipboard. Best effort: only while the wallet is in
+ * front, or when it next is.
  */
 @Composable
-fun rememberCopyNotes(): (String) -> Unit {
+fun rememberCopySensitive(label: String): (String) -> Unit {
     val context = LocalContext.current
-    return { notes ->
-        copySecret(context, "Ecash notes", notes)
-        Toast.makeText(context, "Copied. Cleared from the clipboard after a minute.", Toast.LENGTH_SHORT).show()
+    return { text ->
+        copySecret(context, label, text)
+        Toast.makeText(context, "Copied. Cleared from the clipboard after a minute, once you're back in the wallet.", Toast.LENGTH_LONG).show()
     }
 }
 
@@ -263,12 +264,13 @@ fun SubmittedNotice(
     when {
         state.checkingSubmission -> {
             WalletCard(padding = PaddingValues(16.dp), spacing = 12.dp) {
+                val what = if (state.sendFailed) "Something failed while this was being sent" else "The app closed while this was being submitted"
                 MutedText(
                     if (state.submissionCheckFailed) {
-                        "The app closed while this was being submitted, and the wallet couldn't " +
-                            "check yet whether it went through. Nothing more will be sent from here."
+                        "$what, and the wallet couldn't check yet whether it went through. " +
+                            "Nothing more will be sent from here."
                     } else {
-                        "The app closed while this was being submitted. Checking whether it went through…"
+                        "$what. Checking whether it went through…"
                     },
                 )
                 if (state.submissionCheckFailed) WalletButton("Check again", onCheckAgain, style = ButtonStyle.Secondary)
@@ -278,16 +280,18 @@ fun SubmittedNotice(
         state.submissionUnclear -> {
             WalletCard(padding = PaddingValues(16.dp), spacing = 12.dp) {
                 MutedText(
-                    "The app closed while this was being submitted, and the wallet can't tell from " +
-                        "its history whether it went through. Check the Activity tab before paying " +
-                        "again. Nothing more will be sent from here.",
+                    (if (state.sendFailed) "Something failed while this was being sent" else "The app closed while this was being submitted") +
+                        ", and the wallet doesn't know whether the payment went out: it isn't clear from " +
+                        "your history. It can still show up in Activity, sometimes only after the app is " +
+                        "reopened. Check there, and with the person you're paying, before paying again. " +
+                        "Nothing more will be sent from here.",
                 )
                 WalletButton("Check again", onCheckAgain, style = ButtonStyle.Secondary)
             }
             return
         }
         state.notSubmitted -> {
-            MutedText("The app closed before this was submitted. Nothing was sent.")
+            MutedText("The app closed before this finished. You can do it again.")
             return
         }
     }
@@ -296,6 +300,9 @@ fun SubmittedNotice(
     WalletCard(padding = PaddingValues(16.dp), spacing = 12.dp) {
         MutedText(
             when {
+                state.sendFailed ->
+                    "The wallet hit an error, but this payment was submitted. Don't send it again; " +
+                        "follow it in Activity."
                 state.restored ->
                     "This was submitted before the app was closed. It carries on regardless; " +
                         "follow it in Activity."

@@ -104,8 +104,14 @@ its own data directory (`files/harness`), so it never touches the wallet's seed.
   fresh one.
 - **Money moves once.** An operation is recorded the moment the SDK returns it,
   which locks the screen. A submission in progress is also recorded in saved state
-  _before_ the call, so a screen restored after process death stays locked and
-  reconciles against the SDK's history instead of offering the payment again.
+  _before_ the call, with what it pays (invoice, or address and amount), so a
+  screen restored after process death stays locked and looks for that payment in
+  the SDK's history instead of offering it again. A send that fails with anything
+  but a refusal from before submission is treated the same. If no match is found
+  the outcome stays unknown and the screen stays locked: the SDK has no attempt id
+  to ask about, and can register an operation late.
+- **Amounts to approve or check are exact**, to the msat when they aren't whole
+  sats (`exactSats`). Only balances round down.
 - **Receives hand something over** (invoice, notes) as a QR and copy button, then
   follow the operation's `updates()`.
 - **On-chain deposits** (since upstream #453): `receive()` returns only an address;
@@ -144,7 +150,8 @@ its own data directory (`files/harness`), so it never touches the wallet's seed.
 
 - **A restored wallet joins by recovering:** a plain `join()` can never be turned
   into a recovery later, so "Join and recover funds" leads unless the seed is known
-  to be created here.
+  to be created here. Joining without recovering stays possible, behind a dialog
+  that says what it costs.
 - **The recovery screen reattaches** to a running recovery (`resumeRecovery()`), but
   retries a failed one only when the user asks, since that starts a new attempt.
 - **Progress** is the SDK's `RecoveryProgress` as one bar (it isn't reported per

@@ -25,6 +25,12 @@ import org.fedimint.sdk.OnchainSendOperation
 import org.fedimint.sdk.Sats
 
 /**
+ * This app refused a call before handing it to the SDK (the federation isn't
+ * open, a quote was already used), so certainly nothing was sent.
+ */
+class NotStarted(message: String) : IllegalStateException(message)
+
+/**
  * Sending and receiving, over the three payment modules a federation may
  * offer. Every send is two calls, `quote` then `send(quote)`, so the user can
  * see the fee and approve it before anything moves; a quote is single use and
@@ -40,7 +46,7 @@ class Payments(private val session: WalletSession) {
         lightning(id) { it.receive(amount, description) }
 
     suspend fun lightningQuote(id: FederationId, invoice: String): LnQuote =
-        lightning(id) { it.quote(PaymentCodes.strip(invoice)) }
+        lightning(id) { it.quote(PaymentCodes.invoice(invoice)) }
 
     suspend fun lightningSend(id: FederationId, quote: LnQuote): LnSendOperation =
         lightning(id) { it.send(quote) }
@@ -72,8 +78,9 @@ class Payments(private val session: WalletSession) {
      */
     suspend fun onchainDeposits(id: FederationId): OnchainDeposits = onchain(id) { it.deposits() }
 
+    /** Takes a bare address: a `bitcoin:` URI also carries instructions, so it is read first ([PaymentCodes.bitcoin]). */
     suspend fun onchainQuote(id: FederationId, address: String, amount: Sats): OnchainQuote =
-        onchain(id) { it.quote(PaymentCodes.strip(address), amount) }
+        onchain(id) { it.quote(address.trim(), amount) }
 
     suspend fun onchainSend(id: FederationId, quote: OnchainQuote): OnchainSendOperation =
         onchain(id) { it.send(quote) }
@@ -96,7 +103,7 @@ class Payments(private val session: WalletSession) {
         facade: (Federation) -> M?,
         block: suspend (M) -> T,
     ): T = session.withFederation(id) { federation ->
-        val module = facade(federation) ?: throw IllegalStateException("This federation doesn't offer $name.")
+        val module = facade(federation) ?: throw NotStarted("This federation doesn't offer $name.")
         module.use { block(it) }
     }
 

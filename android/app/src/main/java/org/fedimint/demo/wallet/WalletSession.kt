@@ -337,7 +337,7 @@ class WalletSession(
      */
     suspend fun <T> withFederation(id: FederationId, block: suspend (Federation) -> T): T =
         withContext(Dispatchers.IO) {
-            val federation = federationHandle(id) ?: throw IllegalStateException("This federation isn't open.")
+            val federation = federationHandle(id) ?: throw NotStarted("This federation isn't open.")
             federation.use { block(it) }
         }
 

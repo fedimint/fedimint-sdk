@@ -56,7 +56,7 @@ import org.fedimint.sdk.Mnemonic
  * `rememberSaveable`: saved instance state can be written to disk, and a
  * recovery phrase must never be.
  */
-class RestoreViewModel(private val session: WalletSession) : ViewModel() {
+class RestoreViewModel(private val restoreWallet: suspend (words: List<String>) -> Unit) : ViewModel() {
     data class UiState(
         val words: List<String> = List(12) { "" },
         val working: Boolean = false,
@@ -71,63 +71,92 @@ class RestoreViewModel(private val session: WalletSession) : ViewModel() {
     private val _state = MutableStateFlow(UiState())
     val state = _state.asStateFlow()
 
-    /** 12 or 24 boxes; words already typed are kept where they fit. */
-    fun setCount(count: Int) {
-        _state.update { s -> s.copy(words = List(count) { s.words.getOrElse(it) { "" } }, error = null) }
-    }
-
-    /** Typing a space (or pasting several words) moves on to the next boxes. */
-    fun onWordChange(index: Int, text: String) {
-        val parts = text.split(Regex("\\s+"))
-        if (parts.size > 1 && parts.count { it.isNotEmpty() } > 1) {
-            fill(index, parts.filter { it.isNotEmpty() })
-            return
+    /** 12 or 24 boxes; words already typed are kept, so it refuses to drop boxes that hold some. */
+    fun setCount(count: Int) = _state.update { s ->
+        if (s.words.drop(count).any { it.isNotBlank() }) {
+            s.copy(error = "Words ${count + 1} to ${s.count} are filled in. Clear them first, or paste a $count-word phrase.")
+        } else {
+            s.copy(words = List(count) { s.words.getOrElse(it) { "" } }, error = null)
         }
-        _state.update { s -> s.copy(words = s.words.toMutableList().also { it[index] = text.trim() }, error = null) }
     }
 
-    /** A whole phrase from the clipboard: switches to 24 boxes if it needs them. */
+    /**
+     * What one box now holds. Several words at once are a paste (the
+     * keyboard's or Android's own menu): a whole phrase is taken as [paste]
+     * takes it, whichever box it landed in; fewer fill the boxes from this one
+     * on.
+     *
+     * Words that don't fit are never dropped, here or in [paste]: the first 12
+     * words of a longer phrase can be a valid phrase themselves, for another,
+     * empty wallet. The boxes are left as they were instead.
+     */
+    fun onWordChange(index: Int, text: String) {
+        val parts = split(text)
+        when {
+            parts.size <= 1 ->
+                _state.update { s -> s.copy(words = s.words.toMutableList().also { it[index] = text.trim() }, error = null) }
+            parts.size >= PHRASE_SIZES.first() -> paste(text)
+            else -> _state.update { s ->
+                if (index + parts.size > s.count) {
+                    s.copy(error = "Those ${parts.size} words don't fit from word ${index + 1}. Nothing was filled in.")
+                } else {
+                    s.copy(words = s.words.toMutableList().also { parts.forEachIndexed { i, word -> it[index + i] = word } }, error = null)
+                }
+            }
+        }
+    }
+
+    /** A whole phrase from the clipboard, in as many boxes as it needs. */
     fun paste(text: String) {
-        val words = pasted(text) ?: return
-        _state.update { it.copy(words = words, error = null) }
-    }
-
-    private fun fill(from: Int, parts: List<String>) {
-        _state.update { s ->
-            val words = s.words.toMutableList()
-            parts.forEachIndexed { i, word -> if (from + i < words.size) words[from + i] = word.lowercase() }
-            s.copy(words = words, error = null)
+        val count = split(text).size
+        if (count == 0) return
+        val words = pasted(text)
+        _state.update {
+            if (words == null) {
+                it.copy(error = "That's $count words. A recovery phrase has at most ${PHRASE_SIZES.last()}, so nothing was filled in.")
+            } else {
+                it.copy(words = words, error = null)
+            }
         }
     }
 
     companion object {
+        /** The lengths a BIP39 phrase can have, all of which the SDK restores. */
+        private val PHRASE_SIZES = listOf(12, 15, 18, 21, 24)
+
+        private fun split(text: String): List<String> =
+            text.split(Regex("\\s+")).filter { it.isNotEmpty() }.map { it.lowercase() }
+
         /**
-         * A whole phrase pasted at once replaces every box: 12 boxes for up to
-         * 12 words, 24 otherwise, with nothing left over from before. Null when
-         * there is nothing to paste.
+         * The boxes after a whole phrase is pasted, replacing what was there:
+         * exactly as many as its words if that is a phrase's length, else the
+         * next length up, so what is missing shows as empty boxes. Null when
+         * there is nothing to paste, or more than any phrase has.
          */
         fun pasted(text: String): List<String>? {
-            val parts = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.map { it.lowercase() }
+            val parts = split(text)
             if (parts.isEmpty()) return null
-            val count = if (parts.size > 12) 24 else 12
+            val count = PHRASE_SIZES.firstOrNull { it >= parts.size } ?: return null
             return List(count) { parts.getOrElse(it) { "" } }
+        }
+
+        fun create(session: WalletSession) = RestoreViewModel { words ->
+            // Validates the words (count, wordlist, checksum) before any storage is touched.
+            val mnemonic = Mnemonic.fromWords(words)
+            // Records the origin as restored before the seed is persisted, and carries
+            // on even if this screen is left; see WalletSetup.
+            session.restore(mnemonic)
+            // They typed the phrase in, so they demonstrably have it: no backup step.
+            session.markBackedUp()
         }
     }
 
     fun restore() {
         val s = _state.value
-        if (s.working) return
+        if (s.working || !s.complete) return
         _state.update { it.copy(working = true, error = null) }
         viewModelScope.launch {
-            attempt {
-                // Validates the words (count, wordlist, checksum) before any storage is touched.
-                val mnemonic = Mnemonic.fromWords(s.filled)
-                // Records the origin as restored before the seed is persisted, and carries
-                // on even if this screen is left; see WalletSetup.
-                session.restore(mnemonic)
-                // They typed the phrase in, so they demonstrably have it: no backup step.
-                session.markBackedUp()
-            }
+            attempt { restoreWallet(s.filled) }
                 .onSuccess { _state.update { it.copy(working = false, restored = true) } }
                 .onFailure { e -> _state.update { it.copy(working = false, error = userMessage(e)) } }
         }
@@ -137,7 +166,7 @@ class RestoreViewModel(private val session: WalletSession) : ViewModel() {
 @Composable
 fun RestoreScreen(onBack: () -> Unit, onRestored: () -> Unit) {
     SecureScreen()
-    val vm = appViewModel { RestoreViewModel(it.session) }
+    val vm = appViewModel { RestoreViewModel.create(it.session) }
     val state by vm.state.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
 

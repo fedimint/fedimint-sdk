@@ -1,6 +1,6 @@
 package org.fedimint.demo.ui.payments
 
-import org.fedimint.demo.ui.common.formatSats
+import org.fedimint.demo.ui.common.exactSats
 import org.fedimint.sdk.EcashReceiveState
 import org.fedimint.sdk.EcashSendState
 import org.fedimint.sdk.LightningRoute
@@ -44,7 +44,7 @@ fun LnReceiveState.progress(): OpProgress = when (this) {
 fun LnSendState.progress(): OpProgress = when (this) {
     LnSendState.Created -> OpProgress("Starting payment…")
     LnSendState.Funded -> OpProgress("Paying…")
-    is LnSendState.Success -> done("Paid", "Fee ${formatSats(fee)} sats · ${route.label()}")
+    is LnSendState.Success -> done("Paid", "Fee ${exactSats(fee)} sats · ${route.label()}")
     LnSendState.Refunded -> failed("Payment failed", "The funds came back to your balance.")
     is LnSendState.Failed -> failed("Payment failed", reason)
 }
@@ -69,8 +69,8 @@ fun EcashSendState.progress(): OpProgress = when (this) {
 /** A deposit is an operation only once confirmed, so there is no waiting state before Confirmed. */
 fun OnchainReceiveState.progress(): OpProgress = when (this) {
     is OnchainReceiveState.Confirmed ->
-        OpProgress("Deposit confirmed, claiming it…", "${formatSats(grossDeposited * 1_000uL)} sats · tx $txid")
-    is OnchainReceiveState.Claimed -> done("Received", "${formatSats(netCredit)} sats credited · tx $txid")
+        OpProgress("Deposit confirmed, claiming it…", "${exactSats(grossDeposited * 1_000uL)} sats · tx $txid")
+    is OnchainReceiveState.Claimed -> done("Received", "${exactSats(netCredit)} sats credited · tx $txid")
     is OnchainReceiveState.Failed -> failed("Deposit failed", reason)
 }
 

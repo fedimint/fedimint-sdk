@@ -34,7 +34,7 @@ import org.fedimint.demo.ui.common.WalletScreen
 import org.fedimint.demo.ui.common.absoluteTime
 import org.fedimint.demo.ui.common.appContainer
 import org.fedimint.demo.ui.common.appViewModel
-import org.fedimint.demo.ui.common.formatSats
+import org.fedimint.demo.ui.common.exactSats
 import org.fedimint.demo.ui.common.shortId
 import org.fedimint.demo.ui.payments.ErrorText
 import org.fedimint.demo.ui.payments.OpProgress
@@ -46,7 +46,7 @@ import org.fedimint.demo.ui.payments.gatewayId
 import org.fedimint.demo.ui.payments.label
 import org.fedimint.demo.ui.payments.progress
 import org.fedimint.demo.ui.payments.rememberCopy
-import org.fedimint.demo.ui.payments.rememberCopyNotes
+import org.fedimint.demo.ui.payments.rememberCopySensitive
 import org.fedimint.demo.ui.payments.sats
 import org.fedimint.demo.wallet.History
 import org.fedimint.demo.wallet.Payments
@@ -274,7 +274,7 @@ fun OperationDetailScreen(federationId: FederationId, operationId: OperationId, 
     var showNotes by remember { mutableStateOf(false) }
     var confirmReclaim by remember { mutableStateOf(false) }
     val copy = rememberCopy()
-    val copyNotes = rememberCopyNotes()
+    val copyNotes = rememberCopySensitive("Ecash notes")
 
     WalletScreen(
         title = "Payment",
@@ -345,7 +345,7 @@ private fun Summary(detail: OperationDetailViewModel.Detail, progress: OpProgres
     ) {
         IconTile(detail.icon(), size = 52.dp, iconSize = 26.dp, radius = 14.dp)
         Text(detail.title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        detail.amount?.let { AmountHero((if (detail.incoming) "+" else "−") + formatSats(it)) }
+        detail.amount?.let { AmountHero((if (detail.incoming) "+" else "−") + exactSats(it)) }
         progress?.let { ProgressPill(it) }
     }
 }

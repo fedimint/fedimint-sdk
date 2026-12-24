@@ -71,14 +71,14 @@ class HistoryTest {
         }
         val deadline = 86_400_000L
         val quietUntil = nextChange(states, ActivityStatus.PENDING, ::activityStatus, { testScheduler.currentTime }) { state ->
-            deadline.takeIf { state == EcashSendState.CREATED }
+            quietUntil(state, deadline) // what History.changes passes
         }
         assertEquals(deadline, quietUntil)
         assertFalse("the subscription was let go after its first state", readOn)
     }
 
     @Test fun `an ecash send past its deadline, or being reclaimed, is followed`() = runTest {
-        val reclaimAt: (Any) -> Long? = { state -> 1_000L.takeIf { state == EcashSendState.CREATED } }
+        val reclaimAt: (Any) -> Long? = { state -> quietUntil(state, 1_000L) }
         val settles = flow {
             emit(EcashSendState.CREATED)
             delay(2_000)
@@ -92,11 +92,19 @@ class HistoryTest {
             delay(2_000)
             emit(EcashSendState.CANCELED)
         }
-        assertEquals(9_000L, dueAt(reclaiming, ActivityStatus.PENDING) { state -> 100_000L.takeIf { state == EcashSendState.CREATED } })
+        assertEquals(9_000L, dueAt(reclaiming, ActivityStatus.PENDING) { state -> quietUntil(state, 100_000L) })
     }
 
     @Test fun `an ecash send shown as unknown that now reads is due at once, deadline or not`() = runTest {
         assertEquals(0L, dueAt(quiet(EcashSendState.CREATED), ActivityStatus.UNKNOWN) { 86_400_000L })
+    }
+
+    @Test fun `only a send nobody asked to reclaim has a quiet time`() {
+        assertEquals(1_000L, quietUntil(EcashSendState.CREATED, 1_000L))
+        for (state in listOf(EcashSendState.CANCEL_REQUESTED, EcashSendState.REDEEMED, LnSendState.Created)) {
+            assertNull("$state", quietUntil(state, 1_000L))
+        }
+        assertNull("no deadline, as for any other kind", quietUntil(EcashSendState.CREATED, null))
     }
 
     @Test fun `states read as the SDK's row statuses`() {

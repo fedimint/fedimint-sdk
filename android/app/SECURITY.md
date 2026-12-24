@@ -12,7 +12,10 @@ enforced, so a change can keep it.
 | Ecash notes     | A bearer instrument: whoever holds them can redeem them                      | Send ecash output, Redeem ecash input, operation detail (unredeemed send) |
 | Seed origin     | Decides whether joining recovers funds; getting it wrong loses them for good | `WalletSetup`, `SeedOrigin`                                               |
 
-Invite codes are shareable by design and not treated as secrets.
+**Invite codes may be sensitive.** Most are meant to be shared, but a private
+federation's can carry an API access key, and nothing in the code's look says
+so. Copying a stored one follows rule 4, and the screen says what sharing it
+grants.
 
 ## Rules
 
@@ -31,7 +34,7 @@ Invite codes are shareable by design and not treated as secrets.
 3. **Secrets never go into logs.** Failures log the SDK's `ErrorCode` and
    `reason()` (`PaymentViewModel`), which carry no secrets. Don't log inputs,
    `Notes.display()` or `Mnemonic.words()`.
-4. **Copying a phrase or ecash notes goes through `copySecret()`** (`ui/common/Clipboard.kt`):
+4. **Copying a phrase, ecash notes or an invite code goes through `copySecret()`** (`ui/common/Clipboard.kt`):
    after a warning, flagged `EXTRA_IS_SENSITIVE`, and cleared a minute later if it
    is still the clipboard's content. Android lets only the focused app read the
    clipboard, so if the wallet is in the background at that point the check runs
@@ -61,13 +64,25 @@ Invite codes are shareable by design and not treated as secrets.
 6. **No backup of app data** (`android:allowBackup="false"`): the wallet's
    storage holds the seed.
 7. **Money moves once.** An operation is recorded the moment the SDK returns it,
-   and a failed send drops its consumed quote (`PaymentViewModel.execute`). Never
-   show a send control for an operation that already exists.
+   and a failed send drops its consumed quote (`PaymentViewModel.send`). Never
+   show a send control for an operation that already exists, or may: a send can
+   be tried again only after an error the SDK raises before it submits
+   (`refusedBeforeSending`). After any other, or a restart mid-send, the screen
+   stays locked until the history shows an operation on the same terms. Finding
+   none proves nothing, since the SDK may register it later.
 8. **An existing wallet is never stranded.** An update from the old demo, which
    kept the SDK's store in `filesDir`, moves it into `filesDir/wallet` with one
    rename at launch, before anything opens the SDK (`LegacyWallet`, from
    `WalletSession.prepare`). If the move fails, launch says so and offers to try
    again, rather than crash or offer another wallet beside it.
+
+9. **A recovery phrase is never shortened.** Words that don't fit the boxes are
+   refused, not dropped (`RestoreViewModel`): the start of a longer phrase can be
+   a valid phrase for another wallet.
+10. **A payment code is honoured as written or refused** (`PaymentCodes`). An
+    amount it names is filled in; a `req-` parameter this app doesn't know
+    refuses it. A scanned code reaches only the federation and rail it was
+    scanned for (`ScanHandoff`).
 
 ## The debug harness
 

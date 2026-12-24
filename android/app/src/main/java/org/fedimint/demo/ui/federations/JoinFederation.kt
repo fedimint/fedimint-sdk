@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -140,13 +141,14 @@ fun JoinFederationScreen(onBack: () -> Unit, onJoined: (FederationId, recovering
     val vm = appViewModel { JoinFederationViewModel(it.session) }
     val state by vm.state.collectAsStateWithLifecycle()
     var scanning by remember { mutableStateOf(false) }
+    var confirmPlainJoin by remember { mutableStateOf(false) }
     val preview = state.preview
 
     LaunchedEffect(state.joined) { state.joined?.let { onJoined(it.id, it.recovering) } }
     // System Back waits too, like the header's: leaving would cancel a join or recover mid-call.
     BackHandler(enabled = state.joining) {}
     LaunchedEffect(Unit) {
-        ScanHandoff.take<Scanned.Invite>()?.let {
+        ScanHandoff.take<Scanned.Invite>(federationId = null)?.let {
             vm.onInviteChange(it.text)
             vm.preview()
         }
@@ -171,7 +173,7 @@ fun JoinFederationScreen(onBack: () -> Unit, onJoined: (FederationId, recovering
                         TextAlign.Center,
                     )
                     WalletButton("Join and recover funds", vm::recover, enabled = !state.busy, working = state.joining)
-                    WalletButton("Join without recovering", vm::join, style = ButtonStyle.Secondary, enabled = !state.busy)
+                    WalletButton("Join without recovering", { confirmPlainJoin = true }, style = ButtonStyle.Secondary, enabled = !state.busy)
                 }
                 else -> WalletButton("Join ${preview.name ?: "federation"}", vm::join, enabled = !state.busy, working = state.joining)
             }
@@ -199,6 +201,16 @@ fun JoinFederationScreen(onBack: () -> Unit, onJoined: (FederationId, recovering
         if (preview != null) PreviewCard(preview)
     }
 
+    if (confirmPlainJoin) {
+        PlainJoinDialog(
+            onConfirm = {
+                confirmPlainJoin = false
+                vm.join()
+            },
+            onDismiss = { confirmPlainJoin = false },
+        )
+    }
+
     if (scanning) {
         QrScanner(
             onResult = {
@@ -209,6 +221,26 @@ fun JoinFederationScreen(onBack: () -> Unit, onJoined: (FederationId, recovering
             onDismiss = { scanning = false },
         )
     }
+}
+
+/** Skipping recovery can't be undone in place, so say what it costs before doing it. */
+@Composable
+private fun PlainJoinDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Join without recovering?") },
+        text = {
+            Text(
+                "If this recovery phrase was ever used with this federation, any funds it has there " +
+                    "will not be found, and you can't switch to recovering later.\n\n" +
+                    "The only way back is to empty this federation, forget it and join again. That " +
+                    "deletes its payment history here, and with it the way to reclaim ecash you sent.\n\n" +
+                    "Only do this if you're sure the phrase is new to this federation.",
+            )
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Join without recovering") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Go back") } },
+    )
 }
 
 @Composable

@@ -135,12 +135,13 @@ fun RecoveryScreen(federationId: FederationId, onBack: () -> Unit, onHome: () ->
     val startedAt by vm.startedAt.collectAsStateWithLifecycle()
     val progress = state.progress
     val finished = progress?.settled == true && progress.ok
+    val failed = status == RecoveryViewModel.Status.Failed
 
     WalletScreen(
         title = "Recovery",
         onBack = onBack,
         bottom = {
-            if (status == RecoveryViewModel.Status.Failed) {
+            if (failed) {
                 WalletButton("Retry recovery", vm::retry, working = state.working)
             }
             // The first read failed: nothing is known yet, so offer to read again.
@@ -156,7 +157,13 @@ fun RecoveryScreen(federationId: FederationId, onBack: () -> Unit, onHome: () ->
                 "This federation was joined without recovery, so there is nothing to recover. It is fully usable.",
             )
             else -> {
-                Overline(if (finished) "Wallet restored" else "Restoring wallet")
+                Overline(
+                    when {
+                        finished -> "Wallet restored"
+                        failed -> "Recovery stopped"
+                        else -> "Restoring wallet"
+                    },
+                )
                 Text(
                     when {
                         finished -> "Done"
@@ -166,14 +173,19 @@ fun RecoveryScreen(federationId: FederationId, onBack: () -> Unit, onHome: () ->
                     style = MaterialTheme.typography.displaySmall,
                 )
                 Text(
-                    if (finished) "Your funds are back" else "Recovering your funds",
+                    when {
+                        finished -> "Your funds are back"
+                        failed -> "Recovery didn't finish"
+                        else -> "Recovering your funds"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                 )
                 MutedText(
-                    if (finished) {
-                        "Sending and receiving are unlocked."
-                    } else {
-                        "Scanning this federation's history for ecash issued to your recovery phrase. " +
+                    when {
+                        finished -> "Sending and receiving are unlocked."
+                        failed -> "The scan of this federation's history stopped early. Retry to carry on. " +
+                            "Sending and receiving stay locked until a recovery finishes."
+                        else -> "Scanning this federation's history for ecash issued to your recovery phrase. " +
                             "On a long history this can take a while."
                     },
                 )
@@ -204,12 +216,17 @@ fun RecoveryScreen(federationId: FederationId, onBack: () -> Unit, onHome: () ->
                     progress?.detail?.let { MutedText(it) }
                     CardDivider()
                     DetailRow(if (finished) "Recovered" else "Balance so far", recovered?.let { "${formatSats(it)} sats" } ?: "—", mono = true)
-                    if (!finished) startedAt?.let { Elapsed(it) }
+                    if (!finished && !failed) startedAt?.let { Elapsed(it) }
                 }
                 if (!finished) {
                     Text(
-                        "Recovery keeps running if you leave this screen or close the app. The balance " +
-                            "is incomplete until it finishes.",
+                        if (failed) {
+                            "The balance is incomplete until a recovery finishes."
+                        } else {
+                            "You can leave this screen: recovery goes on while the app is running. If the " +
+                                "app is closed it stops, and carries on when you next open it. The balance " +
+                                "is incomplete until it finishes."
+                        },
                         style = WalletText.mono,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,

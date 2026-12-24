@@ -41,10 +41,11 @@ import org.fedimint.demo.ui.common.Tone
 import org.fedimint.demo.ui.common.WalletButton
 import org.fedimint.demo.ui.common.WalletTextField
 import org.fedimint.demo.ui.common.appViewModel
-import org.fedimint.demo.ui.common.formatSats
+import org.fedimint.demo.ui.common.exactSats
 import org.fedimint.demo.ui.common.shareText
 import org.fedimint.demo.wallet.History
 import org.fedimint.demo.wallet.Payments
+import org.fedimint.demo.wallet.SendTerms
 import org.fedimint.sdk.Amount
 import org.fedimint.sdk.EcashQuote
 import org.fedimint.sdk.EcashSendOperation
@@ -64,6 +65,9 @@ class EcashSendViewModel(
 
     private val quote = SingleUseQuote<EcashQuote>()
 
+    /** What [quote] pays, to recognise the send by if it doesn't return. */
+    private var quoted = ""
+
     fun onAmountChanged() {
         quote.drop()
         clearReview()
@@ -71,13 +75,14 @@ class EcashSendViewModel(
 
     fun quote(sats: ULong) = step {
         val q = quote.hold(payments.ecashQuote(federationId, sats * 1_000uL))
+        quoted = SendTerms.ecash(q.requestedAmount())
         val rows = buildList {
             add("Via" to "Ecash notes")
             // Notes come in fixed denominations, so the value handed over can exceed what was asked for.
             if (q.notesValue() != q.requestedAmount()) add("Notes value" to sats(q.notesValue()))
             add("Fee" to sats(q.fee()))
         }
-        val review = Review(rows, sats(q.total()), expiry(q.expiresAt()), amount = formatSats(q.requestedAmount()))
+        val review = Review(rows, sats(q.total()), expiry(q.expiresAt()), amount = exactSats(q.requestedAmount()))
         mutableState.update { it.copy(review = review) }
     }
 
@@ -91,9 +96,9 @@ class EcashSendViewModel(
     private val _canReclaim = MutableStateFlow(false)
     val canReclaim = _canReclaim.asStateFlow()
 
-    fun send() = execute {
+    fun send() = send(quoted) {
         // Single use, and spent even by a failed send: taken, so nothing can submit it
-        // twice. A failure drops the review (execute).
+        // twice. A failure drops the review (send).
         val q = quote.take()
         val handle = payments.ecashSend(federationId, q)
         _sentAmount.value = q.requestedAmount()
@@ -135,7 +140,7 @@ fun EcashSendPane(
     val review = state.review
     val output = state.output
     val android = LocalContext.current
-    val copyNotes = rememberCopyNotes()
+    val copyNotes = rememberCopySensitive("Ecash notes")
     SideEffect {
         when {
             output != null -> chrome.set("Ecash notes", busy = state.submitting, showTabs = false)
@@ -166,7 +171,7 @@ fun EcashSendPane(
         when {
             output != null -> {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    sentAmount?.let { AmountHero(formatSats(it)) }
+                    sentAmount?.let { AmountHero(exactSats(it)) }
                     context.federation?.name?.let { MutedText("From $it") }
                 }
                 val progress = state.progress
@@ -247,7 +252,7 @@ fun ReclaimDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
 class EcashReceiveViewModel(
     private val source: Source,
     savedState: SavedStateHandle? = null,
-    reconcile: (suspend (Long) -> Reconciled)? = null,
+    reconcile: (suspend (Submission) -> Reconciled)? = null,
 ) : PaymentViewModel(savedState, reconcile) {
     /** The SDK calls, behind an interface so the check/redeem/retry rules are testable. */
     interface Source {
@@ -281,7 +286,7 @@ class EcashReceiveViewModel(
         mutableState.update { it.copy(review = Review(listOf("Value" to value), value, expiresAtMillis = null)) }
     }
 
-    fun redeem() = execute {
+    fun redeem() = receive {
         val p = checkNotNull(parsed) { "Check the notes again." }
         parsed = null
         val redemption = p.redeem()
@@ -326,7 +331,7 @@ fun EcashReceivePane(
     val editable = !state.started && !state.working
     val review = state.review
     SideEffect { chrome.set("Receive", busy = state.submitting) }
-    LaunchedEffect(Unit) { ScanHandoff.take<Scanned.Notes>()?.let { vm.onNotesChanged(it.text) } }
+    LaunchedEffect(Unit) { ScanHandoff.take<Scanned.Notes>(federationId)?.let { vm.onNotesChanged(it.text) } }
     // Check the notes shortly after the text stops changing, so the preview follows what was pasted.
     LaunchedEffect(notesText) {
         if (notesText.isNotBlank() && vm.state.value.review == null && !vm.state.value.started) {

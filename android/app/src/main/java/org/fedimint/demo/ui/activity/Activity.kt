@@ -57,7 +57,7 @@ import org.fedimint.demo.ui.common.WalletCard
 import org.fedimint.demo.ui.common.WalletScreen
 import org.fedimint.demo.ui.common.appViewModel
 import org.fedimint.demo.ui.common.attempt
-import org.fedimint.demo.ui.common.formatSats
+import org.fedimint.demo.ui.common.exactSats
 import org.fedimint.demo.ui.common.isOpen
 import org.fedimint.demo.ui.common.label
 import org.fedimint.demo.ui.common.userMessage
@@ -304,7 +304,7 @@ fun ActivityRow(item: ActivityItem, onClick: () -> Unit, showDay: Boolean = true
                 null -> ""
             }
             Text(
-                "$sign${formatSats(amount)}",
+                "$sign${exactSats(amount)}",
                 style = WalletText.amount,
                 color = when {
                     settledBadly -> MaterialTheme.colorScheme.onSurfaceVariant

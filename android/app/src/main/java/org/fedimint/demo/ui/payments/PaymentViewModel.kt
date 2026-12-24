@@ -14,9 +14,10 @@ import kotlinx.coroutines.launch
 import org.fedimint.demo.ui.common.attempt
 import org.fedimint.demo.ui.common.userMessage
 import org.fedimint.demo.wallet.History
-import org.fedimint.sdk.ActivityItem
+import org.fedimint.demo.wallet.NotStarted
 import org.fedimint.sdk.ActivityPage
 import org.fedimint.sdk.Cursor
+import org.fedimint.sdk.ErrorCode
 import org.fedimint.sdk.FederationId
 import org.fedimint.sdk.OperationId
 import org.fedimint.sdk.OperationKind
@@ -38,8 +39,11 @@ import org.fedimint.sdk.Exception as SdkException
  *   that creates it returns, not when its first state update arrives. From
  *   then on the inputs stay locked, whatever happens to the observation.
  * - A quote is single use and the SDK consumes it even on a failed send, so a
- *   failed [execute] drops the review: the next tap fetches a fresh quote for
- *   the same inputs instead of resubmitting a spent one.
+ *   failed [send] drops the review: the next tap fetches a fresh quote for
+ *   the same inputs instead of resubmitting a spent one. That next tap exists
+ *   only if the SDK refused before it submitted anything
+ *   ([refusedBeforeSending]). Any other failure may have come after the money
+ *   left, so the screen stays locked and looks for the payment instead.
  *
  * The operation id (not secret) is also kept in [savedState], because Android
  * can kill the process in the background and later restore the screen, inputs
@@ -51,19 +55,25 @@ import org.fedimint.sdk.Exception as SdkException
  * Saved state is captured when the screen stops, and a write made while it is
  * stopped waits for the next stop. So a send that completes in the background
  * would be missing from a snapshot taken mid-call. Before calling the SDK,
- * [execute] therefore records that a submission is in progress (while the
- * screen is still in front, so the snapshot has it). A screen restored with
- * that record but no operation id stays locked and asks [reconcile], which
- * searches the SDK's persistent history ([findSubmission]): exactly one
- * operation of this screen's kind created since then locks the screen on it;
- * none at all, with the history searched back past the attempt, unlocks it;
- * anything else (several candidates, or one that may predate the attempt) is
- * unclear, and the screen stays locked and says so rather than claim nothing
- * was sent.
+ * the attempt is therefore recorded (while the screen is still in front, so
+ * the snapshot has it). A [send] also records its
+ * terms: what is being paid, in the form the SDK stores with the operation (the
+ * invoice, or the address and amount), since the SDK gives an app no id for a
+ * send until it returns. A screen restored with that record but no operation
+ * id stays locked and asks [reconcile], which searches the SDK's persistent
+ * history ([findSubmission]) for exactly one operation created since then on
+ * the same terms, and locks the screen on it.
+ *
+ * Finding none doesn't prove a send didn't happen: the SDK registers an
+ * operation just after its module commits the money, and one it couldn't
+ * register shows up only once the federation is opened again. So for a send,
+ * no match and several matches both read as unclear: the screen stays locked,
+ * says so, and can check again. Only receives, where trying again can't cost
+ * anything, unlock.
  */
 abstract class PaymentViewModel(
     private val savedState: SavedStateHandle? = null,
-    private val reconcile: (suspend (sinceMillis: Long) -> Reconciled)? = null,
+    private val reconcile: (suspend (Submission) -> Reconciled)? = null,
     private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     /**
@@ -90,7 +100,7 @@ abstract class PaymentViewModel(
     data class UiState(
         val working: Boolean = false,
         /**
-         * The running step is a submission ([execute]): an SDK call that may
+         * The running step is a submission ([send], [receive]): an SDK call that may
          * create an operation. Leaving the screen would cancel it mid-call, so
          * screens hold Back while this is set (and only then: a quote or an
          * address that hangs mustn't trap the user).
@@ -111,16 +121,19 @@ abstract class PaymentViewModel(
         /** The operation came from saved state after the process was recreated; nothing follows it here. */
         val restored: Boolean = false,
         /**
-         * Restored mid-submission: whether anything was sent is being checked
-         * against the SDK's history. The screen stays locked until it knows.
+         * Restored mid-submission, or a send failed without the SDK ruling out
+         * that it went through ([sendFailed]): being checked against the SDK's
+         * history. The screen stays locked until it knows.
          */
         val checkingSubmission: Boolean = false,
         /** That check failed (e.g. the federation isn't open); it can be retried. */
         val submissionCheckFailed: Boolean = false,
-        /** The check found nothing: the app closed before anything was submitted. */
+        /** The app closed during a receive and the check found no sign of it: it can simply be done again. */
         val notSubmitted: Boolean = false,
         /** The check couldn't single out this attempt in the history: locked, and the user checks Activity. */
         val submissionUnclear: Boolean = false,
+        /** The send call itself failed part-way, rather than the app closing during it. */
+        val sendFailed: Boolean = false,
     ) {
         /** Once an operation exists, the inputs are locked: this screen is now following it. */
         val started: Boolean
@@ -145,37 +158,53 @@ abstract class PaymentViewModel(
     }
 
     /**
-     * Restored mid-submission: find out from the SDK's history whether the
-     * operation was created. Until then the screen stays locked; a failed check
-     * keeps it locked and can be retried.
+     * Finds out from the SDK's history whether the operation was created.
+     * Until then the screen stays locked; a failed check keeps it locked and
+     * can be retried, and so can an unclear one.
      */
     fun checkSubmission() {
+        mutableState.update { it.copy(error = null) }
+        searchHistory()
+    }
+
+    private fun searchHistory() {
         val since = savedState?.get<Long>(KEY_SUBMITTING) ?: return
+        val submission = Submission(since, savedState.get<String>(KEY_TERMS))
         mutableState.update {
-            it.copy(checkingSubmission = true, submissionCheckFailed = false, submissionUnclear = false, error = null)
+            it.copy(checkingSubmission = true, submissionCheckFailed = false, submissionUnclear = false)
         }
         viewModelScope.launch {
-            attempt { reconcile?.invoke(since) ?: Reconciled.Unclear }
+            attempt { reconcile?.invoke(submission) ?: Reconciled.Unclear }
                 .onSuccess { result ->
-                    when (result) {
-                        is Reconciled.Found -> {
-                            savedState?.remove<Long>(KEY_SUBMITTING)
-                            savedState?.set(KEY_OPERATION, result.id)
+                    when {
+                        result is Reconciled.Found -> {
+                            submitted(result.id)
                             mutableState.update { it.copy(checkingSubmission = false, operationId = result.id, restored = true) }
                         }
-                        Reconciled.NotSubmitted -> {
-                            savedState?.remove<Long>(KEY_SUBMITTING)
+                        result == Reconciled.NoMatch && !submission.isSend -> {
+                            clearSubmission()
                             mutableState.update { it.copy(checkingSubmission = false, notSubmitted = true) }
                         }
                         // The record stays, so a later restore is locked too.
-                        Reconciled.Unclear -> mutableState.update { it.copy(checkingSubmission = false, submissionUnclear = true) }
+                        else -> mutableState.update { it.copy(checkingSubmission = false, submissionUnclear = true) }
                     }
                 }
                 .onFailure { e ->
-                    Log.w(TAG, "checking a restored submission failed: ${describe(e)}", e)
+                    Log.w(TAG, "checking a submission failed: ${describe(e)}", e)
                     mutableState.update { it.copy(submissionCheckFailed = true, error = userMessage(e)) }
                 }
         }
+    }
+
+    /** The operation exists: its id replaces the record of the attempt. */
+    private fun submitted(id: OperationId) {
+        savedState?.set(KEY_OPERATION, id)
+        clearSubmission()
+    }
+
+    private fun clearSubmission() {
+        savedState?.remove<Long>(KEY_SUBMITTING)
+        savedState?.remove<String>(KEY_TERMS)
     }
 
     private val handles = mutableListOf<AutoCloseable>()
@@ -205,7 +234,7 @@ abstract class PaymentViewModel(
             held = null
         }
 
-        fun take(): Q = checkNotNull(held) { "That quote was already used. Review it again." }.also { held = null }
+        fun take(): Q = (held ?: throw NotStarted("That quote was already used. Review it again.")).also { held = null }
     }
 
     /**
@@ -221,9 +250,9 @@ abstract class PaymentViewModel(
 
     /**
      * Runs one step, unless one is already running. Failures land in
-     * [UiState.error], after [onFailure] has had a chance to adjust the state.
+     * [UiState.error], and [onFailure] can then adjust the state.
      */
-    protected fun step(onFailure: () -> Unit = {}, block: suspend () -> Unit) {
+    protected fun step(onFailure: (Throwable) -> Unit = {}, block: suspend () -> Unit) {
         if (mutableState.value.working) return
         mutableState.update { it.copy(working = true, error = null) }
         viewModelScope.launch {
@@ -231,34 +260,61 @@ abstract class PaymentViewModel(
             if (error != null) {
                 // The screen shows a message chosen by error code; the SDK's own reason goes to the log.
                 Log.w(TAG, "payment step failed: ${describe(error)}", error)
-                onFailure()
             }
             mutableState.update { it.copy(working = false, submitting = false, error = error?.let(::userMessage)) }
+            if (error != null) onFailure(error)
         }
     }
 
     /**
-     * Creates an operation: [create] makes the SDK call (a send, a receive)
-     * and returns the new operation's id, after starting to follow it.
+     * Pays: [create] makes the SDK call and returns the new operation's id,
+     * after starting to follow it. [terms] says what is being paid, as
+     * [History.terms] reads it back from an operation.
      *
-     * The submission is recorded in saved state before the call, while the
-     * screen is in front (see the class comment). On success the id replaces
-     * that record and locks the screen. On failure the record is dropped (the
-     * SDK reports a failed call only when nothing was created) and so is any
-     * review: a send has consumed its quote either way, so approving again
-     * must start from a fresh one.
+     * A failed send has consumed its quote either way, so the review goes. It
+     * can be tried again only if the SDK refused before submitting. Otherwise
+     * the money may have moved, so the record of the attempt stays, the screen
+     * stays locked, and the history is searched for the payment.
      */
-    protected fun execute(create: suspend () -> OperationId) = step(
+    protected fun send(terms: String, create: suspend () -> OperationId) = submit(
+        terms,
+        onFailure = { e ->
+            if (refusedBeforeSending(e)) {
+                clearSubmission()
+                mutableState.update { it.copy(review = null) }
+            } else {
+                mutableState.update { it.copy(review = null, sendFailed = true, submissionUnclear = true) }
+                searchHistory() // not checkSubmission: the error stays on screen, saying why
+            }
+        },
+        create,
+    )
+
+    /**
+     * Creates an invoice or redeems notes. Nothing leaves the wallet, so a
+     * failed one can always be tried again: another invoice costs nothing, and
+     * the SDK refuses notes it has already redeemed.
+     */
+    protected fun receive(create: suspend () -> OperationId) = submit(
+        terms = null,
         onFailure = {
-            savedState?.remove<Long>(KEY_SUBMITTING)
+            clearSubmission()
             mutableState.update { it.copy(review = null) }
         },
-    ) {
+        create,
+    )
+
+    /**
+     * Creates an operation. The submission is recorded in saved state before
+     * the call, while the screen is in front (see the class comment). On
+     * success the id replaces that record and locks the screen.
+     */
+    private fun submit(terms: String?, onFailure: (Throwable) -> Unit, create: suspend () -> OperationId) = step(onFailure) {
         savedState?.set(KEY_SUBMITTING, now())
+        savedState?.set(KEY_TERMS, terms)
         mutableState.update { it.copy(notSubmitted = false, submitting = true) }
         val id = create()
-        savedState?.set(KEY_OPERATION, id)
-        savedState?.remove<Long>(KEY_SUBMITTING)
+        submitted(id)
         mutableState.update { it.copy(review = null, sent = it.review, operationId = id) }
     }
 
@@ -311,6 +367,9 @@ abstract class PaymentViewModel(
         /** Saved-state key for when a submission started, until it returns. */
         const val KEY_SUBMITTING = "submitting_since"
 
+        /** Saved-state key for what a send in progress is paying; absent for a receive. */
+        const val KEY_TERMS = "submitting_terms"
+
         /**
          * A [reconcile] that searches [history] for this attempt
          * ([findSubmission] over every page it needs).
@@ -319,8 +378,13 @@ abstract class PaymentViewModel(
             history: History,
             federationId: FederationId,
             kind: OperationKind,
-        ): suspend (Long) -> Reconciled = { since ->
-            findSubmission(kind, since) { cursor -> history.page(federationId, cursor) }
+        ): suspend (Submission) -> Reconciled = { submission ->
+            findSubmission(
+                kind,
+                submission,
+                load = { cursor -> history.page(federationId, cursor) },
+                termsOf = { history.terms(federationId, it) },
+            )
         }
 
         fun expiry(ts: Timestamp): Long = ts.toLong()
@@ -330,51 +394,88 @@ abstract class PaymentViewModel(
     }
 }
 
-/** What the history says about a submission interrupted by process death. */
+/**
+ * An attempt whose outcome isn't known: when it started and, for a send, what
+ * it was paying ([History.terms]). Neither is secret.
+ */
+data class Submission(val sinceMillis: Long, val terms: String?) {
+    val isSend: Boolean get() = terms != null
+}
+
+/** What the history says about a [Submission]. */
 sealed interface Reconciled {
     /** This attempt's operation. */
     data class Found(val id: OperationId) : Reconciled
 
-    /** No operation of the kind anywhere near the attempt: nothing was sent. */
-    data object NotSubmitted : Reconciled
+    /**
+     * No operation matches. Not proof that a send didn't happen (see
+     * [PaymentViewModel]), so only a receive may act on it.
+     */
+    data object NoMatch : Reconciled
 
-    /** The history can't single out the attempt; don't claim either way. */
+    /** Several operations match; don't claim either way. */
     data object Unclear : Reconciled
 }
 
-/** Operations this much older than the recorded start still count as candidates: the clocks may disagree. */
-internal const val RECONCILE_WINDOW_MILLIS = 60_000L
+/**
+ * Whether a failed send certainly moved nothing. The SDK raises these codes
+ * only while checking the quote, the balance and the route, before its module
+ * commits a payment, and [NotStarted] is this app's own refusal to call it.
+ *
+ * The rest can come after the commit: STORAGE, FEDERATION_CLOSED and INTERNAL
+ * are what registering the committed operation fails with, and TIMEOUT and
+ * FEDERATION_UNREACHABLE don't say how far the call got. A code added later is
+ * treated the same until someone has checked it.
+ */
+internal fun refusedBeforeSending(e: Throwable): Boolean = when (e) {
+    is NotStarted -> true
+    is SdkException -> refusedBeforeSending(e.code())
+    else -> false
+}
+
+internal fun refusedBeforeSending(code: ErrorCode): Boolean = when (code) {
+    ErrorCode.INVALID_INPUT,
+    ErrorCode.QUOTE_EXPIRED,
+    ErrorCode.QUOTE_CHANGED,
+    ErrorCode.INSUFFICIENT_BALANCE,
+    ErrorCode.GATEWAY_UNAVAILABLE,
+    ErrorCode.NETWORK_MISMATCH,
+    ErrorCode.AMOUNTLESS_INVOICE,
+    ErrorCode.RECOVERING,
+    ErrorCode.NOT_SUPPORTED,
+    -> true
+    else -> false
+}
 
 /**
- * Finds the operation an interrupted submission of [kind], started at
- * [sinceMillis], created. History is newest first, so pages are read until
- * one reaches back past the window; a match on any page counts.
+ * Finds the operation [submission], of [kind], created. History is newest
+ * first, so pages are read until one reaches back past the attempt's start; a
+ * match on any page counts.
  *
- * Only a single candidate, stamped at or after the attempt's start, is taken
- * as the attempt: activity times are the client's own epoch milliseconds, the
- * clock the start was read from, so the attempt's operation can't predate it,
- * and one that does is another payment. No candidate at all means nothing was
- * sent. Anything else (several candidates, or a single one stamped before the
- * start) is [Reconciled.Unclear].
+ * Activity times are the client's own epoch milliseconds, the clock the start
+ * was read from, so the attempt's operation can't predate it. A send must also
+ * be on the same terms ([termsOf]): another payment made since isn't this one's
+ * receipt. Exactly one match is the attempt.
  */
 internal suspend fun findSubmission(
     kind: OperationKind,
-    sinceMillis: Long,
+    submission: Submission,
     load: suspend (Cursor?) -> ActivityPage,
+    termsOf: suspend (OperationId) -> String?,
 ): Reconciled {
-    val earliest = sinceMillis - RECONCILE_WINDOW_MILLIS
-    val candidates = mutableListOf<ActivityItem>()
+    val matches = mutableListOf<OperationId>()
     var cursor: Cursor? = null
     do {
         val page = load(cursor)
-        candidates += page.items.filter { it.kind == kind && it.time.toLong() >= earliest }
-        if (page.items.any { it.time.toLong() < earliest }) break
+        val (since, before) = page.items.partition { it.time.toLong() >= submission.sinceMillis }
+        matches += since.filter { it.kind == kind }
+            .map { it.operationId }
+            .filter { submission.terms == null || termsOf(it) == submission.terms }
         cursor = page.next
-    } while (cursor != null)
-    val single = candidates.singleOrNull()
-    return when {
-        candidates.isEmpty() -> Reconciled.NotSubmitted
-        single != null && single.time.toLong() >= sinceMillis -> Reconciled.Found(single.operationId)
+    } while (cursor != null && before.isEmpty())
+    return when (matches.size) {
+        0 -> Reconciled.NoMatch
+        1 -> Reconciled.Found(matches.single())
         else -> Reconciled.Unclear
     }
 }

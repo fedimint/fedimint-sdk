@@ -10,7 +10,7 @@ import android.os.Looper
 import android.os.PersistableBundle
 
 /**
- * Copies a secret (a recovery phrase) with the precautions a wallet owes it
+ * Copies a secret (a recovery phrase, ecash notes, an invite code) with the precautions a wallet owes it
  * (android/app/SECURITY.md, rule 4):
  *
  * - flagged sensitive, so Android 13+ doesn't show it in the clipboard preview
@@ -88,5 +88,5 @@ class ClipboardExpiry(private val now: () -> Long, private val ttlMillis: Long =
     }
 }
 
-/** Copies a recovery phrase; see [SecretClipboard]. */
+/** Copies a secret; see [SecretClipboard]. */
 fun copySecret(context: Context, label: String, secret: String) = SecretClipboard.copy(context, label, secret)

@@ -40,6 +40,7 @@ import org.fedimint.demo.ui.common.DetailRow
 import org.fedimint.demo.ui.common.ErrorMessage
 import org.fedimint.demo.ui.common.FederationAvatar
 import org.fedimint.demo.ui.common.Loading
+import org.fedimint.demo.ui.common.MutedText
 import org.fedimint.demo.ui.common.Overline
 import org.fedimint.demo.ui.common.StatusBadge
 import org.fedimint.demo.ui.common.WalletButton
@@ -54,6 +55,7 @@ import org.fedimint.demo.ui.common.label
 import org.fedimint.demo.ui.common.shortId
 import org.fedimint.demo.ui.common.userMessage
 import org.fedimint.demo.ui.payments.rememberCopy
+import org.fedimint.demo.ui.payments.rememberCopySensitive
 import org.fedimint.demo.ui.theme.WalletText
 import org.fedimint.demo.ui.theme.walletColors
 import org.fedimint.demo.wallet.WalletSession
@@ -164,6 +166,7 @@ fun FederationDetailScreen(
     val balance by vm.balance.collectAsStateWithLifecycle()
     var confirm by remember { mutableStateOf<FederationDetailViewModel.Action?>(null) }
     val copy = rememberCopy()
+    val copyInvite = rememberCopySensitive("Federation invite code")
 
     LaunchedEffect(state.removed) { if (state.removed) onBack() }
 
@@ -213,8 +216,14 @@ fun FederationDetailScreen(
             }
             state.inviteCode?.let { code ->
                 CardDivider()
-                DetailRow("Invite code", shortId(code, keep = 6), mono = true, onCopy = { copy(code) })
+                DetailRow("Invite code", shortId(code, keep = 6), mono = true, onCopy = { copyInvite(code) })
             }
+        }
+        if (state.inviteCode != null) {
+            MutedText(
+                "Anyone with the invite code can join this federation. A private federation's code can " +
+                    "also carry its access key, so share it only with people its guardians would let in.",
+            )
         }
         if (federation.status is FederationStatus.Recovering) {
             WalletButton("Recovery progress", onOpenRecovery, style = ButtonStyle.Soft)

@@ -1,5 +1,6 @@
 package org.fedimint.demo.ui.common
 
+import java.math.BigDecimal
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -11,6 +12,18 @@ import org.fedimint.sdk.Timestamp
 
 /** Whole sats with grouping, e.g. 12,345. The SDK counts in msats; sub-sat remainders are dropped. */
 fun formatSats(msats: Amount): String = NumberFormat.getIntegerInstance().format((msats / 1_000uL).toLong())
+
+/**
+ * An amount in sats with nothing dropped: `12,345`, or `12,345.678` when it
+ * isn't whole sats. For anything the user approves or checks: a fee of 500
+ * msats must not read as 0, and amount + fee must add up to the total.
+ */
+fun exactSats(msats: Amount): String = NumberFormat.getNumberInstance().run {
+    val digits = if (msatRemainder(msats) == null) 0 else 3
+    minimumFractionDigits = digits
+    maximumFractionDigits = digits
+    format(BigDecimal(msats.toString()).movePointLeft(3))
+}
 
 /** Msats left over after whole sats, or null when there are none worth showing. */
 fun msatRemainder(msats: Amount): ULong? = (msats % 1_000uL).takeIf { it != 0uL }

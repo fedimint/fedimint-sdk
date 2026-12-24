@@ -15,15 +15,19 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import org.fedimint.demo.wallet.NotStarted
+import org.fedimint.demo.wallet.SendTerms
 import org.fedimint.sdk.ActivityItem
 import org.fedimint.sdk.ActivityPage
 import org.fedimint.sdk.ActivityStatus
 import org.fedimint.sdk.Cursor
+import org.fedimint.sdk.ErrorCode
 import org.fedimint.sdk.Direction
 import org.fedimint.sdk.OperationKind
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -46,7 +50,7 @@ class PaymentViewModelTest {
     /** Exposes the base class's protected steps with fake SDK calls. */
     private class Vm(
         savedState: SavedStateHandle = SavedStateHandle(),
-        reconcile: (suspend (Long) -> Reconciled)? = null,
+        reconcile: (suspend (Submission) -> Reconciled)? = null,
     ) : PaymentViewModel(savedState, reconcile, now = { 1_000L }) {
         var sends = 0
 
@@ -55,21 +59,25 @@ class PaymentViewModelTest {
         /** What Back on the review does. */
         fun back() = clearReview()
 
-        fun send(states: Flow<String>, id: String, before: suspend () -> Unit = {}) = execute {
+        fun send(states: Flow<String>, id: String, before: suspend () -> Unit = {}) = send(TERMS) {
             before()
             sends++
             follow(states) { OpProgress(it) }
             id
         }
 
-        fun failSend(message: String) = execute {
+        fun failSend(error: Exception) = send(TERMS) {
             sends++
-            throw IllegalStateException(message)
+            throw error
         }
+
+        fun failReceive(error: Exception) = receive { throw error }
 
         companion object {
             const val KEY = KEY_OPERATION
             const val SUBMITTING = KEY_SUBMITTING
+            const val TERMS_KEY = KEY_TERMS
+            const val TERMS = "tb1qaddress|1000"
         }
     }
 
@@ -105,7 +113,7 @@ class PaymentViewModelTest {
 
     @Test fun `a failed send drops the consumed review`() = test { vm ->
         vm.quoted()
-        vm.failSend("That quote expired. Get a new one.")
+        vm.failSend(NotStarted("That quote expired. Get a new one."))
         advanceUntilIdle()
 
         val s = vm.state.value
@@ -117,7 +125,7 @@ class PaymentViewModelTest {
 
     @Test fun `failure then a fresh quote then success, without editing anything`() = test { vm ->
         vm.quoted()
-        vm.failSend("Not enough balance for that.")
+        vm.failSend(NotStarted("Not enough balance for that."))
         advanceUntilIdle()
 
         vm.quoted() // what tapping Review again does: a new quote for the same inputs
@@ -194,7 +202,7 @@ class PaymentViewModelTest {
         val saved = SavedStateHandle()
         val vm = Vm(saved)
         vm.quoted()
-        vm.failSend("Not enough balance for that.")
+        vm.failSend(NotStarted("Not enough balance for that."))
         advanceUntilIdle()
         assertNull(saved.get<String>(Vm.KEY))
         assertNull("no submission left in progress", saved.get<Long>(Vm.SUBMITTING))
@@ -219,7 +227,7 @@ class PaymentViewModelTest {
         assertNull("the snapshot predates the operation id", snapshot.get<String>(Vm.KEY))
 
         // The process is killed and the screen restored from the snapshot.
-        val restored = Vm(snapshot, reconcile = { since -> if (since == 1_000L) Reconciled.Found("op-1") else Reconciled.NotSubmitted })
+        val restored = Vm(snapshot, reconcile = { if (it == Submission(1_000L, Vm.TERMS)) Reconciled.Found("op-1") else Reconciled.NoMatch })
         assertTrue("locked before the check even returns", restored.state.value.started)
         assertNull(restored.state.value.review)
         advanceUntilIdle()
@@ -232,8 +240,65 @@ class PaymentViewModelTest {
         assertEquals(0, restored.sends)
     }
 
-    @Test fun `restored mid-send with nothing in history unlocks and says nothing was sent`() = test { _ ->
-        val restored = Vm(SavedStateHandle(mapOf(Vm.SUBMITTING to 1_000L)), reconcile = { Reconciled.NotSubmitted })
+    private fun midSend() = SavedStateHandle(mapOf(Vm.SUBMITTING to 1_000L, Vm.TERMS_KEY to Vm.TERMS))
+
+    @Test fun `restored mid-send with nothing in history stays locked, since that proves nothing`() = test { _ ->
+        val saved = midSend()
+        val restored = Vm(saved, reconcile = { Reconciled.NoMatch })
+        advanceUntilIdle()
+
+        val s = restored.state.value
+        assertTrue(s.started)
+        assertTrue(s.submissionUnclear)
+        assertFalse(s.notSubmitted)
+        assertNotNull("a later restore is locked too", saved.get<Long>(Vm.SUBMITTING))
+    }
+
+    @Test fun `a send that failed after it may have gone out stays locked until it is found`() = test { _ ->
+        // The module committed the payment; registering the operation then failed. The SDK
+        // registers it when the federation is next opened, so it isn't in the history yet.
+        var registered = false
+        val saved = SavedStateHandle()
+        val vm = Vm(saved, reconcile = { if (registered) Reconciled.Found("op-1") else Reconciled.NoMatch })
+        vm.quoted()
+        vm.failSend(IllegalStateException("storage"))
+        advanceUntilIdle()
+
+        val s = vm.state.value
+        assertTrue("no second send", s.started)
+        assertNull(s.review)
+        assertTrue(s.submissionUnclear)
+        assertTrue(s.sendFailed)
+        assertEquals("the reason stays on screen", "storage", s.error)
+        assertEquals("a restore is locked too", Vm.TERMS, saved.get<String>(Vm.TERMS_KEY))
+
+        registered = true
+        vm.checkSubmission()
+        advanceUntilIdle()
+        assertEquals("op-1", vm.state.value.operationId)
+        assertTrue(vm.state.value.needsActivityLink)
+        assertNull("the attempt is settled", saved.get<Long>(Vm.SUBMITTING))
+        assertEquals(1, vm.sends)
+    }
+
+    @Test fun `only codes the SDK raises before it submits unlock a send`() {
+        val refusals = ErrorCode.entries.filter { refusedBeforeSending(it) }.toSet()
+        assertTrue(refusals.containsAll(listOf(ErrorCode.QUOTE_EXPIRED, ErrorCode.QUOTE_CHANGED, ErrorCode.INSUFFICIENT_BALANCE)))
+        // What the SDK can fail with after its module committed the payment, or can't place.
+        for (code in listOf(ErrorCode.STORAGE, ErrorCode.FEDERATION_CLOSED, ErrorCode.INTERNAL, ErrorCode.TIMEOUT, ErrorCode.FEDERATION_UNREACHABLE)) {
+            assertFalse("$code", code in refusals)
+        }
+    }
+
+    @Test fun `a failed receive can always be tried again`() = test { vm ->
+        vm.failReceive(IllegalStateException("storage"))
+        advanceUntilIdle()
+        assertFalse(vm.state.value.started)
+        assertEquals("storage", vm.state.value.error)
+    }
+
+    @Test fun `restored mid-receive with nothing in history unlocks`() = test { _ ->
+        val restored = Vm(SavedStateHandle(mapOf(Vm.SUBMITTING to 1_000L)), reconcile = { Reconciled.NoMatch })
         advanceUntilIdle()
 
         val s = restored.state.value
@@ -298,49 +363,64 @@ class PaymentViewModelTest {
     }
 
     private val since = 10_000_000L
+    private val wanted = "tb1qaddress|1000"
+
+    /** A search for a send on [wanted] terms; every operation is on them unless [terms] says otherwise. */
+    private suspend fun find(pages: Pages, terms: Map<String, String?> = emptyMap(), attempt: String? = wanted) =
+        findSubmission(OperationKind.ONCHAIN_SEND, Submission(since, attempt), pages::load) { terms.getOrDefault(it, wanted) }
 
     @Test fun `the attempt on page two is found`() = runTest(dispatcher) {
         // Twenty newer deposits push the withdrawal onto the second page.
         val deposits = (1..20).map { op("dep-$it", since + 5_000 + it, OperationKind.ONCHAIN_RECEIVE) }
         val pages = Pages(deposits + op("send", since + 1_000) + op("old", since - 3_600_000))
 
-        assertEquals(Reconciled.Found("send"), findSubmission(OperationKind.ONCHAIN_SEND, since, pages::load))
+        assertEquals(Reconciled.Found("send"), find(pages))
         assertEquals(listOf(null, "1"), pages.asked)
     }
 
-    @Test fun `nothing near the attempt in the whole history means nothing was sent`() = runTest(dispatcher) {
+    @Test fun `no operation of the kind since the attempt is no match`() = runTest(dispatcher) {
         val pages = Pages((1..30).map { op("dep-$it", since + it, OperationKind.ONCHAIN_RECEIVE) } + op("old", since - 3_600_000))
-        assertEquals(Reconciled.NotSubmitted, findSubmission(OperationKind.ONCHAIN_SEND, since, pages::load))
+        assertEquals(Reconciled.NoMatch, find(pages))
     }
 
-    @Test fun `an earlier payment of the same kind is not taken for the attempt`() = runTest(dispatcher) {
-        // Sent 30 s before the attempt started: inside the clock window, but not this attempt.
-        val pages = Pages(listOf(op("earlier", since - 30_000)))
-        assertEquals(Reconciled.Unclear, findSubmission(OperationKind.ONCHAIN_SEND, since, pages::load))
-    }
-
-    @Test fun `a lone payment stamped just before the attempt started is not its receipt`() = runTest(dispatcher) {
-        // Activity times are true epoch milliseconds from the clock the start was read
-        // from: the attempt's own operation can't predate it.
-        for (offset in listOf(1L, 1_000L, 2_000L, 2_001L)) {
-            val pages = Pages(listOf(op("earlier", since - offset)))
-            assertEquals("at since - $offset", Reconciled.Unclear, findSubmission(OperationKind.ONCHAIN_SEND, since, pages::load))
+    @Test fun `a payment stamped before the attempt started is not its receipt, even on the same terms`() = runTest(dispatcher) {
+        for (offset in listOf(1L, 1_000L, 2_001L, 30_000L)) {
+            assertEquals("at since - $offset", Reconciled.NoMatch, find(Pages(listOf(op("earlier", since - offset)))))
         }
     }
 
-    @Test fun `a lone payment stamped at the start is the attempt`() = runTest(dispatcher) {
-        val pages = Pages(listOf(op("send", since)))
-        assertEquals(Reconciled.Found("send"), findSubmission(OperationKind.ONCHAIN_SEND, since, pages::load))
+    @Test fun `a payment stamped at the start is the attempt`() = runTest(dispatcher) {
+        assertEquals(Reconciled.Found("send"), find(Pages(listOf(op("send", since)))))
     }
 
-    @Test fun `two candidates are unclear`() = runTest(dispatcher) {
-        val pages = Pages(listOf(op("b", since + 2_000), op("a", since + 1_000)))
-        assertEquals(Reconciled.Unclear, findSubmission(OperationKind.ONCHAIN_SEND, since, pages::load))
+    @Test fun `a later payment to someone else is not its receipt`() = runTest(dispatcher) {
+        val other = mapOf("other" to "tb1qsomeoneelse|1000", "unreadable" to null)
+        assertEquals(Reconciled.NoMatch, find(Pages(listOf(op("other", since + 1_000), op("unreadable", since + 500))), other))
+        assertEquals(
+            "and doesn't hide the one that is",
+            Reconciled.Found("send"),
+            find(Pages(listOf(op("other", since + 2_000), op("send", since + 1_000))), other),
+        )
     }
 
-    @Test fun `the search stops once a page reaches back past the window`() = runTest(dispatcher) {
+    @Test fun `two payments on the same terms are unclear`() = runTest(dispatcher) {
+        assertEquals(Reconciled.Unclear, find(Pages(listOf(op("b", since + 2_000), op("a", since + 1_000)))))
+    }
+
+    @Test fun `a receive has no terms, so its kind and time decide`() = runTest(dispatcher) {
+        assertEquals(Reconciled.Found("only"), find(Pages(listOf(op("only", since + 1))), mapOf("only" to null), attempt = null))
+    }
+
+    @Test fun `the search stops once a page reaches back past the attempt`() = runTest(dispatcher) {
         val pages = Pages(listOf(op("send", since + 1_000)) + (1..40).map { op("old-$it", since - 120_000 - it) })
-        findSubmission(OperationKind.ONCHAIN_SEND, since, pages::load)
+        find(pages)
         assertEquals(listOf<Cursor?>(null), pages.asked)
+    }
+
+    @Test fun `terms compare however the code was written`() {
+        assertEquals(SendTerms.lightning("lnbc1pvjluezpp5"), SendTerms.lightning(" LIGHTNING:LNBC1PVJLUEZPP5 "))
+        assertEquals(SendTerms.onchain("tb1qxy2k", 5uL), SendTerms.onchain("TB1QXY2K", 5uL))
+        assertNotEquals("the amount counts", SendTerms.onchain("tb1qxy2k", 5uL), SendTerms.onchain("tb1qxy2k", 6uL))
+        assertNotEquals("base58 is case-sensitive", SendTerms.onchain("mipcBbFg9g", 5uL), SendTerms.onchain("mipcbbfg9g", 5uL))
     }
 }

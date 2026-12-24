@@ -31,13 +31,15 @@ import org.fedimint.demo.ui.common.WalletButton
 import org.fedimint.demo.ui.common.WalletTextField
 import org.fedimint.demo.ui.common.appViewModel
 import org.fedimint.demo.ui.common.attempt
-import org.fedimint.demo.ui.common.formatSats
+import org.fedimint.demo.ui.common.exactSats
 import org.fedimint.demo.ui.common.label
 import org.fedimint.demo.ui.common.shareText
 import org.fedimint.demo.ui.common.shortId
 import org.fedimint.demo.ui.common.userMessage
 import org.fedimint.demo.wallet.History
+import org.fedimint.demo.wallet.PaymentCodes
 import org.fedimint.demo.wallet.Payments
+import org.fedimint.demo.wallet.SendTerms
 import org.fedimint.sdk.Amount
 import org.fedimint.sdk.FederationId
 import org.fedimint.sdk.OnchainQuote
@@ -229,6 +231,9 @@ class OnchainSendViewModel(
 
     private val quote = SingleUseQuote<OnchainQuote>()
 
+    /** What [quote] pays, to recognise the withdrawal by if its send doesn't return. */
+    private var quoted = ""
+
     fun onInputChanged() {
         quote.drop()
         clearReview()
@@ -236,6 +241,7 @@ class OnchainSendViewModel(
 
     fun quote(address: String, sats: ULong) = step {
         val q = quote.hold(payments.onchainQuote(federationId, address, sats))
+        quoted = SendTerms.onchain(address, sats)
         val review = Review(
             rows = listOf(
                 "To" to shortId(address, keep = 10),
@@ -244,14 +250,14 @@ class OnchainSendViewModel(
             ),
             total = sats(q.total()),
             expiresAtMillis = expiry(q.expiresAt()),
-            amount = formatSats(q.amount() * 1_000uL),
+            amount = exactSats(q.amount() * 1_000uL),
         )
         mutableState.update { it.copy(review = review) }
     }
 
-    fun send() = execute {
+    fun send() = send(quoted) {
         // Single use, and spent even by a failed send: taken, so nothing can submit it
-        // twice. A failure drops the review (execute).
+        // twice. A failure drops the review (send).
         val q = quote.take()
         val operation = payments.onchainSend(federationId, q).owned()
         follow(Payments.states(operation::updates) { it.next() }) { it.progress() }
@@ -274,11 +280,13 @@ fun OnchainSendPane(
     val sats = amount.toULongOrNull()
     val editable = !state.started && !state.working
     val review = state.review
-    val onAddress: (String) -> Unit = {
-        address = it
+    // A request that names an amount fills it in: dropping it would pay something else.
+    val onAddress: (Scanned.Address) -> Unit = {
+        address = it.text
+        it.sats?.let { asked -> amount = asked.toString() }
         vm.onInputChanged()
     }
-    LaunchedEffect(Unit) { ScanHandoff.take<Scanned.Address>()?.let { onAddress(it.text) } }
+    LaunchedEffect(Unit) { ScanHandoff.take<Scanned.Address>(federationId)?.let(onAddress) }
     SideEffect {
         if (review != null && !state.started) {
             chrome.set("Review payment", busy = state.submitting, showTabs = false, back = vm::onInputChanged)
@@ -310,7 +318,12 @@ fun OnchainSendPane(
             else -> {
                 WalletTextField(
                     address,
-                    onAddress,
+                    { text ->
+                        // The keyboard's own paste can put a bitcoin: URI here; it is read like a scanned one.
+                        val code = if (PaymentCodes.isBitcoinUri(text)) Scanned.classify(text) else Scanned.Address(text)
+                        onAddress(code as? Scanned.Address ?: Scanned.Address(text))
+                        if (code is Scanned.Refused) vm.rejectInput(code.reason)
+                    },
                     label = "Bitcoin address",
                     placeholder = "bc1…",
                     enabled = editable,
@@ -321,7 +334,8 @@ fun OnchainSendPane(
                 // notes must never be (SECURITY.md, rule 2).
                 PasteScanRow(enabled = editable) { text ->
                     when (val code = Scanned.classify(text)) {
-                        is Scanned.Address -> onAddress(code.text)
+                        is Scanned.Address -> onAddress(code)
+                        is Scanned.Refused -> vm.rejectInput(code.reason)
                         else -> vm.rejectInput("That isn't a bitcoin address.")
                     }
                 }

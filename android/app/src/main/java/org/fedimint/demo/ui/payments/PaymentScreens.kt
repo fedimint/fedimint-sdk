@@ -112,7 +112,7 @@ class PaneChrome(defaultTitle: String) {
 /** Send: one screen, a tab per rail the federation runs (the design's screens 14 and 06). */
 @Composable
 fun SendScreen(federationId: FederationId, onBack: () -> Unit, onOpenOperation: (OperationId) -> Unit) {
-    val initial = when (ScanHandoff.peek()) {
+    val initial = when (ScanHandoff.peek(federationId)) {
         is Scanned.Invoice -> Rail.Lightning
         is Scanned.Address -> Rail.Onchain
         else -> null
@@ -129,7 +129,7 @@ fun SendScreen(federationId: FederationId, onBack: () -> Unit, onOpenOperation: 
 /** Receive: one screen, a tab per rail the federation runs (the design's screens 05, 15 and 16). */
 @Composable
 fun ReceiveScreen(federationId: FederationId, onBack: () -> Unit, onOpenOperation: (OperationId) -> Unit) {
-    val initial = if (ScanHandoff.peek() is Scanned.Notes) Rail.Ecash else null
+    val initial = if (ScanHandoff.peek(federationId) is Scanned.Notes) Rail.Ecash else null
     PaymentFrame(federationId, "Receive", initial, onBack) { rail, chrome, context ->
         when (rail) {
             Rail.Lightning -> LightningReceivePane(federationId, chrome, onBack, onOpenOperation)

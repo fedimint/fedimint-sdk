@@ -8,7 +8,10 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import org.fedimint.sdk.ActivityPage
 import org.fedimint.sdk.ActivityStatus
+import org.fedimint.sdk.Address
+import org.fedimint.sdk.Amount
 import org.fedimint.sdk.AnyOperation
+import org.fedimint.sdk.Bolt11Invoice
 import org.fedimint.sdk.Cursor
 import org.fedimint.sdk.EcashReceiveState
 import org.fedimint.sdk.EcashSendState
@@ -21,6 +24,7 @@ import org.fedimint.sdk.OperationId
 import org.fedimint.sdk.OperationKind
 import org.fedimint.sdk.OperationSupport
 import org.fedimint.sdk.RecoveryState
+import org.fedimint.sdk.Sats
 
 /**
  * A federation's local activity history, and the operations behind it.
@@ -42,6 +46,24 @@ class History(private val session: WalletSession) {
      */
     suspend fun operation(id: FederationId, operationId: OperationId): AnyOperation? =
         session.withFederation(id) { it.operation(operationId) }
+
+    /**
+     * What a send paid, as [SendTerms] writes it, to tell whether it is a given
+     * attempt's. Null for anything that isn't a send this build can read.
+     */
+    suspend fun terms(id: FederationId, operationId: OperationId): String? = operation(id, operationId)?.use { op ->
+        if (op.support() != OperationSupport.OBSERVABLE) return@use null
+        when (op.kind()) {
+            OperationKind.LN_SEND -> op.asLnSend()?.use { SendTerms.lightning(it.details().invoice) }
+            OperationKind.ONCHAIN_SEND -> op.asOnchainSend()?.use { it.details().run { SendTerms.onchain(address, amount) } }
+            OperationKind.ECASH_SEND -> op.asEcashSend()?.use { send ->
+                val details = send.details()
+                details.notes.close() // a bearer instrument this has no use for
+                SendTerms.ecash(details.requestedAmount)
+            }
+            else -> null
+        }
+    }
 
     /**
      * Emits once the operation's status is no longer [shown], the status its
@@ -79,7 +101,7 @@ class History(private val session: WalletSession) {
                     OperationKind.UNKNOWN -> error("This operation can't be followed.")
                 }
             }
-            nextChange(states, shown, ::activityStatus) { state -> reclaimAt.takeIf { state == EcashSendState.CREATED } }
+            nextChange(states, shown, ::activityStatus) { state -> quietUntil(state, reclaimAt) }
         }
         if (quietUntil != null) delay(quietUntil - System.currentTimeMillis())
         emit(Unit)
@@ -96,6 +118,30 @@ class History(private val session: WalletSession) {
     companion object {
         const val PAGE_SIZE = 20
     }
+}
+
+/**
+ * Until when an operation in [state] can't change without the app's own doing:
+ * its reclaim deadline [reclaimAt] for an ecash send nobody asked to reclaim,
+ * null for everything else, a send being reclaimed included.
+ */
+internal fun quietUntil(state: Any, reclaimAt: Long?): Long? = reclaimAt.takeIf { state == EcashSendState.CREATED }
+
+/**
+ * What a send pays, as one comparable string: written down before the send,
+ * and compared with what the SDK stored for an operation. The SDK gives an app
+ * no id for a send before it returns, so this is what identifies one whose call
+ * never did. Not secret: an ecash send's is its amount, never its notes.
+ */
+object SendTerms {
+    fun lightning(invoice: Bolt11Invoice): String = canonical(PaymentCodes.invoice(invoice))
+
+    fun onchain(address: Address, amount: Sats): String = "${canonical(address.trim())}|$amount"
+
+    fun ecash(amount: Amount): String = amount.toString()
+
+    /** Bech32 may be written all in upper case (QR codes do); the SDK stores it in lower case. Base58 is mixed case. */
+    private fun canonical(code: String) = if (code == code.uppercase()) code.lowercase() else code
 }
 
 /**

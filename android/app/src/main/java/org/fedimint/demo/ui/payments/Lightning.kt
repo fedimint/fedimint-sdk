@@ -35,11 +35,13 @@ import org.fedimint.demo.ui.common.Scanned
 import org.fedimint.demo.ui.common.WalletButton
 import org.fedimint.demo.ui.common.WalletTextField
 import org.fedimint.demo.ui.common.appViewModel
+import org.fedimint.demo.ui.common.exactSats
 import org.fedimint.demo.ui.common.formatSats
 import org.fedimint.demo.ui.common.shareText
 import org.fedimint.demo.ui.common.shortId
 import org.fedimint.demo.wallet.History
 import org.fedimint.demo.wallet.Payments
+import org.fedimint.demo.wallet.SendTerms
 import org.fedimint.sdk.Amount
 import org.fedimint.sdk.FederationId
 import org.fedimint.sdk.LnQuote
@@ -61,7 +63,7 @@ class LightningReceiveViewModel(
     private val _request = MutableStateFlow<Request?>(null)
     val request = _request.asStateFlow()
 
-    fun create(sats: ULong, description: String) = execute {
+    fun create(sats: ULong, description: String) = receive {
         val handle = payments.lightningReceive(federationId, sats * 1_000uL, description)
         _request.value = Request(sats, description)
         val operation = handle.operation.owned()
@@ -140,6 +142,9 @@ class LightningSendViewModel(
 
     private val quote = SingleUseQuote<LnQuote>()
 
+    /** What [quote] pays, to recognise the payment by if its send doesn't return ([send]). */
+    private var quoted = ""
+
     /** A new invoice invalidates the quote made for the old one. */
     fun onInvoiceChanged() {
         quote.drop()
@@ -148,6 +153,7 @@ class LightningSendViewModel(
 
     fun quote(invoice: String) = step {
         val q = quote.hold(payments.lightningQuote(federationId, invoice))
+        quoted = SendTerms.lightning(invoice)
         val review = Review(
             rows = listOfNotNull(
                 "To" to shortId(invoice.trim(), keep = 10),
@@ -157,14 +163,14 @@ class LightningSendViewModel(
             ),
             total = sats(q.total()),
             expiresAtMillis = expiry(q.expiresAt()),
-            amount = formatSats(q.invoiceAmount()),
+            amount = exactSats(q.invoiceAmount()),
         )
         mutableState.update { it.copy(review = review) }
     }
 
-    fun pay() = execute {
+    fun pay() = send(quoted) {
         // Single use, and spent even by a failed send: taken, so nothing can submit it
-        // twice. A failure drops the review (execute).
+        // twice. A failure drops the review (send).
         val q = quote.take()
         val operation = payments.lightningSend(federationId, q).owned()
         follow(Payments.states(operation::updates) { it.next() }) { it.progress() }
@@ -189,7 +195,7 @@ fun LightningSendPane(
         invoice = it
         vm.onInvoiceChanged()
     }
-    LaunchedEffect(Unit) { ScanHandoff.take<Scanned.Invoice>()?.let { onInvoice(it.text) } }
+    LaunchedEffect(Unit) { ScanHandoff.take<Scanned.Invoice>(federationId)?.let { onInvoice(it.text) } }
     SideEffect {
         if (review != null && !state.started) {
             chrome.set("Review payment", busy = state.submitting, showTabs = false, back = vm::onInvoiceChanged)
@@ -257,4 +263,4 @@ internal fun SentStatus(state: PaymentViewModel.UiState, heading: String = "You 
 /** Invoices, addresses and codes: no autocorrect, no capitalisation. */
 internal val CodeKeyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri)
 
-internal fun sats(msats: ULong): String = "${formatSats(msats)} sats"
+internal fun sats(msats: ULong): String = "${exactSats(msats)} sats"
