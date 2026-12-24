@@ -418,9 +418,13 @@ sealed interface Reconciled {
 }
 
 /**
- * Whether a failed send certainly moved nothing. The SDK raises these codes
+ * Whether this attempt certainly moved nothing. The SDK raises these codes
  * only while checking the quote, the balance and the route, before its module
  * commits a payment, and [NotStarted] is this app's own refusal to call it.
+ *
+ * That is about this attempt only. QUOTE_EXPIRED is also how the SDK refuses an
+ * invoice an earlier attempt already paid or is still paying; the message then
+ * says so and points to Activity (`userMessage`).
  *
  * The rest can come after the commit: STORAGE, FEDERATION_CLOSED and INTERNAL
  * are what registering the committed operation fails with, and TIMEOUT and
