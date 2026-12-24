@@ -1052,6 +1052,9 @@ impl Sdk {
     /// [`BalanceNotEmpty`](crate::ErrorCode::BalanceNotEmpty) and
     /// [`PendingOperations`](crate::ErrorCode::PendingOperations) for a
     /// phase-2 refusal, which deletes nothing;
+    /// [`Internal`](crate::ErrorCode::Internal) if stored local client state
+    /// cannot be decoded (non-retryable; use
+    /// [`Sdk::force_forget_federation`] to erase after warning the user);
     /// [`Storage`](crate::ErrorCode::Storage) if the backend fails,
     /// retryable either way; and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) after
@@ -1064,131 +1067,46 @@ impl Sdk {
                is not already [`Forgetting`](FederationStatus::Forgetting): see phase 1."
     )]
     pub async fn forget_federation(&self, id: &FederationId) -> Result<()> {
-        let _lifecycle = self.inner.lifecycle.lock().await;
-        self.inner.alive()?;
-        let upstream = id.inner();
-        let Some(federation) = self.inner.federation_inner(&upstream) else {
-            // An id with no local state is not an error.
-            return Ok(());
-        };
+        self.erase_federation(id, false).await
+    }
 
-        // A build without the v1 modules has no client that can read a v1 federation's balance
-        // and operations, so the guards below could not see its ecash, and it is not forgotten.
-        // It is refused before anything is stopped or written, so a build with them finds it as
-        // it was. An erase that is committed already is finished.
-        #[cfg(not(feature = "v1-modules"))]
-        {
-            let record = federation.record();
-            if record.generation == Some(1) && record.status != StoredStatus::Forgetting {
-                return Err(crate::modules::no_v1_modules());
-            }
-        }
-
-        // Phase 1: retire it first, so nothing can start new work on a federation that is
-        // already on its way out. Taking the write lock waits for the calls already in flight,
-        // and stopping the task group flushes the workers' state before anything is judged.
-        // Read before the status changes: a recovery-locked federation skips both guards below,
-        // and setting the status first would erase the very fact that decides that.
-        let recovering = federation.status() == FederationStatus::Recovering;
-        let client = federation.quiesce().await;
-        let already_committed = federation.record().status == StoredStatus::Forgetting;
-        if !already_committed {
-            federation.set_status(FederationStatus::Closed);
-        }
-
-        // Phase 2: refuse unless it is safe, deleting nothing. A recovery-locked federation
-        // skips both guards: its balance is provisional and unspendable, and an erase is the
-        // only way to end a recovery that cannot be finished.
-        //
-        // Neither refusal shuts the client down explicitly. `quiesce` already stopped its task
-        // group, and `client` — the last reference to the handle — drops on the way out of this
-        // function, which is the only thing that can consume it. Calling a shutdown helper from
-        // in here would be a no-op regardless, because this scope is still holding that
-        // reference and `Arc::into_inner` would return `None`.
-        if !already_committed && !recovering {
-            if let Some(client) = client.as_ref() {
-                // An `Err` here is treated as nothing to guard against. `get_balance_for_unit`
-                // fails only with `ModuleLookupError::NoPrimaryModule`, where a balance is
-                // meaningless and there is nothing spendable to protect; a second failure mode
-                // upstream would need this reconsidered.
-                if let Ok(balance) = client.get_balance_for_unit(AmountUnit::BITCOIN).await
-                    && balance.msats != 0
-                {
-                    let remaining = Amount::from_msats(balance.msats);
-                    self.persist_closed(&federation).await?;
-                    return Err(crate::Error::with_details(
-                        crate::ErrorCode::BalanceNotEmpty,
-                        "this federation still holds spendable ecash",
-                        crate::ErrorDetails::BalanceNotEmpty { remaining },
-                    ));
-                }
-                // Out-of-band ecash a receiver has not redeemed and this instance could still
-                // reclaim shows up here on the v1 mint: upstream keeps a state machine alive for
-                // exactly as long as the refund is still available.
-                if !client.get_active_operations().await.is_empty() {
-                    self.persist_closed(&federation).await?;
-                    return Err(crate::Error::new(
-                        crate::ErrorCode::PendingOperations,
-                        "this federation still has operations that have not finished",
-                    ));
-                }
-            }
-
-            // Out-of-band ecash a receiver has not redeemed and this instance could still
-            // reclaim: on the v1 mint with a live client that shows up above in
-            // `get_active_operations`, but on mintv2 it does not, because a mintv2 send leaves
-            // no state machine behind. Furthermore, when a federation is already closed
-            // (either via `close_federation` or because a previous `forget_federation` refusal
-            // quiesced the client), `client` is `None` and the live-client guards above are
-            // skipped entirely.
-            //
-            // Checking here outside the `let Some(client)` guard ensures that an unsettled
-            // send protects its notes from deletion regardless of whether the client was
-            // running, already closed, or being repeatedly forgotten after a first refusal.
-            if federation.has_unsettled_ecash_send().await? {
-                self.persist_closed(&federation).await?;
-                return Err(crate::Error::new(
-                    crate::ErrorCode::PendingOperations,
-                    "this federation still has out-of-band ecash that has not been redeemed \
-                     or reclaimed",
-                ));
-            }
-            // An on-chain deposit the wallet has found but not yet claimed is checked the same
-            // way, and outside the live-client guard for the same reason: the guard must hold
-            // regardless of whether the client happens to be running. A deposit found while
-            // nothing was reading the wallet's announcements may have no record yet, so they
-            // are read first.
-            crate::onchain::pick_up_deposits(&federation).await?;
-            if federation.has_seen_unclaimed_deposit().await? {
-                self.persist_closed(&federation).await?;
-                return Err(crate::Error::new(
-                    crate::ErrorCode::PendingOperations,
-                    "this federation still has a deposit that has been found but not claimed",
-                ));
-            }
-        }
-
-        // Phase 3: commit before performing. From the moment the tombstone lands the federation
-        // is gone as far as this API is concerned and the deletion is owed.
-        if !already_committed {
-            let mut record = federation.record();
-            record.status = StoredStatus::Forgetting;
-            crate::db::write_federation(&self.inner.db, &upstream, &record).await?;
-            federation.set_record(record);
-            federation.set_status(FederationStatus::Forgetting);
-            self.inner.announce(&federation);
-        }
-
-        if let Some(client) = client {
-            crate::federation::shutdown_client(client).await?;
-        }
-        self.inner.finish_erase(&upstream).await?;
-        self.inner.remove(&upstream);
-
-        // Announced once, as the last update for this id, so a list screen drops the row.
-        federation.set_status(FederationStatus::Forgotten);
-        self.inner.announce(&federation);
-        Ok(())
+    /// Permanently deletes a stopped or quarantined federation's local state
+    /// without running [`Sdk::forget_federation`]'s balance or
+    /// pending-operation checks.
+    ///
+    /// This is an explicit escape hatch for federations that cannot be removed
+    /// safely via [`Sdk::forget_federation`], such as a
+    /// [`Quarantined`](FederationStatus::Quarantined) federation with stuck
+    /// pending operations or a [`Closed`](FederationStatus::Closed) federation
+    /// with unreadable local client state. **Any spendable ecash, unsettled
+    /// out-of-band sends, unclaimed deposits, or active operations recorded
+    /// locally will be forfeited.** Applications should warn the user and
+    /// obtain explicit confirmation before calling this.
+    ///
+    /// Only accepts [`Closed`](FederationStatus::Closed),
+    /// [`Quarantined`](FederationStatus::Quarantined), or
+    /// [`Forgetting`](FederationStatus::Forgetting) federations. A live
+    /// [`Running`](FederationStatus::Running) or
+    /// [`Recovering`](FederationStatus::Recovering) federation is refused
+    /// before anything is stopped or modified: call
+    /// [`Sdk::close_federation`] first for a running one, or
+    /// [`Sdk::forget_federation`] for a recovering one.
+    ///
+    /// Idempotent: an id with no local state returns `Ok(())`, and an id
+    /// already in [`Forgetting`](FederationStatus::Forgetting) finishes the
+    /// erase.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidInput`](crate::ErrorCode::InvalidInput) if the federation is
+    /// still [`Running`](FederationStatus::Running) or
+    /// [`Recovering`](FederationStatus::Recovering);
+    /// [`Storage`](crate::ErrorCode::Storage) if the backend fails while
+    /// committing or finishing the erase, retryable either way; and
+    /// [`FederationClosed`](crate::ErrorCode::FederationClosed) after
+    /// shutdown.
+    pub async fn force_forget_federation(&self, id: &FederationId) -> Result<()> {
+        self.erase_federation(id, true).await
     }
 
     /// Best-effort: flushes everything to storage and stops all background
@@ -1359,6 +1277,175 @@ impl Sdk {
         federation.set_record(record);
         federation.set_status(FederationStatus::Closed);
         self.inner.announce(federation);
+        Ok(())
+    }
+
+    /// Shared implementation for [`Sdk::forget_federation`] and [`Sdk::force_forget_federation`].
+    async fn erase_federation(&self, id: &FederationId, force: bool) -> Result<()> {
+        let _lifecycle = self.inner.lifecycle.lock().await;
+        self.inner.alive()?;
+        let upstream = id.inner();
+        let Some(federation) = self.inner.federation_inner(&upstream) else {
+            // An id with no local state is not an error.
+            return Ok(());
+        };
+
+        let status = federation.status();
+        let record = federation.record();
+
+        // A build without the v1 modules has no client that can read a v1 federation's balance
+        // and operations, so both `forget_federation` and `force_forget_federation` refuse before
+        // touching anything. A committed erase finishes regardless.
+        #[cfg(not(feature = "v1-modules"))]
+        if record.generation == Some(1) && record.status != StoredStatus::Forgetting {
+            return Err(crate::modules::no_v1_modules());
+        }
+
+        if force
+            && !matches!(
+                status,
+                FederationStatus::Closed
+                    | FederationStatus::Quarantined { .. }
+                    | FederationStatus::Forgetting
+            )
+        {
+            return Err(crate::Error::new(
+                crate::ErrorCode::InvalidInput,
+                "force_forget_federation requires a closed, quarantined, or forgetting federation",
+            ));
+        }
+
+        // Phase 1: retire it first, so nothing can start new work on a federation that is
+        // already on its way out. Taking the write lock waits for the calls already in flight,
+        // and stopping the task group flushes the workers' state before anything is judged.
+        // Read before the status changes: a recovery-locked federation skips both guards below,
+        // and setting the status first would erase the very fact that decides that.
+        let client = federation.quiesce().await;
+        let already_committed = record.status == StoredStatus::Forgetting;
+        if !already_committed {
+            federation.set_status(FederationStatus::Closed);
+        }
+
+        // Phase 2: refuse unless it is safe, deleting nothing. Forced erases skip both this
+        // check and `has_unfinished_recovery` so corrupt recovery or client state never blocks
+        // explicit deletion. A recovery-locked federation also skips phase 2: its balance is
+        // provisional and unspendable, and an erase is the only way to end a recovery that
+        // cannot be finished.
+        //
+        // Neither refusal shuts the client down explicitly. `quiesce` already stopped its task
+        // group, and `client` — the last reference to the handle — drops on the way out of this
+        // function, which is the only thing that can consume it. Calling a shutdown helper from
+        // in here would be a no-op regardless, because this scope is still holding that
+        // reference and `Arc::into_inner` would return `None`.
+        if !force && !already_committed {
+            // An open federation that is not `Recovering` is `Running`, so its recovery has
+            // already reached `Done` and never needs a storage read; when closed or quarantined
+            // (`client` is `None`), storage backend failures propagate and undecodable recovery
+            // records keep phase-2 guards enforced so they never bypass checks on a wallet that
+            // may already have finished recovering.
+            let recovering = status == FederationStatus::Recovering
+                || (client.is_none()
+                    && crate::recovery::engine::has_unfinished_recovery(&self.inner, &federation)
+                        .await?);
+            if !recovering {
+                // Check spendable balance: via the live client if `quiesce` just retired it, or
+                // straight from storage if the client was already absent (retry after an earlier
+                // refusal, `close_federation`, or quarantine).
+                let remaining_msats = match client.as_ref() {
+                    // An `Err` here is treated as nothing to guard against. `get_balance_for_unit`
+                    // fails only with `ModuleLookupError::NoPrimaryModule`, where a balance is
+                    // meaningless and there is nothing spendable to protect; a second failure mode
+                    // upstream would need this reconsidered.
+                    Some(client) => client
+                        .get_balance_for_unit(AmountUnit::BITCOIN)
+                        .await
+                        .map(|balance| balance.msats)
+                        .unwrap_or(0),
+                    None => federation
+                        .stored_bitcoin_balance(&self.inner.module_inits)
+                        .await?
+                        .msats(),
+                };
+                if remaining_msats != 0 {
+                    let remaining = Amount::from_msats(remaining_msats);
+                    self.persist_closed(&federation).await?;
+                    return Err(crate::Error::with_details(
+                        crate::ErrorCode::BalanceNotEmpty,
+                        "this federation still holds spendable ecash",
+                        crate::ErrorDetails::BalanceNotEmpty { remaining },
+                    ));
+                }
+
+                // Active state-machine operations: read from the live client when available, or
+                // from the client's stored active-states and operation-log tables when already
+                // quiesced. On the v1 mint an unredeemed out-of-band send also appears here for as
+                // long as the refund is still available.
+                let has_active_ops = match client.as_ref() {
+                    Some(client) => !client.get_active_operations().await.is_empty(),
+                    None => {
+                        federation
+                            .has_active_operations_in_db(&self.inner.module_inits)
+                            .await?
+                    }
+                };
+                if has_active_ops {
+                    self.persist_closed(&federation).await?;
+                    return Err(crate::Error::new(
+                        crate::ErrorCode::PendingOperations,
+                        "this federation still has operations that have not finished",
+                    ));
+                }
+
+                // Out-of-band ecash a receiver has not redeemed and this instance could still
+                // reclaim: on the v1 mint this shows up above, but on mintv2 it does not, because
+                // a mintv2 send leaves no state machine behind.
+                //
+                // Checking here from the SDK's own operation records ensures that an unsettled
+                // send protects its notes from deletion regardless of generation or client state.
+                if federation.has_unsettled_ecash_send().await? {
+                    self.persist_closed(&federation).await?;
+                    return Err(crate::Error::new(
+                        crate::ErrorCode::PendingOperations,
+                        "this federation still has out-of-band ecash that has not been redeemed \
+                         or reclaimed",
+                    ));
+                }
+                // An on-chain deposit the wallet has found but not yet claimed is checked the same
+                // way, and outside the live-client guard for the same reason: the guard must hold
+                // regardless of whether the client happens to be running. A deposit found while
+                // nothing was reading the wallet's announcements may have no record yet, so they
+                // are read first.
+                crate::onchain::pick_up_deposits(&federation).await?;
+                if federation.has_seen_unclaimed_deposit().await? {
+                    self.persist_closed(&federation).await?;
+                    return Err(crate::Error::new(
+                        crate::ErrorCode::PendingOperations,
+                        "this federation still has a deposit that has been found but not claimed",
+                    ));
+                }
+            }
+        }
+
+        // Phase 3: commit before performing. From the moment the tombstone lands the federation
+        // is gone as far as this API is concerned and the deletion is owed.
+        if !already_committed {
+            let mut record = federation.record();
+            record.status = StoredStatus::Forgetting;
+            crate::db::write_federation(&self.inner.db, &upstream, &record).await?;
+            federation.set_record(record);
+            federation.set_status(FederationStatus::Forgetting);
+            self.inner.announce(&federation);
+        }
+
+        if let Some(client) = client {
+            crate::federation::shutdown_client(client).await?;
+        }
+        self.inner.finish_erase(&upstream).await?;
+        self.inner.remove(&upstream);
+
+        // Announced once, as the last update for this id, so a list screen drops the row.
+        federation.set_status(FederationStatus::Forgotten);
+        self.inner.announce(&federation);
         Ok(())
     }
 }
