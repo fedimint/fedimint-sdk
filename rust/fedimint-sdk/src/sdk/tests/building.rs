@@ -2053,7 +2053,7 @@ async fn forget_quarantined_internal_error_preserves_diagnostic() {
         .expect("an instance opens");
     let id = fedimint_core::config::FederationId::dummy();
     let public = crate::FederationId::from_upstream(id);
-    let diagnostic = "boom".to_owned();
+    let diagnostic = crate::Diagnostic::new(crate::ErrorCode::Storage, "boom");
     plant_federation(
         &sdk,
         id,
