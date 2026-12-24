@@ -2043,3 +2043,112 @@ async fn forget_closed_corrupted_active_state_key_returns_internal() {
     );
     assert_eq!(sdk.stored_federations().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_quarantined_internal_error_preserves_diagnostic() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    let diagnostic = "boom".to_owned();
+    plant_federation(
+        &sdk,
+        id,
+        Some(2),
+        crate::db::StoredStatus::Closed,
+        FederationStatus::Quarantined {
+            diagnostic: diagnostic.clone(),
+        },
+    )
+    .await;
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let config_key = DatabaseKeyPrefix::to_bytes(&fedimint_client::db::ClientConfigKey);
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&config_key, &[0xff, 0xff])
+        .await
+        .expect("corrupt config inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("corrupted client config must return Internal");
+    assert_eq!(err.code, crate::ErrorCode::Internal);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Quarantined { diagnostic })
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[cfg(not(feature = "v1-modules"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_without_v1_modules_refuses_v1_config_with_mismatched_generation() {
+    use fedimint_core::config::ClientModuleConfig;
+    use fedimint_core::core::ModuleKind;
+    use fedimint_core::encoding::DynRawFallback;
+    use fedimint_core::module::ModuleConsensusVersion;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    plant_federation(
+        &sdk,
+        id,
+        Some(2),
+        crate::db::StoredStatus::Closed,
+        FederationStatus::Closed,
+    )
+    .await;
+    // Place an unreadable mintv2 module before the v1 mint module to verify the v1 check runs
+    // before decoding any module config.
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([
+            (
+                0,
+                ClientModuleConfig {
+                    kind: fedimint_mintv2_common::KIND,
+                    version: fedimint_mintv2_common::MODULE_CONSENSUS_VERSION,
+                    config: DynRawFallback::Raw {
+                        module_instance_id: 0,
+                        raw: vec![0xff, 0xff],
+                    },
+                },
+            ),
+            (
+                1,
+                ClientModuleConfig {
+                    kind: ModuleKind::from_static_str("mint"),
+                    version: ModuleConsensusVersion::new(0, 0),
+                    config: DynRawFallback::Raw {
+                        module_instance_id: 1,
+                        raw: vec![],
+                    },
+                },
+            ),
+        ]),
+    )
+    .await;
+
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("v1 module without v1-modules feature must return UnsupportedFederation");
+    assert_eq!(err.code, crate::ErrorCode::UnsupportedFederation);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}

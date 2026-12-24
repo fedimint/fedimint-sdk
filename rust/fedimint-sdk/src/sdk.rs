@@ -1092,7 +1092,7 @@ impl Sdk {
         let status = federation.status();
         let client = federation.quiesce().await;
         let already_committed = federation.record().status == StoredStatus::Forgetting;
-        if !already_committed {
+        if client.is_some() && !already_committed {
             federation.set_status(FederationStatus::Closed);
         }
         // A federation closed or quarantined before its recovery reached `Done` still has

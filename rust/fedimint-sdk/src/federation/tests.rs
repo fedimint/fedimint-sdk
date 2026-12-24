@@ -1322,3 +1322,11 @@ async fn multisig_is_not_offered_without_a_backend() {
     assert!(federation.multisig().is_none());
     assert!(!federation.capabilities().multisig);
 }
+
+#[test]
+fn sum_msats_overflow_returns_internal() {
+    let mut total = u64::MAX - 1;
+    let err =
+        super::sum_msats(&mut total, [2]).expect_err("overflowing u64 msats must return Internal");
+    assert_eq!(err.code, crate::ErrorCode::Internal);
+}

@@ -823,6 +823,18 @@ impl FederationInner {
         let decoders = crate::modules::decoders(module_inits, &config);
         let mut total_msats: u64 = 0;
 
+        // A stored row whose `generation` is missing or mismatched bypasses the `forget_federation`
+        // preflight check; refuse before decoding any module config rather than returning
+        // `Internal` on an unreadable v2 module ahead of a v1 module.
+        #[cfg(not(feature = "v1-modules"))]
+        if config
+            .modules
+            .values()
+            .any(|module| crate::modules::generation_of(module.kind().as_str()) == Some(1))
+        {
+            return Err(crate::modules::no_v1_modules());
+        }
+
         // Built-in ecash in this SDK is held solely by the v1 `"mint"` module (always Bitcoin)
         // or v2 `"mintv2"` modules whose `amount_unit` is Bitcoin.
         for (&module_id, module_cfg) in &config.modules {
@@ -845,9 +857,8 @@ impl FederationInner {
                 if mint_cfg.amount_unit != AmountUnit::BITCOIN {
                     continue;
                 }
-            } else if kind == "mint" {
-                #[cfg(not(feature = "v1-modules"))]
-                return Err(crate::modules::no_v1_modules());
+            } else if cfg!(feature = "v1-modules") && kind == "mint" {
+                // handled below
             } else {
                 continue;
             }
@@ -905,7 +916,7 @@ impl FederationInner {
         if config
             .modules
             .values()
-            .any(|module| crate::modules::generation_of(module.kind()) == Some(1))
+            .any(|module| crate::modules::generation_of(module.kind().as_str()) == Some(1))
         {
             return Err(crate::modules::no_v1_modules());
         }
