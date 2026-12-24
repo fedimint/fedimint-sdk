@@ -14,8 +14,8 @@
 //!
 //! Every read and write here goes through the *raw* transaction ops. The typed ones
 //! (`get_value`, `insert_entry`, `commit_tx`) call `.expect(..)` on a backend failure and on a
-//! decode failure, and this crate reports storage trouble as `ErrorCode::Storage` rather than
-//! taking the host application down with it.
+//! decode failure, and this crate reports backend faults as `ErrorCode::Storage` and decode
+//! failures as `ErrorCode::StorageCorrupt` rather than taking the host application down with it.
 
 use std::collections::BTreeMap;
 
@@ -368,7 +368,7 @@ where
         .map(Some)
         .map_err(|err| {
             Error::new(
-                ErrorCode::Storage,
+                ErrorCode::StorageCorrupt,
                 format!("unreadable record: {}", err.fmt_compact()),
             )
         })
@@ -565,14 +565,14 @@ pub(crate) async fn list_federations(
             let key = <FederationKey as DatabaseKey>::from_bytes(&key_bytes, &decoders).map_err(
                 |err| {
                     Error::new(
-                        ErrorCode::Storage,
+                        ErrorCode::StorageCorrupt,
                         format!("unreadable key: {}", err.fmt_compact()),
                     )
                 },
             )?;
             let record = FederationRecord::from_bytes(&value_bytes, &decoders).map_err(|err| {
                 Error::new(
-                    ErrorCode::Storage,
+                    ErrorCode::StorageCorrupt,
                     format!("unreadable federation record: {}", err.fmt_compact()),
                 )
             })?;

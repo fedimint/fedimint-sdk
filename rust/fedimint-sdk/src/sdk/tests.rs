@@ -35,7 +35,6 @@ fn a_client_that_cannot_open_is_a_storage_fault_only_when_its_state_is_at_fault(
         ClientBuildError::DatabaseNotInitialized,
         ClientBuildError::DatabaseAlreadyInitialized,
         ClientBuildError::SecretMismatch,
-        ClientBuildError::ConfigDecode(DecodeError::from_str("garbled")),
     ] {
         assert_eq!(
             build_error_code(&storage_fault),
@@ -43,6 +42,13 @@ fn a_client_that_cannot_open_is_a_storage_fault_only_when_its_state_is_at_fault(
             "{storage_fault}"
         );
     }
+
+    let config_decode = ClientBuildError::ConfigDecode(DecodeError::from_str("garbled"));
+    assert_eq!(
+        build_error_code(&config_decode),
+        ErrorCode::StorageCorrupt,
+        "{config_decode}"
+    );
 
     let module_init = ClientBuildError::ModuleInit {
         kind: fedimint_core::core::ModuleKind::from_static_str("mint"),
