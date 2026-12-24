@@ -52,13 +52,17 @@ export function VerifyScreen({
   finish,
 }: {
   words: string[]
-  finish: () => void
+  finish: () => Promise<void>
 }) {
   const [challenges] = useState(() => makeChallenges(words))
   const [picks, setPicks] = useState<Record<number, string>>({})
+  const [finishing, setFinishing] = useState(false)
   const confirmed = challenges.filter(
     (c) => picks[c.position] === words[c.position],
   ).length
+  // Reached without a phrase on screen there is nothing to check, so nothing to confirm.
+  const verified =
+    challenges.length === challengeCount && confirmed === challengeCount
 
   return (
     <Screen
@@ -66,12 +70,16 @@ export function VerifyScreen({
       footer={
         <>
           <Text style={[Typeface.mono('Regular', 13), styles.count]}>
-            {confirmed} / {challenges.length} confirmed
+            {confirmed} / {challengeCount} confirmed
           </Text>
           <Button
             title="Continue"
-            disabled={confirmed < challenges.length}
-            onPress={finish}
+            busy={finishing}
+            disabled={!verified || finishing}
+            onPress={() => {
+              setFinishing(true)
+              finish().finally(() => setFinishing(false))
+            }}
           />
         </>
       }

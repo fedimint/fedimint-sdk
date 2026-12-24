@@ -40,11 +40,10 @@ async function dataDirState(): Promise<DataDirState> {
 const keptDir = `${root}/fedimint-kept`
 
 /** Resolves the name it was kept under. */
-async function keep(dir: string): Promise<number> {
-  const kept = Date.now()
+async function keep(dir: string, as = Date.now()): Promise<number> {
   await RNFS.mkdir(keptDir, { NSURLIsExcludedFromBackupKey: true })
-  await RNFS.moveFile(dir, `${keptDir}/${kept}`)
-  return kept
+  await RNFS.moveFile(dir, `${keptDir}/${as}`)
+  return as
 }
 
 /** The markers about the wallet in use that stay with it while it is kept, beside it. */
@@ -61,6 +60,42 @@ export async function keptWallets(): Promise<number[]> {
     .filter(Number.isFinite)
     .sort((a, b) => b - a)
 }
+
+/** What the markers say about one wallet. */
+interface Markers {
+  created: boolean
+  backupPending: boolean
+  lastFederation?: string
+}
+
+async function readMarkers(at: (marker: string) => string): Promise<Markers> {
+  const lastFederation = await RNFS.readFile(at(lastFederationFile)).catch(
+    () => '',
+  )
+  return {
+    created: await RNFS.exists(at(createdMarker)),
+    backupPending: await RNFS.exists(at(backupPendingMarker)),
+    lastFederation: lastFederation.trim() || undefined,
+  }
+}
+
+async function writeMarkers(
+  at: (marker: string) => string,
+  markers: Markers,
+): Promise<void> {
+  const files: [string, string | undefined][] = [
+    [createdMarker, markers.created ? '' : undefined],
+    [backupPendingMarker, markers.backupPending ? '' : undefined],
+    [lastFederationFile, markers.lastFederation],
+  ]
+  for (const [marker, contents] of files) {
+    const path = at(marker)
+    if (contents !== undefined) await RNFS.writeFile(path, contents)
+    else if (await RNFS.exists(path)) await RNFS.unlink(path)
+  }
+}
+
+const inPlace = (marker: string) => marker
 
 /** Where the earlier example kept the wallet on iOS: Documents, which iCloud backs up. */
 const legacyDir = `${RNFS.DocumentDirectoryPath}/fedimint`
@@ -97,54 +132,69 @@ export async function prepareDataDir(): Promise<string> {
 
 // MARK: Replacing the wallet
 //
-// A replace deletes the open wallet, as the earlier example did, but only once the wallet that
-// replaces it is open. Until then the old one waits beside `dataDir` as `replacedDir`, and a note
-// written before anything moves says whether it was created on this device. A note still there at
-// launch means a replace was cut short, and `undoReplace` puts the old wallet back. A later move of
-// the wallet to another location has to move these two as well.
+// A replace keeps the open wallet, out of backups, and Switch wallet opens it again. It moves out
+// of `dataDir` as `replacedDir` first, and is kept only once the wallet that replaces it is open.
+// A note written before anything moves holds where it will be kept and both wallets' markers. At
+// launch, a note with the old wallet still in `replacedDir` means a replace cut short, and
+// `undoReplace` puts it back; with the old wallet kept, the replace is finished from the note.
+// A later move of the wallet to another location has to move these two as well.
 //
-// Switch wallet is a replace by a kept wallet, whose old wallet is kept rather than deleted.
+// Switch wallet is a replace by a kept wallet.
 
 const replacingNote = `${root}/fedimint-replacing`
 const replacedDir = `${root}/fedimint-replaced`
 
-/** What a replace in progress needs to be undone. */
+/** A replace in progress, enough to undo or finish it. */
 interface ReplaceNote {
-  /** Whether the old wallet carried the created marker, which belongs to it alone. */
-  created: boolean
+  /** What the old wallet is kept as. */
+  keptAs: number
   /** For a switch: the kept wallet moved in, and where it goes back to. */
   switchingTo?: number
+  /** The old wallet's markers, kept beside it. */
+  old: Markers
+  /** The markers for the wallet that replaces it. */
+  new: Markers
 }
 
-/**
- * Moves the open wallet out of `dataDir`, its note written first. The created marker goes with
- * it: left in place it would tell the wallet restored next that it was created here, and Join
- * would skip the recovery that finds its funds. A switch leaves it for `finishSwitch` to keep with
- * the old wallet.
- */
-export async function beginReplace(switchingTo?: number): Promise<void> {
+/** A restored wallet's: not created here, its phrase known, no federation yet. */
+const restoredMarkers: Markers = { created: false, backupPending: false }
+
+/** Moves the open wallet out of `dataDir`, its note written first. */
+export async function beginReplace(switchingTo?: number): Promise<ReplaceNote> {
   const note: ReplaceNote = {
-    created: await RNFS.exists(createdMarker),
+    keptAs: Date.now(),
     switchingTo,
+    old: await readMarkers(inPlace),
+    new:
+      switchingTo === undefined
+        ? restoredMarkers
+        : await readMarkers((marker) => keptMarker(switchingTo, marker)),
   }
-  // Left by an earlier replace whose delete failed: the move needs the name free.
-  if (await RNFS.exists(replacedDir)) await RNFS.unlink(replacedDir)
+  // Only a wallet from an earlier version of this example: kept, never deleted.
+  if (await RNFS.exists(replacedDir)) await keep(replacedDir)
   await RNFS.writeFile(replacingNote, JSON.stringify(note))
-  // A marker that will not go fails the replace, which the note then undoes.
-  if (note.created && switchingTo === undefined)
-    await RNFS.unlink(createdMarker)
   await RNFS.moveFile(dataDir, replacedDir)
+  return note
 }
 
 /**
- * The new wallet is open: the replace is done, so the old wallet is deleted, and the federation
- * it attached last is forgotten. The note goes first: from then on a launch keeps the new wallet,
- * and an old wallet left by a kill in between is deleted by the next replace or launch.
+ * The new wallet is open: the old one is kept, which is what makes the replace done, then the
+ * markers follow from the note. Resolves what the old wallet was kept as.
  */
-export async function finishReplace(): Promise<void> {
+export async function finishReplace(note: ReplaceNote): Promise<number> {
+  await keep(replacedDir, note.keptAs)
+  await settle(note)
+  return note.keptAs
+}
+
+/** The markers of a replace whose old wallet is kept, then the note. Safe to run again. */
+async function settle(note: ReplaceNote): Promise<void> {
+  await writeMarkers((marker) => keptMarker(note.keptAs, marker), note.old)
+  await writeMarkers(inPlace, note.new)
+  if (note.switchingTo !== undefined)
+    for (const marker of walletMarkers)
+      await RNFS.unlink(keptMarker(note.switchingTo, marker)).catch(() => {})
   await RNFS.unlink(replacingNote)
-  await RNFS.unlink(lastFederationFile).catch(() => {})
-  await RNFS.unlink(replacedDir).catch(() => {})
 }
 
 /** Moves kept wallet `kept` into `dataDir`, after `beginReplace(kept)`. */
@@ -153,31 +203,13 @@ export async function moveKeptIn(kept: number): Promise<void> {
 }
 
 /**
- * Kept wallet `kept` is open: the old one is kept before the note goes, so a kill in between
- * leaves nothing for a launch to delete. Its markers go with it, and the kept wallet's come back.
- * Once the old wallet is kept the switch is done, so nothing after it may fail it: a note left
- * behind is one the next launch only removes. Resolves what the old wallet was kept as.
- */
-export async function finishSwitch(kept: number): Promise<number> {
-  const keptAs = await keep(replacedDir)
-  for (const marker of walletMarkers) {
-    await RNFS.moveFile(marker, keptMarker(keptAs, marker)).catch(() =>
-      RNFS.unlink(marker).catch(() => {}),
-    )
-    await RNFS.moveFile(keptMarker(kept, marker), marker).catch(() => {})
-  }
-  await RNFS.unlink(replacingNote).catch(() => {})
-  return keptAs
-}
-
-/**
  * Switch wallet with neither wallet open: kept wallet `kept` into `dataDir`, the one there kept.
  * Resolves what that was kept as. One cut short is undone by `undoReplace`.
  */
 export async function switchStored(kept: number): Promise<number> {
-  await beginReplace(kept)
+  const note = await beginReplace(kept)
   await moveKeptIn(kept)
-  return finishSwitch(kept)
+  return finishReplace(note)
 }
 
 /** Whether a replace was cut short, so `undoReplace` will move wallet directories. */
@@ -186,48 +218,60 @@ export async function replaceInterrupted(): Promise<boolean> {
 }
 
 /**
- * Undoes a replace cut short, by a failure or by the app being killed, from wherever it stopped.
- * `dataDir` is touched only once the old wallet is out of it: before the move it is still the old
- * wallet. What a restore wrote there is dropped (the phrase recreates it), and a switched-in wallet
- * goes back to `keptDir`; with a note that cannot be read, whichever it was is kept. Without a
- * note, only an old wallet a finished replace left behind is deleted. The note goes last, so an
- * undo that fails is tried again by the next launch.
+ * Undoes a replace cut short, by a failure or by the app being killed, from wherever it stopped,
+ * or finishes it once the old wallet is kept. `dataDir` is touched only once the old wallet is
+ * out of it: before the move it is still the old wallet. What a restore wrote there is dropped
+ * (the phrase recreates it), and a switched-in wallet goes back to `keptDir`; with a note that
+ * cannot be read, whichever it was is kept. The note goes last, so an undo that fails is tried
+ * again by the next launch.
  */
 export async function undoReplace(): Promise<void> {
-  if (!(await RNFS.exists(replacingNote))) {
-    // Tidying only, as in `finishReplace`: a leftover that will not go must not stop a launch.
-    await RNFS.unlink(replacedDir).catch(() => {})
-    return
-  }
+  if (!(await RNFS.exists(replacingNote))) return
   const note = await readNote()
-  const switched =
-    note?.switchingTo === undefined
-      ? undefined
-      : `${keptDir}/${note.switchingTo}`
+  if (note && (await RNFS.exists(`${keptDir}/${note.keptAs}`)))
+    return settle(note)
   // The old wallet out of place is what decides, not the note's contents: a note that cannot be
-  // read must never leave it out, where the next launch deletes it as a finished replace's.
+  // read must never leave it out.
   if (await RNFS.exists(replacedDir)) {
     if (await RNFS.exists(dataDir)) {
-      if (switched) await RNFS.moveFile(dataDir, switched)
+      if (note?.switchingTo !== undefined)
+        await RNFS.moveFile(dataDir, `${keptDir}/${note.switchingTo}`)
       else if (note) await RNFS.unlink(dataDir)
       else await keep(dataDir)
     }
     await RNFS.moveFile(replacedDir, dataDir)
   }
-  // Unreadable means not created here: recovering a wallet that needed none costs a scan, while
-  // skipping a recovery it needed hides its funds. So too after a switch that kept the old wallet,
-  // cut short while the markers moved: the marker in place may be the old wallet's.
-  const switchDone = switched !== undefined && !(await RNFS.exists(switched))
-  if (switchDone) await RNFS.unlink(createdMarker).catch(() => {})
-  else if (note?.created) await RNFS.writeFile(createdMarker, '')
+  // Without the note, the markers in place may be either wallet's. Not created here and not
+  // backed up is the safe side: a recovery scan and the phrase shown once more.
+  if (!note) {
+    const { lastFederation } = await readMarkers(inPlace)
+    await writeMarkers(inPlace, {
+      created: false,
+      backupPending: true,
+      lastFederation,
+    })
+  }
   await RNFS.unlink(replacingNote)
+}
+
+function isMarkers(value: unknown): value is Markers {
+  const markers = value as Markers | undefined
+  return (
+    typeof markers?.created === 'boolean' &&
+    typeof markers.backupPending === 'boolean' &&
+    (markers.lastFederation === undefined ||
+      typeof markers.lastFederation === 'string')
+  )
 }
 
 async function readNote(): Promise<ReplaceNote | undefined> {
   try {
     const note = JSON.parse(await RNFS.readFile(replacingNote))
-    return typeof note?.created === 'boolean' &&
-      (note.switchingTo === undefined || typeof note.switchingTo === 'number')
+    return typeof note?.keptAs === 'number' &&
+      (note.switchingTo === undefined ||
+        typeof note.switchingTo === 'number') &&
+      isMarkers(note.old) &&
+      isMarkers(note.new)
       ? (note as ReplaceNote)
       : undefined
   } catch {

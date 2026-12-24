@@ -120,12 +120,11 @@ export function RestoreScreen({
             if (stuck) {
               Alert.alert(
                 'Restore over this wallet?',
-                "The wallet that won't open is deleted from this device once this one opens. Continue only if this is its recovery phrase, or you no longer need it.",
+                "The wallet that won't open stays on this device, and Switch wallet in the wallet's menu tries it again.",
                 [
                   { text: 'Cancel', style: 'cancel' },
                   {
                     text: 'Restore',
-                    style: 'destructive',
                     onPress: () => model.restoreStuckWallet(words),
                   },
                 ],
@@ -138,14 +137,11 @@ export function RestoreScreen({
             }
             Alert.alert(
               'Replace this wallet?',
-              'This deletes the wallet open now from this device. Getting back to it takes ' +
-                'its recovery phrase, so if it holds funds, make sure you have its phrase ' +
-                'written down first.',
+              "The wallet open now stays on this device, and Switch wallet in the wallet's menu opens it again.",
               [
                 { text: 'Cancel', style: 'cancel' },
                 {
                   text: 'Replace',
-                  style: 'destructive',
                   onPress: () => {
                     model.replaceWallet(words).then((done) => {
                       if (done) replaced()
@@ -172,9 +168,9 @@ export function RestoreScreen({
       </Text>
       <Text style={[Typeface.callout, { color: Palette.muted }]}>
         {replacing
-          ? `Type the ${words.length} words in order. The wallet open now is deleted from this device and this one opens in its place. Join its federations again to recover their funds.`
+          ? `Type the ${words.length} words in order. This wallet opens in place of the one open now, which stays on this device. Joining its federations again recovers the ecash it can, not its history or payments still under way.`
           : stuck
-            ? `Type the ${words.length} words in order. This wallet opens in place of the one that won't. Join its federations again with their invite links to recover their funds.`
+            ? `Type the ${words.length} words in order. This wallet opens in place of the one that won't, which stays on this device. Joining its federations again with their invite links recovers the ecash it can, not its history or payments still under way.`
             : `Type the ${words.length} words in order. Restoring starts recovery for every federation you join.`}
       </Text>
       <View style={styles.picker}>
