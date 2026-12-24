@@ -7,7 +7,7 @@ export default function Backup() {
   return (
     <BackupScreen
       next={() => push('/verify')}
-      later={() => model.markBackedUp()}
+      later={() => model.deferBackup()}
     />
   )
 }

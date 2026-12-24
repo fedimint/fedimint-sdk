@@ -1,5 +1,4 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
-import { Alert } from 'react-native'
 import {
   ActivityItem,
   Capabilities,
@@ -25,7 +24,6 @@ import {
   OnchainQuoteLike,
   OnchainReceiveState,
   OnchainSendState,
-  OperationKind,
   RecoveryState,
   RecoveryState_Tags,
   SdkLike,
@@ -39,7 +37,6 @@ import {
   backupPending,
   beginReplace,
   finishReplace,
-  finishSwitch,
   hasStoredWallet,
   keptWallets,
   moveKeptIn,
@@ -286,87 +283,6 @@ export function free(cursor: object | undefined) {
   ;(cursor as { uniffiDestroy?(): void } | undefined)?.uniffiDestroy?.()
 }
 
-/**
- * The kinds of operation not ended yet in any open federation: a payment on its way, an
- * invoice or deposit being received, or sent ecash its receiver has not redeemed, which can still
- * be reclaimed. Deleting the wallet would drop what settles them, as the SDK's own
- * `forgetFederation` refuses to for one federation. `isFinal`, not the status: a row this SDK
- * cannot interpret is `Unknown` whether or not it has finished. A recovery does not count, as it
- * does not for `forgetFederation`: the phrase redoes it. A federation that is not open cannot be
- * read, so `replaceRefusal` asks the owner about it instead.
- */
-async function operationsInFlight(sdk: SdkLike): Promise<Set<OperationKind>> {
-  const kinds = new Set<OperationKind>()
-  for (const federation of sdk.federations()) {
-    let cursor: Cursor | undefined
-    do {
-      const page = await federation.activity(cursor, 100)
-      for (const item of page.items) {
-        if (!item.isFinal && item.kind !== OperationKind.Recovery)
-          kinds.add(item.kind)
-      }
-      cursor = page.next
-    } while (cursor !== undefined)
-  }
-  return kinds
-}
-
-/** What each kind of unfinished operation is, and what ends it, for the refusal. */
-const inFlightKinds: Record<OperationKind, string> = {
-  [OperationKind.EcashSend]:
-    'ecash you sent that has not been redeemed (reclaim it from its Activity entry)',
-  [OperationKind.EcashReceive]: 'ecash still being redeemed',
-  [OperationKind.LnSend]: 'a Lightning payment still on its way',
-  [OperationKind.LnReceive]:
-    'a Lightning invoice not paid yet (it ends when it expires)',
-  [OperationKind.OnchainSend]: 'an on-chain withdrawal not confirmed yet',
-  [OperationKind.OnchainReceive]: 'an on-chain deposit still being claimed',
-  [OperationKind.Recovery]: 'a recovery',
-  [OperationKind.Unknown]: 'an operation this version of the app cannot read',
-}
-
-/** Why the wallet may not be deleted yet, naming what is unfinished, or `undefined` if nothing is. */
-async function inFlightRefusal(sdk: SdkLike): Promise<string | undefined> {
-  const kinds = await operationsInFlight(sdk)
-  if (kinds.size === 0) return undefined
-  const list = [...kinds].map((kind) => inFlightKinds[kind]).join('; ')
-  return `Not yet: deleting this wallet now could lose ${list}. Replace it once that is done.`
-}
-
-/** The stored federations that are not open, whose unfinished payments cannot be read. */
-function unreadFederations(sdk: SdkLike): FederationInfo[] {
-  return sdk
-    .storedFederations()
-    .filter(
-      ({ status }) =>
-        status.tag === FederationStatus_Tags.Quarantined ||
-        status.tag === FederationStatus_Tags.Closed,
-    )
-}
-
-/**
- * Whether the owner replaces the wallet without checking `unread`. Not a refusal: some quarantines
- * never lift (a configuration the SDK refuses, say), and the demo cannot forget a federation.
- */
-function confirmUnread(unread: FederationInfo[]): Promise<boolean> {
-  const names = unread.map(({ id, name }) => name ?? id).join(', ')
-  return new Promise((resolve) =>
-    Alert.alert(
-      'Replace without checking?',
-      `${names} cannot be checked for unfinished payments while not connected. Reconnect from Federations first if you can: anything unfinished there is lost with this wallet.`,
-      [
-        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
-        {
-          text: 'Replace anyway',
-          style: 'destructive',
-          onPress: () => resolve(true),
-        },
-      ],
-      { cancelable: true, onDismiss: () => resolve(false) },
-    ),
-  )
-}
-
 // A relaunch ends the process, and its hold with it.
 function stillClosing(): Error {
   return new Error(
@@ -506,16 +422,29 @@ export class DemoModel {
    * old example left in Documents could not be moved: going on would offer a new wallet, whose
    * directory then stops the move for good and leaves the old seed in iCloud backups. A replace
    * the last run was killed in the middle of is undone first, so the wallet it moved out is the
-   * one found here, not a Welcome screen over an empty directory. One at a time: a second call
-   * shares the first, since two undos interleaved could each see the other's move half done.
+   * one found here, not a Welcome screen over an empty directory. A second call shares the
+   * first.
    */
   start(): Promise<boolean> {
-    this.starting ??= this.launch().finally(() => {
+    this.starting ??= this.exclusive(() => this.launch()).finally(() => {
       this.starting = undefined
     })
     return this.starting
   }
   private starting?: Promise<boolean>
+
+  /**
+   * Runs `body` once every earlier one has ended. Whatever opens or moves wallet directories goes
+   * through here (a launch, an open, a switch, a replace and its undo): an undo beside a switch
+   * could take the old wallet, moved out midway, for a leftover. Not reentrant, so the helpers
+   * these call are not wrapped.
+   */
+  private exclusive<T>(body: () => Promise<T>): Promise<T> {
+    const turn = this.walletQueue.then(body)
+    this.walletQueue = turn.catch(() => {})
+    return turn
+  }
+  private walletQueue: Promise<unknown> = Promise.resolve()
 
   private async launch(): Promise<boolean> {
     // This launch decides now; an earlier one's failures are not current.
@@ -549,21 +478,23 @@ export class DemoModel {
    */
   async chooseWallet(legacy: boolean) {
     const kept = this.state.twoWallets
-    if (kept === undefined) return this.choosing
+    if (kept === undefined) {
+      await this.choosing
+      return
+    }
     this.set({ twoWallets: undefined })
     if (legacy) await this.switchStored(kept)
   }
 
   /**
    * Opens the newest kept wallet in place of the stored one that will not open, which is kept in
-   * its turn rather than deleted by a Restore. Resolves whether it did; the launch then runs again.
+   * its turn. Resolves whether it did; the launch then runs again.
    */
   async openKeptWallet(): Promise<boolean> {
     const kept = this.state.keptWallets[0]
     if (kept === undefined) return false
     try {
-      await this.switchStored(kept)
-      return true
+      return await this.switchStored(kept)
     } catch (error) {
       if (this.state.replaceLeftOver === undefined)
         this.failReopen(
@@ -574,25 +505,27 @@ export class DemoModel {
   }
 
   /**
-   * Switch wallet with none open. One that fails is undone at once: a later replace would delete
-   * the old wallet as an earlier one's leftover. A second call waits for the first, as a launch
-   * meanwhile would undo it midway.
+   * Switch wallet with none open, resolving whether it switched: not once a wallet has opened
+   * meanwhile. One that fails is undone at once, so the next launch finds the old wallet in place.
+   * A second call shares the first, which would otherwise switch back.
    */
-  private switchStored(kept: number): Promise<void> {
-    this.choosing ??= (async () => {
+  private switchStored(kept: number): Promise<boolean> {
+    this.choosing ??= this.exclusive(async () => {
+      if (this.session) return false
       try {
         await this.ensureReleased()
         await switchStored(kept)
+        return true
       } catch (error) {
         await this.putBack()
         throw error
-      } finally {
-        this.choosing = undefined
       }
-    })()
+    }).finally(() => {
+      this.choosing = undefined
+    })
     return this.choosing
   }
-  private choosing?: Promise<void>
+  private choosing?: Promise<boolean>
 
   /** Opens Restore over a stored wallet that will not open, from the launch screen. */
   startStuckRestore() {
@@ -608,13 +541,19 @@ export class DemoModel {
 
   /**
    * Restores `words` in place of a stored wallet that will not open, as a replace does: the old
-   * wallet is deleted only once the restored one opens, and put back if the restore fails.
-   * Resolves whether a wallet is open.
+   * wallet is kept once the restored one opens, and put back if the restore fails. Resolves
+   * whether a wallet is open.
    */
   async restoreStuckWallet(words: string[]): Promise<boolean> {
     if (this.starting || this.isAttaching) return false
     this.attachStarted()
     this.clearFailure('wallet')
+    return this.exclusive(() => this.restoreOverStuck(words)).finally(() =>
+      this.attachEnded(),
+    )
+  }
+
+  private async restoreOverStuck(words: string[]): Promise<boolean> {
     try {
       // A mistyped phrase is refused before anything moves.
       Mnemonic.fromWords(words)
@@ -637,12 +576,12 @@ export class DemoModel {
       }
       let restored: SdkSession | undefined
       try {
-        await beginReplace()
+        const note = await beginReplace()
         restored = await openSdk({
           dataDir: await prepareDataDir(),
           mnemonic: words,
         })
-        await finishReplace()
+        await finishReplace(note)
       } catch (error) {
         if (restored) await this.release(restored).catch(() => {})
         await this.putBack()
@@ -651,7 +590,7 @@ export class DemoModel {
       try {
         await this.adoptOrClose(restored, 'restored')
       } catch (error) {
-        // The old wallet is gone; Try again reopens the restored one.
+        // The old wallet is kept; Try again reopens the restored one.
         this.set({ restoringStuck: false })
         this.failReopen(describe(error))
         return false
@@ -661,8 +600,6 @@ export class DemoModel {
     } catch (error) {
       this.fail('wallet', describe(error))
       return false
-    } finally {
-      this.attachEnded()
     }
   }
 
@@ -673,37 +610,42 @@ export class DemoModel {
 
   /** `atLaunch`: reopening the stored wallet, so a failure holds the launch screen. */
   openWallet(atLaunch = false) {
-    if (this.isSending || this.isAttaching) return
+    if (this.isSending || this.isAttaching || this.session) return
     this.attachStarted()
-    this.run('wallet', async (signal) => {
-      try {
-        const words = this.state.restoreWords.split(/\s+/).filter(Boolean)
-        // Read before the open, which is what fills an empty directory.
-        const origin: WalletOrigin =
-          words.length > 0
-            ? 'restored'
-            : (await hasStoredWallet())
-              ? 'reopened'
-              : 'created'
-        if (origin === 'created') await setBackupPending(true)
-        const session = words.length
-          ? await openSdk({ dataDir: await prepareDataDir(), mnemonic: words })
-          : await this.openDataDir()
-        if (signal.aborted) {
-          await this.release(session).catch(() => {})
-          return 'superseded by a newer open'
+    this.run('wallet', (signal) =>
+      this.exclusive(async () => {
+        try {
+          const words = this.state.restoreWords.split(/\s+/).filter(Boolean)
+          // Read before the open, which is what fills an empty directory.
+          const origin: WalletOrigin =
+            words.length > 0
+              ? 'restored'
+              : (await hasStoredWallet())
+                ? 'reopened'
+                : 'created'
+          if (origin === 'created') await setBackupPending(true)
+          const session = words.length
+            ? await openSdk({
+                dataDir: await prepareDataDir(),
+                mnemonic: words,
+              })
+            : await this.openDataDir()
+          if (signal.aborted) {
+            await this.release(session).catch(() => {})
+            return 'superseded by a newer open'
+          }
+          await this.adoptOrClose(session, origin)
+          return words.length
+            ? `wallet restored from ${words.length} words`
+            : 'wallet opened'
+        } catch (error) {
+          if (atLaunch) this.failReopen(describe(error))
+          throw error
+        } finally {
+          this.attachEnded()
         }
-        await this.adoptOrClose(session, origin)
-        return words.length
-          ? `wallet restored from ${words.length} words`
-          : 'wallet opened'
-      } catch (error) {
-        if (atLaunch) this.failReopen(describe(error))
-        throw error
-      } finally {
-        this.attachEnded()
-      }
-    })
+      }),
+    )
   }
 
   /** `adopt`, closing the session if it fails: left open, it would hold the directory. */
@@ -770,9 +712,9 @@ export class DemoModel {
    * Replaces the open wallet with the one `words` belong to: for a phrase restored by
    * mistake, or a wallet created when an older one was meant. Nothing changes until the phrase
    * parses, differs from this wallet's own, and the device owner confirms, failing closed as the
-   * recovery phrase does. The open wallet is then deleted, as in the earlier example, but only once
-   * the restored one is open: a restore that fails puts it back and reopens it. Resolves whether
-   * the new wallet is open.
+   * recovery phrase does. The open wallet is then kept, for Switch wallet to open again, once the
+   * restored one is open: a restore that fails puts it back and reopens it. Nothing is deleted, so
+   * nothing unfinished is checked first. Resolves whether the new wallet is open.
    */
   async replaceWallet(words: string[]): Promise<boolean> {
     const session = this.session
@@ -798,51 +740,53 @@ export class DemoModel {
 
     return new Promise<boolean>((resolve) => {
       this.attachStarted()
-      this.run('replace', async () => {
-        try {
+      this.run('replace', () =>
+        this.exclusive(async () => {
           try {
-            await this.closeWallet(session)
+            try {
+              await this.closeWallet(session)
+            } catch (error) {
+              // Nothing has moved: the old wallet is reopened where it is, once it is free.
+              await this.reopenInPlace()
+              throw error
+            }
+            let restored: SdkSession | undefined
+            try {
+              const note = await beginReplace()
+              restored = await openSdk({
+                dataDir: await prepareDataDir(),
+                mnemonic: words,
+              })
+              await finishReplace(note)
+            } catch (error) {
+              // Any step: the old wallet comes back as it was, and the reason shows on the Replace
+              // screen.
+              if (restored) await this.release(restored).catch(() => {})
+              if (await this.putBack()) await this.reopenInPlace()
+              throw error
+            }
+            try {
+              await this.adopt(restored, 'restored')
+            } catch (error) {
+              // Done: the old wallet is kept, and only opening the new one failed. The launch
+              // screen shows why, and Try again reopens it.
+              await this.closeWallet(restored).catch(() => {})
+              this.set({ hasSdk: false, replacing: false })
+              this.failReopen(describe(error))
+              resolve(false)
+              return 'wallet replaced, but the new one did not open'
+            }
+            resolve(true)
+            return `wallet replaced from ${words.length} words`
           } catch (error) {
-            // Nothing has moved: the old wallet is reopened where it is, once it is free.
-            await this.reopenInPlace()
-            throw error
-          }
-          let restored: SdkSession | undefined
-          try {
-            await beginReplace()
-            restored = await openSdk({
-              dataDir: await prepareDataDir(),
-              mnemonic: words,
-            })
-            await finishReplace()
-          } catch (error) {
-            // Any step: the old wallet comes back as it was, and the reason shows on the Replace
-            // screen.
-            if (restored) await this.release(restored).catch(() => {})
-            if (await this.putBack()) await this.reopenInPlace()
-            throw error
-          }
-          try {
-            await this.adopt(restored, 'restored')
-          } catch (error) {
-            // Done: the old wallet is gone, and only opening the new one failed. The launch
-            // screen shows why, and Try again reopens it.
-            await this.closeWallet(restored).catch(() => {})
-            this.set({ hasSdk: false, replacing: false })
-            this.failReopen(describe(error))
             resolve(false)
-            return 'wallet replaced, but the new one did not open'
+            throw error
+          } finally {
+            this.attachEnded()
+            this.set({ replacing: false })
           }
-          resolve(true)
-          return `wallet replaced from ${words.length} words`
-        } catch (error) {
-          resolve(false)
-          throw error
-        } finally {
-          this.attachEnded()
-          this.set({ replacing: false })
-        }
-      })
+        }),
+      )
     })
   }
 
@@ -858,55 +802,57 @@ export class DemoModel {
     this.set({ replacing: true })
     return new Promise((resolve) => {
       this.attachStarted()
-      this.run('replace', async () => {
-        try {
+      this.run('replace', () =>
+        this.exclusive(async () => {
           try {
-            await this.closeWallet(session)
-          } catch (error) {
-            await this.reopenInPlace()
-            throw error
-          }
-          let switched: SdkSession | undefined
-          let keptAs: number
-          try {
-            await beginReplace(kept)
-            await moveKeptIn(kept)
-            switched = await this.openDataDir()
-            keptAs = await finishSwitch(kept)
-          } catch (error) {
-            if (switched) await this.release(switched).catch(() => {})
-            if (await this.putBack()) await this.reopenInPlace()
-            throw error
-          }
-          try {
-            await this.adopt(switched, 'reopened')
-          } catch (error) {
-            // Back to the wallet that was open: past Try again, the launch screen could only
-            // offer to restore over this one.
-            await this.closeWallet(switched).catch(() => {})
             try {
-              await this.ensureReleased()
-              await switchStored(keptAs)
-            } catch {
-              if (!(await this.putBack())) {
-                resolve(describe(error))
-                return 'wallet switched, but it did not open'
-              }
+              await this.closeWallet(session)
+            } catch (error) {
+              await this.reopenInPlace()
+              throw error
             }
-            await this.reopenInPlace()
+            let switched: SdkSession | undefined
+            let keptAs: number
+            try {
+              const note = await beginReplace(kept)
+              await moveKeptIn(kept)
+              switched = await this.openDataDir()
+              keptAs = await finishReplace(note)
+            } catch (error) {
+              if (switched) await this.release(switched).catch(() => {})
+              if (await this.putBack()) await this.reopenInPlace()
+              throw error
+            }
+            try {
+              await this.adopt(switched, 'reopened')
+            } catch (error) {
+              // Back to the wallet that was open: past Try again, the launch screen could only
+              // offer to restore over this one.
+              await this.closeWallet(switched).catch(() => {})
+              try {
+                await this.ensureReleased()
+                await switchStored(keptAs)
+              } catch {
+                if (!(await this.putBack())) {
+                  resolve(describe(error))
+                  return 'wallet switched, but it did not open'
+                }
+              }
+              await this.reopenInPlace()
+              resolve(describe(error))
+              return 'wallet switched back, as it did not open'
+            }
+            resolve(undefined)
+            return 'wallet switched'
+          } catch (error) {
             resolve(describe(error))
-            return 'wallet switched back, as it did not open'
+            throw error
+          } finally {
+            this.attachEnded()
+            this.set({ replacing: false })
           }
-          resolve(undefined)
-          return 'wallet switched'
-        } catch (error) {
-          resolve(describe(error))
-          throw error
-        } finally {
-          this.attachEnded()
-          this.set({ replacing: false })
-        }
-      })
+        }),
+      )
     })
   }
 
@@ -915,36 +861,22 @@ export class DemoModel {
     session: SdkSession,
     words: string[],
   ): Promise<string | undefined> {
-    let unread: FederationInfo[]
     try {
       session.Mnemonic.fromWords(words)
       if (session.sdk.exportMnemonic().words().join(' ') === words.join(' '))
         return "That's this wallet's own recovery phrase."
-      const inFlight = await inFlightRefusal(session.sdk)
-      if (inFlight) return inFlight
-      unread = unreadFederations(session.sdk)
     } catch (error) {
       return describe(error)
     }
-    if (unread.length > 0 && !(await confirmUnread(unread)))
-      return 'The wallet stays as it is.'
     const outcome = await authenticateOwner('Replace this wallet')
     if (outcome !== 'ok')
       return outcome === 'unavailable'
         ? 'Set a device passcode to replace the wallet.'
         : `The wallet stays as it is: ${outcome.declined}`
-    // The prompt was up for a while: something may have started in the meantime, a deposit a
-    // watcher found included.
+    // The prompt was up for a while: something may have started in the meantime.
     if (this.session !== session || this.isSending || this.isAttaching)
       return 'Something else started while you confirmed. Try again once it ends.'
-    const confirmed = new Set(unread.map(({ id }) => id))
-    try {
-      if (unreadFederations(session.sdk).some(({ id }) => !confirmed.has(id)))
-        return 'Another federation disconnected while you confirmed. Try again.'
-      return await inFlightRefusal(session.sdk)
-    } catch (error) {
-      return describe(error)
-    }
+    return undefined
   }
 
   /**
@@ -1116,9 +1048,15 @@ export class DemoModel {
     )
   }
 
-  /** Back up and Verify are done for the wallet just created, or the owner put them off. */
-  markBackedUp() {
-    setBackupPending(false)
+  /** Verify is done for the wallet just created: the next launch no longer asks. */
+  async finishBackup() {
+    // A failed write only asks again at the next launch.
+    await setBackupPending(false)
+    this.set({ backedUp: true })
+  }
+
+  /** The owner put the backup off: the wallet opens, and the next launch asks again. */
+  deferBackup() {
     this.set({ backedUp: true })
   }
 

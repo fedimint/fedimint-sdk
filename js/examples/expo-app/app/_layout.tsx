@@ -79,9 +79,10 @@ function LaunchScreen({
                 onPress={restore}
               />
               <Text style={[Typeface.footnote, styles.onDark, styles.hint]}>
-                Restore only if you have its recovery phrase and the invite
-                links of the federations it joined: the phrase brings the wallet
-                back, and joining those federations again recovers their funds.
+                This wallet stays on this device. Restoring needs its recovery
+                phrase and the invite links of the federations it joined:
+                joining them again recovers the ecash it can, not its history or
+                payments still under way.
               </Text>
             </>
           )}
