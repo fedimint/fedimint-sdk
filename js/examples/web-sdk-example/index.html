@@ -3,38 +3,119 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f7f5f0" />
-    <title>Fedimint browser SDK example</title>
+    <meta name="theme-color" content="#f5f5f7" />
+    <title>Fedimint Wallet · Browser SDK example</title>
   </head>
   <body>
-    <main class="card">
-      <p class="eyebrow">Fedimint · Browser SDK</p>
-      <h1>Your first browser wallet</h1>
-      <p class="intro">
-        Connect to a federation with an invite code to see your ecash balance.
-      </p>
+    <main class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#home" aria-label="Fedimint wallet home">
+          <span class="brand-mark" aria-hidden="true">F</span>
+          <span>Fedimint</span>
+        </a>
+        <span class="platform-chip">Browser demo</span>
+      </header>
 
-      <form id="join-form">
+      <section id="home" class="screen-heading">
+        <p class="eyebrow">Your wallet</p>
+        <h1>Home</h1>
+      </section>
+
+      <section class="panel balance-panel" aria-labelledby="balance-title">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">Ecash</p>
+            <h2 id="balance-title">Available balance</h2>
+          </div>
+          <span
+            id="federation-state"
+            class="connection-pill"
+            data-connected="false"
+          >
+            Not connected
+          </span>
+        </div>
+        <div class="balance-row">
+          <p id="balance" class="balance">—</p>
+          <span class="balance-unit">sats</span>
+        </div>
+        <p id="federation-name" class="federation-label">
+          No federation joined
+        </p>
+      </section>
+
+      <section class="panel join-panel" aria-labelledby="join-title">
+        <div class="panel-heading join-heading">
+          <div>
+            <p class="eyebrow">Get started</p>
+            <h2 id="join-title">Join a federation</h2>
+          </div>
+          <span class="step-number" aria-hidden="true">01</span>
+        </div>
+
         <label for="invite-code">Federation invite code</label>
         <textarea
           id="invite-code"
           name="invite-code"
           rows="3"
-          placeholder="fed1…"
+          placeholder="Paste a federation invite code"
           required
           spellcheck="false"
         ></textarea>
-        <button id="join-button" type="submit">Open wallet</button>
-      </form>
-
-      <section class="wallet" aria-live="polite">
-        <p id="status" class="status">Not connected</p>
-        <h2 id="federation-name"></h2>
-        <p id="balance" class="balance"></p>
-        <button id="close-button" class="secondary" type="button" hidden>
-          Close wallet
+        <button
+          id="preview-button"
+          class="button button-secondary"
+          type="button"
+        >
+          Preview invite
         </button>
+
+        <section
+          id="preview-card"
+          class="preview-card"
+          aria-live="polite"
+          hidden
+        >
+          <div class="preview-heading">
+            <span class="preview-icon" aria-hidden="true">F</span>
+            <div>
+              <p class="eyebrow">Federation preview</p>
+              <h3 id="preview-name"></h3>
+            </div>
+          </div>
+          <dl class="details-list">
+            <div>
+              <dt>Network</dt>
+              <dd id="preview-network"></dd>
+            </div>
+            <div>
+              <dt>Guardians</dt>
+              <dd id="preview-guardians"></dd>
+            </div>
+            <div>
+              <dt>Modules</dt>
+              <dd id="preview-modules"></dd>
+            </div>
+          </dl>
+        </section>
+
+        <form id="join-form">
+          <button
+            id="join-button"
+            class="button button-primary"
+            type="submit"
+            disabled
+          >
+            Join federation
+          </button>
+        </form>
       </section>
+
+      <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
+      <button id="close-button" class="close-button" type="button" hidden>
+        Close wallet session
+      </button>
+      <footer>Example app · Wallet data stays in this browser</footer>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

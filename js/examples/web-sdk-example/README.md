@@ -1,7 +1,8 @@
 # Browser SDK example
 
-A small Vite and TypeScript app that opens `@fedimint/web-sdk`, joins a federation, and displays
-its ecash balance and live balance updates.
+A small Vite and TypeScript app that opens `@fedimint/web-sdk`, previews and joins a federation,
+and displays its ecash balance and live balance updates. Its mobile-first layout follows the
+shared demo-wallet design used by the other platform examples.
 
 ## Requirements
 
@@ -27,10 +28,10 @@ pnpm --dir js install
 pnpm --dir js --filter web-sdk-example dev
 ```
 
-Open the local URL Vite prints, paste a federation invite code, and choose **Open wallet**. The
-app stores wallet data in this browser origin under the name `fedimint-browser-example`. Reusing
-the same invite code reconnects to the federation already stored there. Choose **Close wallet**
-when finished to shut down the SDK worker cleanly.
+Open the local URL Vite prints, paste a federation invite code, choose **Preview invite**, then
+choose **Join federation**. The app stores wallet data in this browser origin under the name
+`fedimint-browser-example`. Reusing the same invite code reconnects to the federation already
+stored there. Choose **Close wallet session** when finished to shut down the SDK worker cleanly.
 
 SDK calls are asynchronous because the browser SDK runs in a dedicated worker. The worker and
 WebAssembly module are supplied by `@fedimint/web-sdk` and copied by Vite as part of the app build.
