@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f5f0" />
+    <title>Fedimint browser SDK example</title>
+  </head>
+  <body>
+    <main class="card">
+      <p class="eyebrow">Fedimint · Browser SDK</p>
+      <h1>Your first browser wallet</h1>
+      <p class="intro">
+        Connect to a federation with an invite code to see your ecash balance.
+      </p>
+
+      <form id="join-form">
+        <label for="invite-code">Federation invite code</label>
+        <textarea
+          id="invite-code"
+          name="invite-code"
+          rows="3"
+          placeholder="fed1…"
+          required
+          spellcheck="false"
+        ></textarea>
+        <button id="join-button" type="submit">Open wallet</button>
+      </form>
+
+      <section class="wallet" aria-live="polite">
+        <p id="status" class="status">Not connected</p>
+        <h2 id="federation-name"></h2>
+        <p id="balance" class="balance"></p>
+        <button id="close-button" class="secondary" type="button" hidden>
+          Close wallet
+        </button>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

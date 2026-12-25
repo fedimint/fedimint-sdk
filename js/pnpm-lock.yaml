@@ -201,6 +201,19 @@ importers:
         specifier: ^6.0.3
         version: 6.0.3
 
+  examples/web-sdk-example:
+    dependencies:
+      '@fedimint/web-sdk':
+        specifier: workspace:*
+        version: link:../../web/web-sdk
+    devDependencies:
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vite:
+        specifier: ^7.0.0
+        version: 7.3.6(@types/node@22.19.11)(jiti@2.6.1)(lightningcss@1.31.1)(terser@5.46.0)(yaml@2.8.2)
+
   react-native/react-native:
     dependencies:
       react-native:
