@@ -411,6 +411,37 @@ where
     dbtx.raw_get_bytes(key_bytes).await.map_err(backend_error)
 }
 
+/// Walks raw entries under `prefix`, decoding each key and passing `(key, value_bytes)` to `map`.
+async fn collect_by_prefix<P, Cap, T>(
+    dbtx: &mut DatabaseTransaction<'_, Cap>,
+    prefix: &P,
+    decoders: &ModuleDecoderRegistry,
+    mut map: impl FnMut(<P::Record as DatabaseRecord>::Key, &[u8]) -> Result<T>,
+) -> Result<Vec<T>>
+where
+    P: DatabaseLookup,
+    Cap: Send,
+{
+    let prefix_bytes = DatabaseKeyPrefix::to_bytes(prefix);
+    let mut stream = dbtx
+        .raw_find_by_prefix(&prefix_bytes)
+        .await
+        .map_err(backend_error)?;
+    let mut items = Vec::new();
+    while let Some((key_bytes, value_bytes)) = stream.next().await {
+        let key = <P::Record as DatabaseRecord>::Key::from_bytes(&key_bytes, decoders).map_err(
+            |err| {
+                Error::new(
+                    ErrorCode::Internal,
+                    format!("unreadable key: {}", err.fmt_compact()),
+                )
+            },
+        )?;
+        items.push(map(key, &value_bytes)?);
+    }
+    Ok(items)
+}
+
 /// Reads every key matching `prefix`, reporting a backend or decode failure instead of panicking.
 pub(crate) async fn read_keys_by_prefix<P, Cap>(
     dbtx: &mut DatabaseTransaction<'_, Cap>,
@@ -421,24 +452,36 @@ where
     P: DatabaseLookup,
     Cap: Send,
 {
-    let prefix_bytes = DatabaseKeyPrefix::to_bytes(prefix);
-    let mut stream = dbtx
-        .raw_find_by_prefix(&prefix_bytes)
-        .await
-        .map_err(backend_error)?;
-    let mut keys = Vec::new();
-    while let Some((key_bytes, _)) = stream.next().await {
-        let key = <P::Record as DatabaseRecord>::Key::from_bytes(&key_bytes, decoders).map_err(
-            |err| {
+    collect_by_prefix(dbtx, prefix, decoders, |key, _| Ok(key)).await
+}
+
+/// Reads every key/value entry matching `prefix`, reporting a backend failure as `Storage` and a
+/// decode failure as `Internal` instead of panicking.
+pub(crate) async fn read_entries_by_prefix<P, Cap>(
+    dbtx: &mut DatabaseTransaction<'_, Cap>,
+    prefix: &P,
+    decoders: &ModuleDecoderRegistry,
+) -> Result<
+    Vec<(
+        <P::Record as DatabaseRecord>::Key,
+        <P::Record as DatabaseRecord>::Value,
+    )>,
+>
+where
+    P: DatabaseLookup,
+    Cap: Send,
+{
+    collect_by_prefix(dbtx, prefix, decoders, |key, value_bytes| {
+        let value = <P::Record as DatabaseRecord>::Value::from_bytes(value_bytes, decoders)
+            .map_err(|err| {
                 Error::new(
                     ErrorCode::Internal,
-                    format!("unreadable key: {}", err.fmt_compact()),
+                    format!("unreadable record: {}", err.fmt_compact()),
                 )
-            },
-        )?;
-        keys.push(key);
-    }
-    Ok(keys)
+            })?;
+        Ok((key, value))
+    })
+    .await
 }
 
 /// Writes one record.

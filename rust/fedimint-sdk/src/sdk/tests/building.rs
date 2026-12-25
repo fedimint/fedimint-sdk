@@ -1758,6 +1758,54 @@ async fn forget_closed_corrupted_operation_record_keeps_guards() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn forget_closed_corrupted_operation_record_empty_wallet_returns_internal() {
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    let attempt = fedimint_core::core::OperationId([93u8; 32]);
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::BITCOIN))]),
+    )
+    .await;
+
+    crate::db::write_recovery(&sdk.inner().db, &id, &crate::db::RecoveryRecord { attempt })
+        .await
+        .expect("recovery record written");
+
+    let op_key = DatabaseKeyPrefix::to_bytes(&crate::db::OperationRecordKey(attempt));
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.raw_insert_bytes(&op_key, &[0xff, 0xff])
+        .await
+        .expect("corrupt operation record inserted");
+    crate::db::commit(dbtx).await.expect("committed");
+
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("corrupted operation record on empty wallet must return Internal");
+    assert_eq!(err.code, crate::ErrorCode::Internal);
+    let deposit_err = fed_inner
+        .has_seen_unclaimed_deposit()
+        .await
+        .expect_err("unclaimed deposit scan must also return Internal");
+    assert_eq!(deposit_err.code, crate::ErrorCode::Internal);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Closed)
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn forget_closed_corrupted_recovery_final_state_keeps_guards() {
     use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
 

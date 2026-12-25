@@ -760,20 +760,8 @@ impl FederationInner {
     /// observe the operation, which settles it — and the alternative would mean guessing about
     /// bearer notes that may still be live.
     pub(crate) async fn has_unsettled_ecash_send(&self) -> Result<bool> {
-        use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
-        use futures::StreamExt;
-
-        let db = self.db();
-        let mut dbtx = db.begin_transaction_nc().await;
-        let mut records = dbtx
-            .find_by_prefix(&crate::db::OperationRecordKeyPrefix)
-            .await;
-        while let Some((_, record)) = records.next().await {
-            if record.kind == crate::operation::kinds::ECASH_SEND && record.final_state.is_none() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.has_non_final_operation(crate::operation::kinds::ECASH_SEND)
+            .await
     }
 
     /// Whether this federation has an on-chain deposit that has not yet reached a final state.
@@ -784,22 +772,23 @@ impl FederationInner {
     /// abandon. The caller first runs [`pick_up_deposits`](crate::onchain::pick_up_deposits),
     /// which records the deposits found since the last pass.
     pub(crate) async fn has_seen_unclaimed_deposit(&self) -> Result<bool> {
-        use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
-        use futures::StreamExt;
+        self.has_non_final_operation(crate::operation::kinds::ONCHAIN_RECEIVE)
+            .await
+    }
 
+    /// Returns whether any stored operation record of `kind` still has no `final_state`.
+    async fn has_non_final_operation(&self, kind: &str) -> Result<bool> {
         let db = self.db();
         let mut dbtx = db.begin_transaction_nc().await;
-        let mut records = dbtx
-            .find_by_prefix(&crate::db::OperationRecordKeyPrefix)
-            .await;
-        while let Some((_, record)) = records.next().await {
-            if record.kind == crate::operation::kinds::ONCHAIN_RECEIVE
-                && record.final_state.is_none()
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let records = crate::db::read_entries_by_prefix(
+            &mut dbtx,
+            &crate::db::OperationRecordKeyPrefix,
+            &fedimint_core::module::registry::ModuleDecoderRegistry::default(),
+        )
+        .await?;
+        Ok(records
+            .into_iter()
+            .any(|(_, record)| record.kind == kind && record.final_state.is_none()))
     }
 
     /// Spendable Bitcoin ecash balance read straight from stored client tables without a live client.
