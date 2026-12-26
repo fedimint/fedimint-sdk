@@ -84,7 +84,7 @@ export function BalanceLine({ fed }: { fed: FederationLike | undefined }) {
 ```
 
 ::: info
-The `onError` callback hears about failures to watch, not failures of money. The usual one is `FederationClosed`, after the federation or the SDK closes. Neither `followBalance` nor `useBalance` starts again by itself. After you reopen the federation, start a new watch. For `useBalance`, remount the component with a new React `key`. [Share the session](./session.md) shows how.
+The `onError` callback hears about failures to watch, not failures of money. The usual one is `FederationClosed`, after the federation or the SDK closes. Neither `followBalance` nor `useBalance` starts again by itself. After you reopen the federation, start a new watch. For `useBalance`, pass the reopened handle together with a new `sessionKey`. [Share the session](./session.md#step-03) shows how.
 :::
 
 ::: tip Check
