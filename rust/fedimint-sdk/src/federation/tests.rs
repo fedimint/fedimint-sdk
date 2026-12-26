@@ -927,7 +927,7 @@ async fn a_client_wait_nobody_is_listening_to_gives_the_handle_back() {
     let (_stop, rx) = tokio::sync::watch::channel(false);
 
     {
-        let mut waiting = Box::pin(wait_holding_client(
+        let mut waiting = std::pin::pin!(wait_holding_client(
             handle.clone(),
             told_to_stop(rx),
             a_wait_that_never_ends,
@@ -1321,4 +1321,12 @@ async fn multisig_is_not_offered_without_a_backend() {
     let federation = Federation::new(inner);
     assert!(federation.multisig().is_none());
     assert!(!federation.capabilities().multisig);
+}
+
+#[test]
+fn sum_msats_overflow_returns_internal() {
+    let mut total = u64::MAX - 1;
+    let err =
+        super::sum_msats(&mut total, [2]).expect_err("overflowing u64 msats must return Internal");
+    assert_eq!(err.code, crate::ErrorCode::Internal);
 }
