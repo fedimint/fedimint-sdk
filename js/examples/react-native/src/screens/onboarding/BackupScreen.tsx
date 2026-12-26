@@ -13,11 +13,12 @@ import { Metrics, Palette, Typeface } from '../../theme/tokens'
  */
 export function BackupScreen({
   next,
-  later,
+  later = () => model.deferBackup(),
   step = 'Step 1 of 2',
 }: {
   next: () => void
-  later: () => void
+  /** Defaults to postponing onboarding verification for this launch. */
+  later?: () => void
   /** "Step 1 of 2" during onboarding; `null` when opened from the wallet later. */
   step?: string | null
 }) {
