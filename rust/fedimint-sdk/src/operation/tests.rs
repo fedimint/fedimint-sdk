@@ -1494,7 +1494,7 @@ async fn a_dropped_next_whose_driver_held_the_client_guard_does_not_block_the_cl
     // Drive one `next` until the driver is parked holding the guard, then drop it, the way
     // a `select!` that lost its race would, and leave the subscriber idle.
     {
-        let mut next = Box::pin(updates.next());
+        let mut next = std::pin::pin!(updates.next());
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
         for _ in 0..100 {
             assert!(matches!(next.as_mut().poll(&mut cx), Poll::Pending));
@@ -1608,7 +1608,7 @@ async fn an_idle_subscriber_parked_on_a_client_wait_still_gives_the_handle_back(
     // be beyond reclaiming, and every close from then on would retire the federation and
     // then fail.
     {
-        let mut next = Box::pin(updates.next());
+        let mut next = std::pin::pin!(updates.next());
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
         for _ in 0..100 {
             assert!(matches!(next.as_mut().poll(&mut cx), Poll::Pending));
