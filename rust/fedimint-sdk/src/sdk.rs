@@ -1172,7 +1172,14 @@ impl Sdk {
             //
             // Checking here from the SDK's own operation records ensures that an unsettled send
             // protects its notes from deletion regardless of generation or client state.
-            if federation.has_unsettled_ecash_send().await? {
+            let unsettled_send = self
+                .persist_closed_on_err(
+                    &federation,
+                    client.is_some(),
+                    federation.has_unsettled_ecash_send().await,
+                )
+                .await?;
+            if unsettled_send {
                 self.persist_closed(&federation).await?;
                 return Err(crate::Error::new(
                     crate::ErrorCode::PendingOperations,
@@ -1185,8 +1192,20 @@ impl Sdk {
             // regardless of whether the client happens to be running. A deposit found while
             // nothing was reading the wallet's announcements may have no record yet, so they
             // are read first.
-            crate::onchain::pick_up_deposits(&federation).await?;
-            if federation.has_seen_unclaimed_deposit().await? {
+            self.persist_closed_on_err(
+                &federation,
+                client.is_some(),
+                crate::onchain::pick_up_deposits(&federation).await,
+            )
+            .await?;
+            let unclaimed_deposit = self
+                .persist_closed_on_err(
+                    &federation,
+                    client.is_some(),
+                    federation.has_seen_unclaimed_deposit().await,
+                )
+                .await?;
+            if unclaimed_deposit {
                 self.persist_closed(&federation).await?;
                 return Err(crate::Error::new(
                     crate::ErrorCode::PendingOperations,
@@ -1387,6 +1406,24 @@ impl Sdk {
         federation.set_status(FederationStatus::Closed);
         self.inner.announce(federation);
         Ok(())
+    }
+
+    /// Persists `Closed` when a live client was already stopped and a later guard check errors.
+    async fn persist_closed_on_err<T>(
+        &self,
+        federation: &Arc<FederationInner>,
+        had_client: bool,
+        outcome: Result<T>,
+    ) -> Result<T> {
+        match outcome {
+            Ok(value) => Ok(value),
+            Err(err) => {
+                if had_client {
+                    self.persist_closed(federation).await?;
+                }
+                Err(err)
+            }
+        }
     }
 }
 
