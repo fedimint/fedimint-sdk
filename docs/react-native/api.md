@@ -18,13 +18,13 @@ Many calls in the bindings take a last optional parameter, `asyncOpts_`, for an 
 
 Open the SDK, close it, and follow it with hooks.
 
-| Method                                          | Signature                                                                                                           |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [`openSdk`](./api-session-opensdk.md)           | `openSdk(options: OpenOptions): Promise<SdkSession>`                                                                |
-| [`SdkSession.close`](./api-session-close.md)    | `close(): Promise<void>`                                                                                            |
-| [`useSession`](./api-session-usesession.md)     | `useSession(): SdkSession`                                                                                          |
-| [`useBalance`](./api-session-usebalance.md)     | `useBalance(federation: FederationLike \| undefined, onError?: (err: unknown) => void): Amount \| undefined`        |
-| [`useOperation`](./api-session-useoperation.md) | `useOperation<S>(operation: ObservableOperation<S> \| undefined, onError?: (err: unknown) => void): S \| undefined` |
+| Method                                          | Signature                                                                                                                                 |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| [`openSdk`](./api-session-opensdk.md)           | `openSdk(options: OpenOptions): Promise<SdkSession>`                                                                                      |
+| [`SdkSession.close`](./api-session-close.md)    | `close(): Promise<void>`                                                                                                                  |
+| [`useSession`](./api-session-usesession.md)     | `useSession(): SdkSession`                                                                                                                |
+| [`useBalance`](./api-session-usebalance.md)     | `useBalance(federation: FederationLike \| undefined, onError?: (err: unknown) => void, sessionKey?: unknown): Amount \| undefined`        |
+| [`useOperation`](./api-session-useoperation.md) | `useOperation<S>(operation: ObservableOperation<S> \| undefined, onError?: (err: unknown) => void, sessionKey?: unknown): S \| undefined` |
 
 ## Sdk {#sdk}
 
