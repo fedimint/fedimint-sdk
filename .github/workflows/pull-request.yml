@@ -127,12 +127,12 @@ jobs:
               .github/workflows/pull-request.yml|.github/workflows/verify.yml|.github/actions/*)
                 enable_all
                 ;;
-              js/react-native/react-native/*|js/react-native/react-native-bindings/*|js/examples/react-native/*|js/examples/expo-app/*|scripts/generate-sdk-rn-bindings.sh|scripts/build-sdk-rn-ios.sh|Justfile)
+              docs/react-native/migration.md|js/react-native/react-native/*|js/react-native/react-native-bindings/*|js/examples/react-native/*|js/examples/expo-app/*|scripts/generate-sdk-rn-bindings.sh|scripts/build-sdk-rn-ios.sh|Justfile)
                 react_native=true
                 # The Justfile also holds the web binding recipe.
                 web=true
                 ;;
-              rust/fedimint-sdk/**|scripts/run-sdk-integration-tests.sh|scripts/devimint-shape.sh|scripts/devimint-modules.sh)
+              rust/fedimint-sdk/**|scripts/run-sdk-integration-*.sh|scripts/devimint-shape.sh|scripts/devimint-modules.sh)
                 rust_sdk=true
                 # The web and React Native bindings are generated from the crate; their
                 # freshness checks run in the web test job and the Android job.

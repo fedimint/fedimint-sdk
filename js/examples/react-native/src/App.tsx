@@ -126,7 +126,7 @@ type BackupRoutes = { Backup: undefined; Verify: undefined }
 const Backup = createNativeStackNavigator<BackupRoutes>()
 
 /** Back up, then Verify, straight after a wallet is created and before it is used. */
-function BackupFlow({ done }: { done: () => void }) {
+function BackupFlow() {
   const state = useDemo()
   // Hides the phrase on every way out: finishing, and on Android the back button, which closes
   // the app while the model, and so the words, stay in memory for its next launch.
@@ -135,14 +135,16 @@ function BackupFlow({ done }: { done: () => void }) {
     <Backup.Navigator screenOptions={{ ...stackOptions, title: '' }}>
       <Backup.Screen name="Backup" options={{ headerBackVisible: false }}>
         {({ navigation }) => (
-          <BackupScreen
-            next={() => navigation.navigate('Verify')}
-            later={done}
-          />
+          <BackupScreen next={() => navigation.navigate('Verify')} />
         )}
       </Backup.Screen>
       <Backup.Screen name="Verify">
-        {() => <VerifyScreen words={state.seedWords} finish={done} />}
+        {() => (
+          <VerifyScreen
+            words={state.seedWords}
+            finish={() => model.markBackedUp()}
+          />
+        )}
       </Backup.Screen>
     </Backup.Navigator>
   )
@@ -765,8 +767,13 @@ export default function App() {
 
   let stage: React.ReactNode
   let dark = false
-  if (state.hasSdk && state.walletOrigin === 'created' && !state.backedUp) {
-    stage = <BackupFlow done={() => model.markBackedUp()} />
+  if (
+    state.hasSdk &&
+    state.walletOrigin === 'created' &&
+    !state.backedUp &&
+    !state.backupDeferred
+  ) {
+    stage = <BackupFlow />
   } else if (state.hasSdk) {
     stage = <MainTabs />
   } else if (stuck !== undefined && state.restoringStuck) {

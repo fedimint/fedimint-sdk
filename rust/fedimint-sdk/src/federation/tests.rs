@@ -927,7 +927,7 @@ async fn a_client_wait_nobody_is_listening_to_gives_the_handle_back() {
     let (_stop, rx) = tokio::sync::watch::channel(false);
 
     {
-        let mut waiting = Box::pin(wait_holding_client(
+        let mut waiting = std::pin::pin!(wait_holding_client(
             handle.clone(),
             told_to_stop(rx),
             a_wait_that_never_ends,
