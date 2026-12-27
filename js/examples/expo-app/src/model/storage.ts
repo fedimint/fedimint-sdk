@@ -39,6 +39,9 @@ async function dataDirState(): Promise<DataDirState> {
 /** Wallets kept beside the one in use, each as it was and out of backups, named by when. */
 const keptDir = `${root}/fedimint-kept`
 
+/** Where kept wallet `kept` is. */
+export const keptPath = (kept: number) => `${keptDir}/${kept}`
+
 /** Resolves the name it was kept under. */
 async function keep(dir: string, as = Date.now()): Promise<number> {
   await RNFS.mkdir(keptDir, { NSURLIsExcludedFromBackupKey: true })
@@ -160,9 +163,12 @@ interface ReplaceNote {
 const restoredMarkers: Markers = { created: false, backupPending: false }
 
 /** Moves the open wallet out of `dataDir`, its note written first. */
-export async function beginReplace(switchingTo?: number): Promise<ReplaceNote> {
+export async function beginReplace(
+  switchingTo?: number,
+  keptAs = Date.now(),
+): Promise<ReplaceNote> {
   const note: ReplaceNote = {
-    keptAs: Date.now(),
+    keptAs,
     switchingTo,
     old: await readMarkers(inPlace),
     new:
@@ -203,11 +209,14 @@ export async function moveKeptIn(kept: number): Promise<void> {
 }
 
 /**
- * Switch wallet with neither wallet open: kept wallet `kept` into `dataDir`, the one there kept.
- * Resolves what that was kept as. One cut short is undone by `undoReplace`.
+ * Switch wallet with neither wallet open: kept wallet `kept` into `dataDir`, the one there kept,
+ * as `keptAs` if given. Resolves what that was kept as. One cut short is undone by `undoReplace`.
  */
-export async function switchStored(kept: number): Promise<number> {
-  const note = await beginReplace(kept)
+export async function switchStored(
+  kept: number,
+  keptAs?: number,
+): Promise<number> {
+  const note = await beginReplace(kept, keptAs)
   await moveKeptIn(kept)
   return finishReplace(note)
 }

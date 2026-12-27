@@ -38,6 +38,7 @@ import {
   beginReplace,
   finishReplace,
   hasStoredWallet,
+  keptPath,
   keptWallets,
   moveKeptIn,
   moveLegacyWallet,
@@ -649,9 +650,13 @@ export class DemoModel {
   }
 
   /** `adopt`, closing the session if it fails: left open, it would hold the directory. */
-  private async adoptOrClose(session: SdkSession, origin: WalletOrigin) {
+  private async adoptOrClose(
+    session: SdkSession,
+    origin: WalletOrigin,
+    inUse = false,
+  ) {
     try {
-      await this.adopt(session, origin)
+      await this.adopt(session, origin, inUse)
       this.set({ reopenTries: 0 })
     } catch (error) {
       // Back to where the open started: the launch screen's state and typed words kept.
@@ -668,8 +673,15 @@ export class DemoModel {
     }
   }
 
-  /** Makes an opened session the wallet: its origin, its statuses, and the federation used last. */
-  private async adopt(session: SdkSession, origin: WalletOrigin) {
+  /**
+   * Makes an opened session the wallet: its origin, its statuses, and the federation used last.
+   * `inUse`: the wallet just closed, reopened, whose backup was done or put off already.
+   */
+  private async adopt(
+    session: SdkSession,
+    origin: WalletOrigin,
+    inUse = false,
+  ) {
     // It opened, so no earlier session holds the directory any more.
     this.releaseFailed = false
     this.session = session
@@ -680,7 +692,7 @@ export class DemoModel {
       keptWallets: await keptWallets(),
       backedUp:
         origin === 'reopened'
-          ? !(await backupPending())
+          ? inUse || !(await backupPending())
           : origin === 'restored',
       recoversOnJoin: await recoversOnJoin(origin),
     })
@@ -800,6 +812,7 @@ export class DemoModel {
     if (!session || this.isSending || this.isAttaching || this.state.replacing)
       return 'Something else is running. Try again once it ends.'
     this.set({ replacing: true })
+    const leaving = session.sdk.exportMnemonic().words().join(' ')
     return new Promise((resolve) => {
       this.attachStarted()
       this.run('replace', () =>
@@ -824,14 +837,24 @@ export class DemoModel {
               throw error
             }
             try {
+              // A copy of this wallet used since is ahead of it: this one would reuse its ecash
+              // note numbers and show notes it has spent.
+              const words = switched.sdk.exportMnemonic().words()
+              if (
+                words.join(' ') === leaving ||
+                (await this.keptWith(words, kept)) !== undefined
+              )
+                throw new Error(
+                  'A wallet used since has the same recovery phrase. This older copy could spend ecash twice, so it stays closed.',
+                )
               await this.adopt(switched, 'reopened')
             } catch (error) {
               // Back to the wallet that was open: past Try again, the launch screen could only
-              // offer to restore over this one.
+              // offer to restore over this one. This one keeps its name, and so its age.
               await this.closeWallet(switched).catch(() => {})
               try {
                 await this.ensureReleased()
-                await switchStored(keptAs)
+                await switchStored(keptAs, kept)
               } catch {
                 if (!(await this.putBack())) {
                   resolve(describe(error))
@@ -856,6 +879,32 @@ export class DemoModel {
     })
   }
 
+  /**
+   * The kept wallet `words` belong to, of those kept after `after`. Each is opened without the
+   * phrase: given one, the SDK writes it into a directory with no seed yet, making a copy.
+   */
+  private async keptWith(
+    words: string[],
+    after = 0,
+  ): Promise<number | undefined> {
+    for (const kept of await keptWallets()) {
+      if (kept <= after) continue
+      let probe: SdkSession
+      try {
+        probe = await openSdk({ dataDir: keptPath(kept) })
+      } catch {
+        continue // one that will not open
+      }
+      try {
+        if (probe.sdk.exportMnemonic().words().join(' ') === words.join(' '))
+          return kept
+      } finally {
+        await probe.close().catch(() => {})
+      }
+    }
+    return undefined
+  }
+
   /** Why `words` may not replace the open wallet, or `undefined` once the owner has confirmed. */
   private async replaceRefusal(
     session: SdkSession,
@@ -868,6 +917,9 @@ export class DemoModel {
     } catch (error) {
       return describe(error)
     }
+    // Restored again, it would be a second copy of a kept wallet.
+    if ((await this.exclusive(() => this.keptWith(words))) !== undefined)
+      return 'That wallet is kept on this device. Open it with Switch wallet.'
     const outcome = await authenticateOwner('Replace this wallet')
     if (outcome !== 'ok')
       return outcome === 'unavailable'
@@ -903,7 +955,7 @@ export class DemoModel {
   /** Reopens the wallet in `dataDir`. One that will not open holds the launch screen with why. */
   private async reopenInPlace() {
     try {
-      await this.adoptOrClose(await this.openDataDir(), 'reopened')
+      await this.adoptOrClose(await this.openDataDir(), 'reopened', true)
     } catch (error) {
       this.set({ hasSdk: false, replacing: false })
       this.failReopen(describe(error))

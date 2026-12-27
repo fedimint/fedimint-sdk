@@ -120,7 +120,7 @@ export function RestoreScreen({
             if (stuck) {
               Alert.alert(
                 'Restore over this wallet?',
-                "The wallet that won't open stays on this device, and Switch wallet in the wallet's menu tries it again.",
+                "The wallet that won't open stays on this device. Switch wallet in the wallet's menu tries it again, unless this is its own recovery phrase.",
                 [
                   { text: 'Cancel', style: 'cancel' },
                   {
