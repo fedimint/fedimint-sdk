@@ -23,6 +23,12 @@ const lastFederationFile = `${root}/fedimint-last-federation`
  * relaunch in between still asks for the backup.
  */
 const backupPendingMarker = `${root}/fedimint-backup-pending`
+/**
+ * On a wallet that may be an older copy of one restored since, as one of them would not open to
+ * compare. Opened, it could spend ecash twice: only Switch wallet opens it, once it can compare it
+ * with every kept wallet.
+ */
+const olderCopyMarker = `${root}/fedimint-may-be-older-copy`
 
 /** How `dataDir` reads now: an unreadable wallet must not be taken for an empty one. */
 type DataDirState = 'absent' | 'empty' | 'wallet' | 'unreadable'
@@ -50,7 +56,12 @@ async function keep(dir: string, as = Date.now()): Promise<number> {
 }
 
 /** The markers about the wallet in use that stay with it while it is kept, beside it. */
-const walletMarkers = [createdMarker, lastFederationFile, backupPendingMarker]
+const walletMarkers = [
+  createdMarker,
+  lastFederationFile,
+  backupPendingMarker,
+  olderCopyMarker,
+]
 const keptMarker = (kept: number, marker: string) =>
   `${keptDir}/${kept}-${marker.split('/').pop()}`
 
@@ -69,6 +80,7 @@ interface Markers {
   created: boolean
   backupPending: boolean
   lastFederation?: string
+  mayBeOlderCopy: boolean
 }
 
 async function readMarkers(at: (marker: string) => string): Promise<Markers> {
@@ -79,6 +91,7 @@ async function readMarkers(at: (marker: string) => string): Promise<Markers> {
     created: await RNFS.exists(at(createdMarker)),
     backupPending: await RNFS.exists(at(backupPendingMarker)),
     lastFederation: lastFederation.trim() || undefined,
+    mayBeOlderCopy: await RNFS.exists(at(olderCopyMarker)),
   }
 }
 
@@ -90,6 +103,7 @@ async function writeMarkers(
     [createdMarker, markers.created ? '' : undefined],
     [backupPendingMarker, markers.backupPending ? '' : undefined],
     [lastFederationFile, markers.lastFederation],
+    [olderCopyMarker, markers.mayBeOlderCopy ? '' : undefined],
   ]
   for (const [marker, contents] of files) {
     const path = at(marker)
@@ -157,24 +171,43 @@ interface ReplaceNote {
   old: Markers
   /** The markers for the wallet that replaces it. */
   new: Markers
+  /** For a restore: kept wallets that may be older copies of the restored one, marked once done. */
+  olderCopies?: number[]
 }
 
 /** A restored wallet's: not created here, its phrase known, no federation yet. */
-const restoredMarkers: Markers = { created: false, backupPending: false }
+const restoredMarkers: Markers = {
+  created: false,
+  backupPending: false,
+  mayBeOlderCopy: false,
+}
 
-/** Moves the open wallet out of `dataDir`, its note written first. */
-export async function beginReplace(
-  switchingTo?: number,
+/**
+ * Moves the open wallet out of `dataDir`, its note written first. `switchingTo`: the kept wallet
+ * that replaces it, else a restore; `olderCopies`: kept wallets that may be older copies of the
+ * restored one; `overStuck`: a restore over a wallet that would not open, which is marked too.
+ */
+export async function beginReplace({
+  switchingTo,
   keptAs = Date.now(),
-): Promise<ReplaceNote> {
+  olderCopies = [],
+  overStuck = false,
+}: {
+  switchingTo?: number
+  keptAs?: number
+  olderCopies?: number[]
+  overStuck?: boolean
+} = {}): Promise<ReplaceNote> {
+  const old = await readMarkers(inPlace)
   const note: ReplaceNote = {
     keptAs,
     switchingTo,
-    old: await readMarkers(inPlace),
+    old: { ...old, mayBeOlderCopy: old.mayBeOlderCopy || overStuck },
     new:
       switchingTo === undefined
         ? restoredMarkers
         : await readMarkers((marker) => keptMarker(switchingTo, marker)),
+    olderCopies,
   }
   // Only a wallet from an earlier version of this example: kept, never deleted.
   if (await RNFS.exists(replacedDir)) await keep(replacedDir)
@@ -197,13 +230,15 @@ export async function finishReplace(note: ReplaceNote): Promise<number> {
 async function settle(note: ReplaceNote): Promise<void> {
   await writeMarkers((marker) => keptMarker(note.keptAs, marker), note.old)
   await writeMarkers(inPlace, note.new)
+  for (const kept of note.olderCopies ?? [])
+    await RNFS.writeFile(keptMarker(kept, olderCopyMarker), '')
   if (note.switchingTo !== undefined)
     for (const marker of walletMarkers)
       await RNFS.unlink(keptMarker(note.switchingTo, marker)).catch(() => {})
   await RNFS.unlink(replacingNote)
 }
 
-/** Moves kept wallet `kept` into `dataDir`, after `beginReplace(kept)`. */
+/** Moves kept wallet `kept` into `dataDir`, after `beginReplace({ switchingTo: kept })`. */
 export async function moveKeptIn(kept: number): Promise<void> {
   await RNFS.moveFile(`${keptDir}/${kept}`, dataDir)
 }
@@ -216,7 +251,7 @@ export async function switchStored(
   kept: number,
   keptAs?: number,
 ): Promise<number> {
-  const note = await beginReplace(kept, keptAs)
+  const note = await beginReplace({ switchingTo: kept, keptAs })
   await moveKeptIn(kept)
   return finishReplace(note)
 }
@@ -253,11 +288,12 @@ export async function undoReplace(): Promise<void> {
   // Without the note, the markers in place may be either wallet's. Not created here and not
   // backed up is the safe side: a recovery scan and the phrase shown once more.
   if (!note) {
-    const { lastFederation } = await readMarkers(inPlace)
+    const { lastFederation, mayBeOlderCopy } = await readMarkers(inPlace)
     await writeMarkers(inPlace, {
       created: false,
       backupPending: true,
       lastFederation,
+      mayBeOlderCopy,
     })
   }
   await RNFS.unlink(replacingNote)
@@ -269,7 +305,8 @@ function isMarkers(value: unknown): value is Markers {
     typeof markers?.created === 'boolean' &&
     typeof markers.backupPending === 'boolean' &&
     (markers.lastFederation === undefined ||
-      typeof markers.lastFederation === 'string')
+      typeof markers.lastFederation === 'string') &&
+    typeof markers.mayBeOlderCopy === 'boolean'
   )
 }
 
@@ -280,12 +317,23 @@ async function readNote(): Promise<ReplaceNote | undefined> {
       (note.switchingTo === undefined ||
         typeof note.switchingTo === 'number') &&
       isMarkers(note.old) &&
-      isMarkers(note.new)
+      isMarkers(note.new) &&
+      (note.olderCopies === undefined ||
+        (Array.isArray(note.olderCopies) &&
+          note.olderCopies.every((kept: unknown) => typeof kept === 'number')))
       ? (note as ReplaceNote)
       : undefined
   } catch {
     return undefined
   }
+}
+
+/** The kept wallets marked as possible older copies. */
+export async function olderCopies(): Promise<number[]> {
+  const older: number[] = []
+  for (const kept of await keptWallets())
+    if (await RNFS.exists(keptMarker(kept, olderCopyMarker))) older.push(kept)
+  return older
 }
 
 /**

@@ -181,7 +181,7 @@ export default function RootLayout() {
           openKept={
             state.replaceLeftOver === undefined &&
             state.reopenFailure !== undefined &&
-            state.keptWallets.length > 0
+            state.keptWallets.some((kept) => !state.olderCopies.includes(kept))
               ? openKept
               : undefined
           }
