@@ -110,12 +110,21 @@ export class WorkerSession {
         reject,
         cleanup: () => signal?.removeEventListener('abort', onAbort),
       })
-      this.worker.postMessage({
-        ...head,
-        id,
-        args: walk(args, (v) => this.markerFor(v)),
-        abortable: signal !== undefined,
-      } as Request)
+      try {
+        this.worker.postMessage({
+          ...head,
+          id,
+          args: walk(args, (v) => this.markerFor(v)),
+          abortable: signal !== undefined,
+        } as Request)
+      } catch (error) {
+        // An argument the structured clone cannot copy (a function, say) throws a
+        // DataCloneError here, before the worker has seen the call, so no answer will ever
+        // settle it: forget it now, and stop listening for an abort of it.
+        this.pending.delete(id)
+        signal?.removeEventListener('abort', onAbort)
+        reject(error)
+      }
     })
   }
 

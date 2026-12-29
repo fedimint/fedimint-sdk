@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { WorkerSession } from '../client'
 import { SdkError, SessionClosed, WorkerCrashed } from '../errors'
 import { REF_KEY } from '../protocol'
+import type { Request } from '../protocol'
 import { FakeWorker } from './fake-worker'
 
 describe('WorkerSession', () => {
@@ -143,6 +144,23 @@ describe('WorkerSession', () => {
     p.catch(() => {})
     s.fail(new WorkerCrashed('gone'))
     expect(removed).toHaveBeenCalledTimes(1)
+  })
+  it('forgets a call the worker could not be sent', async () => {
+    const w = new FakeWorker()
+    // A real worker copies each message with the structured clone algorithm, which throws a
+    // DataCloneError for a value it cannot copy, such as a function.
+    w.postMessage = (message: unknown) => {
+      w.sent.push(structuredClone(message) as Request)
+    }
+    const s = new WorkerSession(w)
+    const controller = new AbortController()
+    const removed = vi.spyOn(controller.signal, 'removeEventListener')
+    const p = s.callMethod(1, 'join', [() => {}, { signal: controller.signal }])
+    await expect(p).rejects.toMatchObject({ name: 'DataCloneError' })
+    expect(removed).toHaveBeenCalledTimes(1)
+    // The worker never saw the call, so there is nothing there to abort.
+    controller.abort()
+    expect(w.sent).toHaveLength(0)
   })
   it('a handle is not thenable', async () => {
     const w = new FakeWorker()
