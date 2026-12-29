@@ -270,6 +270,47 @@ impl core::fmt::Display for Notes {
     }
 }
 
+impl Notes {
+    /// The total value the notes declare, or `None` if it does not fit in a
+    /// `u64` of msats.
+    ///
+    /// A token is untrusted input and its denominations are not checked
+    /// against any federation when it is parsed, so the plain sums in
+    /// [`Notes::value`] could overflow on a crafted one.
+    fn checked_value(&self) -> Option<Amount> {
+        let msats = match &self.notes {
+            #[cfg(feature = "v1-modules")]
+            NotesInner::V1(notes) => {
+                notes
+                    .notes()
+                    .iter()
+                    .try_fold(0u64, |total, (tier, notes)| {
+                        total.checked_add(tier.msats.checked_mul(u64::try_from(notes.len()).ok()?)?)
+                    })?
+            }
+            NotesInner::V2 { ecash, .. } => {
+                ecash.notes().iter().try_fold(0u64, |total, note| {
+                    total.checked_add(1u64.checked_shl(u32::from(note.denomination.0))?)
+                })?
+            }
+        };
+        Some(Amount::from_msats(msats))
+    }
+
+    /// Refuses notes whose declared value is not an amount, so that
+    /// [`Notes::value`] and everything downstream of it (the fee quote of a
+    /// receive) only ever see a value that fits.
+    fn with_representable_value(self) -> crate::Result<Self> {
+        if self.checked_value().is_none() {
+            return Err(Error::new(
+                ErrorCode::InvalidInput,
+                "the value of these ecash notes does not fit in an amount",
+            ));
+        }
+        Ok(self)
+    }
+}
+
 impl core::str::FromStr for Notes {
     type Err = crate::Error;
 
@@ -280,9 +321,10 @@ impl core::str::FromStr for Notes {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         #[cfg(feature = "v1-modules")]
         if let Ok(notes) = s.parse::<OOBNotes>() {
-            return Ok(Self {
+            return Self {
                 notes: NotesInner::V1(notes),
-            });
+            }
+            .with_representable_value();
         }
         // Upstream `OOBNotes` drops all whitespace, so a token wrapped by a
         // chat or email client still parses; `decode_prefixed` does not, so
@@ -293,7 +335,7 @@ impl core::str::FromStr for Notes {
             fedimint_core::base32::FEDIMINT_PREFIX,
             &compact,
         ) {
-            return Ok(Self::from_mintv2(ecash));
+            return Self::from_mintv2(ecash).with_representable_value();
         }
         // Without the v1 modules a v1 token is refused here too. A malformed token cannot be told
         // from one without them, so the message names both.

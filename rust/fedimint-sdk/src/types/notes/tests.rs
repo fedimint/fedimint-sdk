@@ -252,3 +252,84 @@ fn mintv2_notes_accessors() {
         federation_id.to_prefix().to_string()
     );
 }
+
+/// A mintv2 note of the given denomination. The signature is the BLS12-381 G1
+/// generator, a valid curve point that no federation signed: parsing does not
+/// check signatures, so a forged note decodes like a real one.
+fn forged_mintv2_note(denomination: u8) -> fedimint_mintv2_client::SpendableNote {
+    use fedimint_core::encoding::Decodable;
+    use fedimint_core::module::registry::ModuleDecoderRegistry;
+    use fedimint_core::secp256k1::{Keypair, SECP256K1};
+
+    const G1_GENERATOR: &str = "97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb";
+    let signature_bytes: Vec<u8> = (0..G1_GENERATOR.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&G1_GENERATOR[i..i + 2], 16).expect("hex"))
+        .collect();
+
+    fedimint_mintv2_client::SpendableNote {
+        denomination: fedimint_mintv2_common::Denomination(denomination),
+        keypair: Keypair::from_seckey_slice(SECP256K1, &[1; 32]).expect("a valid secret key"),
+        signature: Decodable::consensus_decode_whole(
+            &signature_bytes,
+            &ModuleDecoderRegistry::default(),
+        )
+        .expect("the G1 generator decodes as a signature"),
+    }
+}
+
+fn mintv2_token(notes: Vec<fedimint_mintv2_client::SpendableNote>) -> String {
+    fedimint_core::base32::encode_prefixed(
+        fedimint_core::base32::FEDIMINT_PREFIX,
+        &ECash::new(fedimint_core::config::FederationId::dummy(), notes),
+    )
+}
+
+#[test]
+fn a_mintv2_token_whose_value_fits_parses_and_reports_it() {
+    let token = mintv2_token(vec![forged_mintv2_note(10), forged_mintv2_note(3)]);
+    let notes = token.parse::<Notes>().expect("a well-formed mintv2 token");
+    assert_eq!(notes.value(), Amount::from_msats(1_024 + 8));
+}
+
+#[test]
+fn a_mintv2_token_with_a_denomination_past_u64_is_invalid_input() {
+    // 2^64 msat is not an amount, so no federation issues this denomination.
+    // Reading the value of such a token used to overflow the shift.
+    let token = mintv2_token(vec![forged_mintv2_note(64)]);
+    let error = token
+        .parse::<Notes>()
+        .expect_err("a denomination past u64 is rejected");
+    assert_eq!(error.code, crate::ErrorCode::InvalidInput);
+}
+
+#[test]
+fn a_mintv2_token_whose_total_overflows_u64_is_invalid_input() {
+    // Each note fits in a u64 on its own, but their sum does not.
+    let token = mintv2_token(vec![forged_mintv2_note(63), forged_mintv2_note(63)]);
+    let error = token
+        .parse::<Notes>()
+        .expect_err("a total past u64 is rejected");
+    assert_eq!(error.code, crate::ErrorCode::InvalidInput);
+}
+
+#[cfg(feature = "v1-modules")]
+#[test]
+fn a_v1_token_whose_total_overflows_u64_is_invalid_input() {
+    use fedimint_core::TieredMulti;
+
+    // The fixture's one note, placed twice in a tier no federation has, so the
+    // declared total is past u64.
+    let real = TOKEN.parse::<OOBNotes>().expect("a valid ecash token");
+    let (_, note) = real.notes().iter_items().next().expect("one note");
+    let tier = fedimint_core::Amount::from_msats(u64::MAX / 2 + 1);
+    let forged = OOBNotes::new(
+        real.federation_id_prefix(),
+        TieredMulti::new([(tier, vec![*note, *note])].into()),
+    );
+    let error = forged
+        .to_string()
+        .parse::<Notes>()
+        .expect_err("a total past u64 is rejected");
+    assert_eq!(error.code, crate::ErrorCode::InvalidInput);
+}
