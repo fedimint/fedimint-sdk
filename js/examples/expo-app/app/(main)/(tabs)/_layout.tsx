@@ -1,4 +1,11 @@
-import { Platform, PlatformColor } from 'react-native'
+import {
+  ActivityIndicator,
+  Platform,
+  PlatformColor,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native'
 import { Tabs, withLayoutContext } from 'expo-router'
 import {
   createNativeBottomTabNavigator,
@@ -10,7 +17,8 @@ import type {
   TabNavigationState,
 } from '@react-navigation/native'
 import { Icon } from '../../../src/components/Icon'
-import { Palette, Typeface } from '../../../src/theme/tokens'
+import { useDemo } from '../../../src/model/DemoModel'
+import { Metrics, Palette, Typeface } from '../../../src/theme/tokens'
 
 export const unstable_settings = { initialRouteName: 'home' }
 
@@ -43,10 +51,35 @@ const tabs = [
 const shared = { headerShown: false, tabBarActiveTintColor: Palette.primary }
 
 /**
+ * Over the tabs while a switch or a replace runs: the wallet is closed by then, and they would show
+ * it with no federation and no balance.
+ */
+function OpeningWallet() {
+  if (!useDemo().replacing) return null
+  return (
+    <View style={styles.opening} accessibilityViewIsModal>
+      <ActivityIndicator />
+      <Text style={[Typeface.callout, { color: Palette.muted }]}>
+        Opening the wallet…
+      </Text>
+    </View>
+  )
+}
+
+export default function TabsLayout() {
+  return (
+    <View style={{ flex: 1 }}>
+      <WalletTabs />
+      <OpeningWallet />
+    </View>
+  )
+}
+
+/**
  * The design's three tabs. iOS uses the system tab bar: from iOS 26 that is the floating Liquid
  * Glass bar, which a tab bar drawn in JS does not match.
  */
-export default function TabsLayout() {
+function WalletTabs() {
   if (Platform.OS === 'ios') {
     return (
       <NativeTabs
@@ -102,3 +135,13 @@ export default function TabsLayout() {
     </Tabs>
   )
 }
+
+const styles = StyleSheet.create({
+  opening: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Metrics.gap,
+    backgroundColor: Palette.background,
+  },
+})

@@ -90,6 +90,17 @@ export function HomeScreen({
       ? historyFailure
       : refreshFailure
 
+  const switchTo = async (kept: number, usedLast = false) => {
+    const failure = await model.switchWallet(kept, usedLast)
+    if (!failure) return
+    if (!failure.mayOpen)
+      return Alert.alert("Couldn't switch wallet", failure.reason)
+    Alert.alert('Did you use this wallet last?', failure.reason, [
+      { text: 'Open it', onPress: () => switchTo(kept, true) },
+      { text: 'Cancel', style: 'cancel' },
+    ])
+  }
+
   /**
    * Switch wallet: which kept wallet to open, by when it was kept. Android shows three buttons at
    * most, so there, past two, they come one at a time.
@@ -105,9 +116,7 @@ export function HomeScreen({
         ...shown.map((kept) => ({
           text: `Kept ${new Date(kept).toLocaleString()}`,
           onPress: () => {
-            model.switchWallet(kept).then((failure) => {
-              if (failure) Alert.alert("Couldn't switch wallet", failure)
-            })
+            switchTo(kept)
           },
         })),
         ...(paged

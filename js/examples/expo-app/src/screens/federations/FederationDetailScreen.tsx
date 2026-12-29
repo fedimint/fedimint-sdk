@@ -21,7 +21,9 @@ export function FederationDetailScreen({
   showRecovery: () => void
 }) {
   const state = useDemo()
-  const [showingInvite, setShowingInvite] = useState(false)
+  /** The attach the invite code was asked for in: the next federation's stays hidden. */
+  const [inviteShownFor, setInviteShownFor] = useState<number>()
+  const showingInvite = inviteShownFor === state.attachments
   const id = state.federationId
 
   // Only this screen's own Reconnect: not a switch failed on the list.
@@ -149,7 +151,7 @@ export function FederationDetailScreen({
           <Button
             title="Show invite code"
             kind="secondary"
-            onPress={() => setShowingInvite(true)}
+            onPress={() => setInviteShownFor(state.attachments)}
           />
         ))}
     </Screen>

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   ActivityIndicator,
+  Alert,
+  Platform,
   StatusBar,
   StyleSheet,
   Text,
@@ -15,6 +17,14 @@ import { reason } from '../src/model/errors'
 import { stackOptions, theme } from '../src/navigation/options'
 import { Metrics, Palette, Typeface } from '../src/theme/tokens'
 
+function twoWalletsText(same?: boolean): string {
+  if (same)
+    return "Two copies of one wallet are on this device: this version's, and one from the previous version of the app.\n\nChoose the one you used last. The other is kept on this device, out of iCloud backups, but stays closed: an older copy could spend ecash twice."
+  if (same === undefined)
+    return "Two wallets are on this device: this version's, and one from the previous version of the app. They can't be compared, as one won't open now.\n\nIf both have the same recovery phrase, open only the one you used last: an older copy could spend ecash twice. The other is kept on this device, out of iCloud backups."
+  return "Two wallets are on this device: this version's, and one from the previous version of the app.\n\nChoose the one to open. The other is kept on this device, out of iCloud backups, and Switch wallet in the wallet's menu opens it later."
+}
+
 /**
  * Shown while a wallet left by an earlier launch is reopened, so the first frame is not a
  * Welcome screen offering to create a wallet that already exists.
@@ -25,6 +35,8 @@ function LaunchScreen({
   restore,
   openKept,
   choose,
+  sameWallet,
+  previousKept,
 }: {
   failure?: string
   retry: () => void
@@ -33,6 +45,10 @@ function LaunchScreen({
   openKept?: () => void
   /** Set while two wallets wait for the owner to pick one: `legacy` for the previous version's. */
   choose?: (legacy: boolean) => void
+  /** Whether those two are copies of one wallet, if it is known. */
+  sameWallet?: boolean
+  /** Whether a wallet kept earlier is, or may be, a copy of the previous version's. */
+  previousKept?: boolean
 }) {
   return (
     <View style={styles.launch}>
@@ -40,10 +56,9 @@ function LaunchScreen({
       {choose && failure === undefined ? (
         <View style={styles.launchFailure}>
           <Text selectable style={[Typeface.callout, styles.onDark]}>
-            Two wallets are on this device: this version's, and one from the
-            previous version of the app.{'\n\n'}Choose the one to open. The
-            other is kept on this device, out of iCloud backups, and Switch
-            wallet in the wallet's menu opens it later.
+            {twoWalletsText(sameWallet)}
+            {previousKept &&
+              "\n\nA wallet kept on this device earlier has, or may have, the previous version's recovery phrase too: open the previous version's only if you used it after that one."}
           </Text>
           <Button
             title="Open this version's wallet"
@@ -102,6 +117,8 @@ export default function RootLayout() {
   const [reopening, setReopening] = useState<boolean>()
   /** Why the launch stopped before onboarding: a wallet could not be moved into place. */
   const [launchFailure, setLaunchFailure] = useState<string>()
+  /** Whether another wallet is being opened in place of a stuck one: a spinner meanwhile. */
+  const [openingKept, setOpeningKept] = useState(false)
   const attaching = model.isAttaching
 
   const launch = useCallback(() => {
@@ -132,11 +149,33 @@ export default function RootLayout() {
     [launch],
   )
 
-  const openKept = useCallback(() => {
-    model.openKeptWallet().then((switched) => {
+  const openKept = (chosen?: number) => {
+    setOpeningKept(true)
+    model.openKeptWallet(chosen).then(({ switched, ask }) => {
+      setOpeningKept(false)
       if (switched) launch()
+      if (ask) askUsedLast(ask)
     })
-  }, [launch])
+  }
+
+  /** Android shows three buttons at most, so there, past two wallets, they come one at a time. */
+  const askUsedLast = (ask: number[]) => {
+    const paged = Platform.OS === 'android' && ask.length > 2
+    Alert.alert(
+      'Which wallet did you use last?',
+      "These may be older copies of one another, or of the wallet that won't open. Open one only if it's the copy you used last: an older copy could spend ecash twice.",
+      [
+        ...ask.slice(0, paged ? 1 : undefined).map((kept) => ({
+          text: `Kept ${new Date(kept).toLocaleString()}`,
+          onPress: () => openKept(kept),
+        })),
+        ...(paged
+          ? [{ text: 'Older', onPress: () => askUsedLast(ask.slice(1)) }]
+          : []),
+        { text: 'Cancel', style: 'cancel' as const },
+      ],
+    )
+  }
 
   useEffect(() => {
     // On Android the back button remounts the root while the JS runtime and its open wallet
@@ -168,7 +207,7 @@ export default function RootLayout() {
       <StatusBar barStyle={state.hasSdk ? 'dark-content' : 'light-content'} />
       {!restoringStuck && (held || (!state.hasSdk && reopening !== false)) ? (
         <LaunchScreen
-          failure={stuck ?? launchFailure}
+          failure={openingKept ? undefined : (stuck ?? launchFailure)}
           retry={launch}
           // Only over a wallet that will not open, once a Try again has failed too.
           restore={
@@ -181,11 +220,13 @@ export default function RootLayout() {
           openKept={
             state.replaceLeftOver === undefined &&
             state.reopenFailure !== undefined &&
-            state.keptWallets.some((kept) => !state.olderCopies.includes(kept))
-              ? openKept
+            state.keptWallets.length > 0
+              ? () => openKept()
               : undefined
           }
           choose={state.twoWallets ? choose : undefined}
+          sameWallet={state.sameWallet}
+          previousKept={state.previousKept}
         />
       ) : (
         <Stack screenOptions={{ headerShown: false, animation: 'none' }}>

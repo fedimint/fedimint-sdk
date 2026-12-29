@@ -24,9 +24,8 @@ const lastFederationFile = `${root}/fedimint-last-federation`
  */
 const backupPendingMarker = `${root}/fedimint-backup-pending`
 /**
- * On a wallet that may be an older copy of one restored since, as one of them would not open to
- * compare. Opened, it could spend ecash twice: only Switch wallet opens it, once it can compare it
- * with every kept wallet.
+ * On a wallet that may be an older copy of another one here, and could then spend ecash twice: it
+ * opens once compared with every kept wallet, or once the owner says it was used last.
  */
 const olderCopyMarker = `${root}/fedimint-may-be-older-copy`
 
@@ -116,6 +115,22 @@ const inPlace = (marker: string) => marker
 
 /** Where the earlier example kept the wallet on iOS: Documents, which iCloud backs up. */
 const legacyDir = `${RNFS.DocumentDirectoryPath}/fedimint`
+/**
+ * What the previous version's wallet was kept as, until the owner chooses between it and this
+ * version's: a relaunch before that asks again.
+ */
+const choiceFile = `${root}/fedimint-choose-wallet`
+
+async function pendingChoice(): Promise<number | undefined> {
+  const kept = Number(await RNFS.readFile(choiceFile).catch(() => ''))
+  // No longer kept: it was chosen, and the app killed before the file went.
+  return kept && (await RNFS.exists(keptPath(kept))) ? kept : undefined
+}
+
+/** The owner has chosen between the two wallets. */
+export async function walletChosen(): Promise<void> {
+  await RNFS.unlink(choiceFile)
+}
 
 /**
  * Moves a wallet the earlier example left in Documents on iOS to `dataDir`, once, before anything
@@ -125,14 +140,19 @@ const legacyDir = `${RNFS.DocumentDirectoryPath}/fedimint`
  * An empty or absent `dataDir` is filled from the legacy wallet. One that cannot be read is left
  * untouched and the launch stops with its reason: it may be a wallet, locked or damaged, that a
  * move would destroy, so the launch screen offers Try again instead. Beside a wallet already in
- * `dataDir`, the legacy one is kept, still out of backups, and resolves what it was kept as, for
- * the owner to choose between the two.
+ * `dataDir`, the legacy one is kept, still out of backups. Resolves what it was kept as, now or by
+ * an earlier launch, while the owner has yet to choose between the two.
  */
 export async function moveLegacyWallet(): Promise<number | undefined> {
   if (Platform.OS !== 'ios') return undefined
-  if (!(await RNFS.exists(legacyDir))) return undefined
+  if (!(await RNFS.exists(legacyDir))) return pendingChoice()
   const dest = await dataDirState()
-  if (dest === 'wallet') return keep(legacyDir)
+  if (dest === 'wallet') {
+    const as = Date.now()
+    // Before the move, so a kill in between still asks.
+    await RNFS.writeFile(choiceFile, String(as))
+    return keep(legacyDir, as)
+  }
   if (dest === 'unreadable')
     throw new Error('the wallet storage already in place could not be read')
   await RNFS.mkdir(root)
@@ -171,7 +191,7 @@ interface ReplaceNote {
   old: Markers
   /** The markers for the wallet that replaces it. */
   new: Markers
-  /** For a restore: kept wallets that may be older copies of the restored one, marked once done. */
+  /** Kept wallets that may be older copies of the new one, marked once done. */
   olderCopies?: number[]
 }
 
@@ -185,28 +205,32 @@ const restoredMarkers: Markers = {
 /**
  * Moves the open wallet out of `dataDir`, its note written first. `switchingTo`: the kept wallet
  * that replaces it, else a restore; `olderCopies`: kept wallets that may be older copies of the
- * restored one; `overStuck`: a restore over a wallet that would not open, which is marked too.
+ * new one; `markOld`: the wallet moved out may be one too.
  */
 export async function beginReplace({
   switchingTo,
   keptAs = Date.now(),
   olderCopies = [],
-  overStuck = false,
+  markOld = false,
 }: {
   switchingTo?: number
   keptAs?: number
   olderCopies?: number[]
-  overStuck?: boolean
+  markOld?: boolean
 } = {}): Promise<ReplaceNote> {
   const old = await readMarkers(inPlace)
   const note: ReplaceNote = {
     keptAs,
     switchingTo,
-    old: { ...old, mayBeOlderCopy: old.mayBeOlderCopy || overStuck },
+    old: { ...old, mayBeOlderCopy: old.mayBeOlderCopy || markOld },
     new:
       switchingTo === undefined
         ? restoredMarkers
-        : await readMarkers((marker) => keptMarker(switchingTo, marker)),
+        : {
+            ...(await readMarkers((marker) => keptMarker(switchingTo, marker))),
+            // Switched in only once compared with the others, or chosen by the owner.
+            mayBeOlderCopy: false,
+          },
     olderCopies,
   }
   // Only a wallet from an earlier version of this example: kept, never deleted.
@@ -230,8 +254,7 @@ export async function finishReplace(note: ReplaceNote): Promise<number> {
 async function settle(note: ReplaceNote): Promise<void> {
   await writeMarkers((marker) => keptMarker(note.keptAs, marker), note.old)
   await writeMarkers(inPlace, note.new)
-  for (const kept of note.olderCopies ?? [])
-    await RNFS.writeFile(keptMarker(kept, olderCopyMarker), '')
+  for (const kept of note.olderCopies ?? []) await markOlderCopy(kept)
   if (note.switchingTo !== undefined)
     for (const marker of walletMarkers)
       await RNFS.unlink(keptMarker(note.switchingTo, marker)).catch(() => {})
@@ -245,13 +268,14 @@ export async function moveKeptIn(kept: number): Promise<void> {
 
 /**
  * Switch wallet with neither wallet open: kept wallet `kept` into `dataDir`, the one there kept,
- * as `keptAs` if given. Resolves what that was kept as. One cut short is undone by `undoReplace`.
+ * with `beginReplace`'s `options`. Resolves what that was kept as. One cut short is undone by
+ * `undoReplace`.
  */
 export async function switchStored(
   kept: number,
-  keptAs?: number,
+  options: { keptAs?: number; olderCopies?: number[]; markOld?: boolean } = {},
 ): Promise<number> {
-  const note = await beginReplace({ switchingTo: kept, keptAs })
+  const note = await beginReplace({ ...options, switchingTo: kept })
   await moveKeptIn(kept)
   return finishReplace(note)
 }
@@ -328,6 +352,11 @@ async function readNote(): Promise<ReplaceNote | undefined> {
   }
 }
 
+/** Marks kept wallet `kept` as a possible older copy. */
+export async function markOlderCopy(kept: number): Promise<void> {
+  await RNFS.writeFile(keptMarker(kept, olderCopyMarker), '')
+}
+
 /** The kept wallets marked as possible older copies. */
 export async function olderCopies(): Promise<number[]> {
   const older: number[] = []
@@ -345,6 +374,36 @@ export async function olderCopies(): Promise<number[]> {
 export async function hasStoredWallet(): Promise<boolean> {
   const state = await dataDirState()
   return state === 'wallet' || state === 'unreadable'
+}
+
+/**
+ * Written before onboarding restores a phrase and removed once it is open. One cut short can leave
+ * storage with no seed, where the next open would create a wallet nobody was shown the phrase of.
+ */
+const restoringMarker = `${root}/fedimint-restoring`
+
+/** Not over a wallet already stored: `undoRestore` would delete it. */
+export async function beginRestore(): Promise<void> {
+  if (await hasStoredWallet()) return
+  await RNFS.mkdir(root)
+  await RNFS.writeFile(restoringMarker, '')
+  // Any here are an earlier wallet's: iCloud can bring them back to a new phone without it.
+  await writeMarkers(inPlace, restoredMarkers)
+}
+
+export async function restoreInterrupted(): Promise<boolean> {
+  return RNFS.exists(restoringMarker)
+}
+
+/** Throws if the marker stays, as the next launch would then delete the wallet. */
+export async function finishRestore(): Promise<void> {
+  if (await restoreInterrupted()) await RNFS.unlink(restoringMarker)
+}
+
+/** Deletes what a restore cut short left: the phrase recreates it. */
+export async function undoRestore(): Promise<void> {
+  if (await RNFS.exists(dataDir)) await RNFS.unlink(dataDir)
+  await RNFS.unlink(restoringMarker)
 }
 
 export type WalletOrigin = 'created' | 'restored' | 'reopened'

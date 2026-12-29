@@ -36,10 +36,13 @@ import { describe, isAbort, reason, sdkError } from './errors'
 import {
   backupPending,
   beginReplace,
+  beginRestore,
   finishReplace,
+  finishRestore,
   hasStoredWallet,
   keptPath,
   keptWallets,
+  markOlderCopy,
   moveKeptIn,
   moveLegacyWallet,
   olderCopies,
@@ -47,9 +50,12 @@ import {
   readLastFederationId,
   recoversOnJoin,
   replaceInterrupted,
+  restoreInterrupted,
   setBackupPending,
   switchStored,
   undoReplace,
+  undoRestore,
+  walletChosen,
   writeLastFederationId,
   type WalletOrigin,
 } from './storage'
@@ -224,15 +230,14 @@ interface DemoState {
   /** When each wallet kept beside this one was kept, newest first, for Switch wallet. */
   keptWallets: number[]
   /**
-   * The kept wallets that may be older copies of others, as one of them would not open to compare:
-   * the launch screen does not open them.
-   */
-  olderCopies: number[]
-  /**
    * What the previous version's wallet was kept as, when the launch found it beside this one and
    * waits for the owner to choose.
    */
   twoWallets?: number
+  /** Whether those two have the same phrase, so one is an older copy: unknown if one won't open. */
+  sameWallet?: boolean
+  /** Whether a wallet kept earlier has, or may have, the previous version's phrase too. */
+  previousKept?: boolean
   /**
    * Why a replace's old wallet could not be put back. While set, no wallet may be created or
    * restored: the next undo would delete it to put the old one back. Cleared as a launch starts.
@@ -278,7 +283,6 @@ const initialState: DemoState = {
   restoringStuck: false,
   replacing: false,
   keptWallets: [],
-  olderCopies: [],
 }
 
 /** The pull cursor every generated `…Updates` object has. */
@@ -293,6 +297,27 @@ export function free(cursor: object | undefined) {
 
 const olderCopy =
   'A wallet used since has the same recovery phrase. This older copy could spend ecash twice, so it stays closed.'
+
+/** Whether both phrases are known and the same. */
+function samePhrase(a?: string[], b?: string[]): boolean {
+  return a !== undefined && a.join(' ') === b?.join(' ')
+}
+
+/** A kept wallet to switch in with none open, and what to mark as older copies of it. */
+interface StoredSwitch {
+  kept: number
+  olderCopies?: number[]
+  markOld?: boolean
+}
+
+/** Only the owner can tell whether these kept wallets were used last. */
+class MayBeOlderCopy extends Error {
+  constructor(readonly kept: number[]) {
+    super(
+      'Another wallet on this device has, or may have, the same recovery phrase. Open this one only if you used it last: an older copy could spend ecash twice.',
+    )
+  }
+}
 
 // A relaunch ends the process, and its hold with it.
 function stillClosing(): Error {
@@ -470,8 +495,21 @@ export class DemoModel {
     } catch (error) {
       throw new Error(leftOverText(error))
     }
+    await this.dropUnfinishedRestore()
     try {
-      this.set({ twoWallets: await moveLegacyWallet() })
+      const twoWallets = await moveLegacyWallet()
+      let sameWallet: boolean | undefined
+      let previousKept = false
+      if (twoWallets !== undefined) {
+        const stored = await this.storedWords()
+        const previous = await this.keptWords(twoWallets)
+        if (stored && previous) sameWallet = samePhrase(stored, previous)
+        if (previous) {
+          const others = await this.keptWith(previous, twoWallets)
+          previousKept = others.matches.length + others.unopened.length > 0
+        }
+      }
+      this.set({ twoWallets, sameWallet, previousKept })
       await this.showKept()
     } catch (error) {
       throw new Error(
@@ -492,47 +530,122 @@ export class DemoModel {
       return
     }
     this.set({ twoWallets: undefined })
-    if (legacy) await this.switchStored(kept)
+    // A switch that fails leaves the choice pending: the next launch asks again.
+    await this.switchStored(() => this.settleChoice(kept, legacy))
+    await this.exclusive(walletChosen)
   }
 
   /**
-   * Opens the newest kept wallet, but older copies, in place of the stored one that will not open,
-   * which is kept in its turn. Resolves whether it did; the launch then runs again.
+   * What to switch in for the owner's choice, if anything. The wallet left out is marked as an older
+   * copy if it has the same phrase as another one here, or could not be compared. So is a wallet
+   * kept before with the previous version's phrase: which of those was used last is not known.
    */
-  async openKeptWallet(): Promise<boolean> {
+  private async settleChoice(
+    kept: number,
+    legacy: boolean,
+  ): Promise<StoredSwitch | undefined> {
+    const stored = await this.storedWords()
+    const previous = await this.keptWords(kept)
+    const { matches, unopened } = previous
+      ? await this.keptWith(previous, kept)
+      : { matches: [], unopened: [] }
+    // Only while the other choice would go through: refusing both would leave no way on.
+    if (
+      legacy ? stored && !previous : previous && !stored && matches.length === 0
+    )
+      throw new Error(
+        "That wallet won't open now, so the two can't be compared. Try again, or choose the other one.",
+      )
+    const unsure = !stored || !previous || samePhrase(stored, previous)
+    // One kept earlier that will not open could not be compared either.
+    const older = [...unopened, ...matches]
+    if (legacy) return { kept, olderCopies: older, markOld: unsure }
+    if (unsure || older.length > 0) older.push(kept)
+    for (const copy of older) await markOlderCopy(copy)
+    return undefined
+  }
+
+  /**
+   * Opens the newest kept wallet that opens, but older copies, in place of the stored one that will
+   * not, which is kept in its turn. Resolves whether it did; the launch then runs again. If only
+   * the owner can tell which was used last, resolves those to `ask` about, and `chosen` opens one.
+   */
+  async openKeptWallet(
+    chosen?: number,
+  ): Promise<{ switched: boolean; ask?: number[] }> {
     try {
-      const older = await olderCopies()
-      const kept = (await keptWallets()).find((kept) => !older.includes(kept))
-      if (kept === undefined) {
-        await this.showKept()
-        return false
-      }
-      return await this.switchStored(kept, true)
+      const switched = await this.switchStored(async () =>
+        chosen === undefined
+          ? this.keptThatOpens()
+          : // The stored one may be a copy too, and was not used last.
+            { kept: chosen, markOld: true },
+      )
+      return { switched }
     } catch (error) {
+      if (error instanceof MayBeOlderCopy)
+        return { switched: false, ask: error.kept }
       if (this.state.replaceLeftOver === undefined)
-        this.failReopen(
+        await this.failReopen(
           `Couldn't switch to the other wallet: ${describe(error)}`,
         )
-      return false
+      return { switched: false }
     }
   }
 
   /**
-   * Switch wallet with none open, resolving whether it switched: not once a wallet has opened
-   * meanwhile. One that fails is undone at once, so the next launch finds the old wallet in place.
-   * A second call shares the first, which would otherwise switch back. `compare`: refused if a
-   * wallet kept since has its phrase.
+   * The newest kept wallet that opens and is no older copy. Throws `MayBeOlderCopy` with those that
+   * may be, if there is no other: any marked one may be, of the stored wallet that will not open.
    */
-  private switchStored(kept: number, compare = false): Promise<boolean> {
+  private async keptThatOpens(): Promise<StoredSwitch> {
+    const marked = await olderCopies()
+    const unknown: number[] = []
+    for (const kept of await keptWallets()) {
+      const words = await this.keptWords(kept)
+      if (!words) continue
+      const age = await this.ageOf(kept, words, marked)
+      if (age === 'older') continue
+      if (age === 'latest' && !marked.includes(kept)) return { kept }
+      unknown.push(kept)
+    }
+    if (unknown.length > 0) throw new MayBeOlderCopy(unknown)
+    throw new Error('no other wallet on this device can be opened now.')
+  }
+
+  /**
+   * Whether `kept`, with phrase `words`, is an older copy of another kept wallet: one that is behind
+   * reuses the other's ecash note numbers and shows notes it has spent. Of the copies of a phrase,
+   * the one not `marked` was used last; with all marked, or one that will not open, it is unknown.
+   */
+  private async ageOf(
+    kept: number,
+    words: string[],
+    marked: number[],
+  ): Promise<'latest' | 'older' | 'unknown'> {
+    const unsure = marked.includes(kept)
+    const { matches, unopened } = await this.keptWith(words, kept)
+    if (matches.some((m) => !marked.includes(m) && (unsure || m > kept)))
+      return 'older'
+    return unsure && matches.length + unopened.length > 0 ? 'unknown' : 'latest'
+  }
+
+  /**
+   * Switch wallet with none open, to the one `pick` resolves, if any. Resolves whether it switched:
+   * not once a wallet has opened meanwhile. One that fails is undone at once, so the next launch finds
+   * the old wallet in place. A second call shares the first, pick and all, which would otherwise
+   * switch back.
+   */
+  private switchStored(
+    pick: () => Promise<StoredSwitch | undefined>,
+  ): Promise<boolean> {
     this.choosing ??= this.exclusive(async () => {
       if (this.session) return false
-      const words = compare ? await this.keptWords(kept) : undefined
-      if (words && (await this.keptWith(words, kept)).matches.length > 0)
-        throw new Error(olderCopy)
+      const picked = await pick()
+      if (!picked) return false
+      const { kept, ...options } = picked
       try {
         await this.ensureReleased()
         await this.ensureKeptReleased(kept)
-        await switchStored(kept)
+        await switchStored(kept, options)
         return true
       } catch (error) {
         await this.putBack()
@@ -605,9 +718,7 @@ export class DemoModel {
         try {
           await this.adoptOrClose(await this.openDataDir(), 'reopened')
         } catch (error) {
-          this.set({ restoringStuck: false })
-          await this.showKept()
-          this.failReopen(describe(error))
+          await this.failReopen(describe(error))
           return false
         }
         this.set({ restoringStuck: false, reopenFailure: undefined })
@@ -617,7 +728,7 @@ export class DemoModel {
       try {
         const note = await beginReplace({
           olderCopies: older,
-          overStuck: true,
+          markOld: true,
         })
         restored = await openSdk({
           dataDir: await prepareDataDir(),
@@ -633,9 +744,7 @@ export class DemoModel {
         await this.adoptOrClose(restored, 'restored')
       } catch (error) {
         // The old wallet is kept; Try again reopens the restored one.
-        this.set({ restoringStuck: false })
-        await this.showKept()
-        this.failReopen(describe(error))
+        await this.failReopen(describe(error))
         return false
       }
       this.set({ restoringStuck: false, reopenFailure: undefined })
@@ -648,15 +757,22 @@ export class DemoModel {
 
   /** The kept wallets as they are now, for the launch screen and Switch wallet. */
   private async showKept() {
-    this.set({
-      keptWallets: await keptWallets(),
-      olderCopies: await olderCopies(),
-    })
+    this.set({ keptWallets: await keptWallets() })
   }
 
-  /** Holds the launch screen on why the stored wallet did not open, counting the tries. */
-  private failReopen(text: string) {
-    this.set({ reopenFailure: text, reopenTries: this.state.reopenTries + 1 })
+  /**
+   * Holds the launch screen on why the stored wallet did not open, counting the tries. The kept
+   * wallets are read again, as `dropWallet` clears them.
+   */
+  private async failReopen(text: string) {
+    await this.showKept()
+    this.set({
+      hasSdk: false,
+      replacing: false,
+      restoringStuck: false,
+      reopenFailure: text,
+      reopenTries: this.state.reopenTries + 1,
+    })
   }
 
   /** `atLaunch`: reopening the stored wallet, so a failure holds the launch screen. */
@@ -666,6 +782,7 @@ export class DemoModel {
     this.run('wallet', (signal) =>
       this.exclusive(async () => {
         try {
+          await this.dropUnfinishedRestore()
           const words = this.state.restoreWords.split(/\s+/).filter(Boolean)
           // Read before the open, which is what fills an empty directory.
           const origin: WalletOrigin =
@@ -675,12 +792,19 @@ export class DemoModel {
                 ? 'reopened'
                 : 'created'
           if (origin === 'created') await setBackupPending(true)
+          if (origin === 'restored') await beginRestore()
           const session = words.length
             ? await openSdk({
                 dataDir: await prepareDataDir(),
                 mnemonic: words,
               })
             : await this.openDataDir()
+          try {
+            await finishRestore()
+          } catch (error) {
+            await this.release(session).catch(() => {})
+            throw error
+          }
           if (signal.aborted) {
             await this.release(session).catch(() => {})
             return 'superseded by a newer open'
@@ -690,7 +814,7 @@ export class DemoModel {
             ? `wallet restored from ${words.length} words`
             : 'wallet opened'
         } catch (error) {
-          if (atLaunch) this.failReopen(describe(error))
+          if (atLaunch) await this.failReopen(describe(error))
           throw error
         } finally {
           this.attachEnded()
@@ -833,8 +957,7 @@ export class DemoModel {
               // Done: the old wallet is kept, and only opening the new one failed. The launch
               // screen shows why, and Try again reopens it.
               await this.closeWallet(restored).catch(() => {})
-              this.set({ hasSdk: false, replacing: false })
-              this.failReopen(describe(error))
+              await this.failReopen(describe(error))
               resolve(false)
               return 'wallet replaced, but the new one did not open'
             }
@@ -855,12 +978,18 @@ export class DemoModel {
   /**
    * Opens kept wallet `kept` in place of the open one, which is kept in its turn. Nothing is
    * deleted, so nothing unfinished is checked first: it carries on once switched back to. Resolves
-   * why it failed, if it did.
+   * why it failed, if it did, and whether the owner may open it anyway, with `usedLast`.
    */
-  async switchWallet(kept: number): Promise<string | undefined> {
+  async switchWallet(
+    kept: number,
+    usedLast = false,
+  ): Promise<{ reason: string; mayOpen: boolean } | undefined> {
     const session = this.session
     if (!session || this.isSending || this.isAttaching || this.state.replacing)
-      return 'Something else is running. Try again once it ends.'
+      return {
+        reason: 'Something else is running. Try again once it ends.',
+        mayOpen: false,
+      }
     this.set({ replacing: true })
     const leaving = session.sdk.exportMnemonic().words().join(' ')
     return new Promise((resolve) => {
@@ -870,7 +999,7 @@ export class DemoModel {
           try {
             // Before anything closes: a kept wallet still closing is not moved.
             await this.ensureKeptReleased(kept)
-            const mayBeOlder = (await olderCopies()).includes(kept)
+            const marked = await olderCopies()
             try {
               await this.closeWallet(session)
             } catch (error) {
@@ -883,18 +1012,16 @@ export class DemoModel {
               const note = await beginReplace({ switchingTo: kept })
               await moveKeptIn(kept)
               switched = await this.openDataDir()
-              // A copy of this wallet used since is ahead of it: this one would reuse its ecash
-              // note numbers and show notes it has spent. One that may be an older copy is compared
-              // with every kept wallet, and stays closed while one will not open. Checked before the
-              // switch is final, so a refusal, or a kill, is undone from the note.
+              // Checked before the switch is final, so a refusal, or a kill, is undone from the
+              // note.
               const words = switched.sdk.exportMnemonic().words()
-              const others = await this.keptWith(words, mayBeOlder ? 0 : kept)
-              if (words.join(' ') === leaving || others.matches.length > 0)
-                throw new Error(olderCopy)
-              if (mayBeOlder && others.unopened.length > 0)
-                throw new Error(
-                  "This wallet may be an older copy of one that won't open now, and could spend ecash twice, so it stays closed.",
-                )
+              const age =
+                words.join(' ') === leaving
+                  ? 'older'
+                  : await this.ageOf(kept, words, marked)
+              if (age === 'older') throw new Error(olderCopy)
+              if (age === 'unknown' && !usedLast)
+                throw new MayBeOlderCopy([kept])
               keptAs = await finishReplace(note)
             } catch (error) {
               if (switched) await this.release(switched).catch(() => {})
@@ -909,21 +1036,24 @@ export class DemoModel {
               await this.closeWallet(switched).catch(() => {})
               try {
                 await this.ensureReleased()
-                await switchStored(keptAs, kept)
+                await switchStored(keptAs, { keptAs: kept })
               } catch {
                 if (!(await this.putBack())) {
-                  resolve(describe(error))
+                  resolve({ reason: describe(error), mayOpen: false })
                   return 'wallet switched, but it did not open'
                 }
               }
               await this.reopenInPlace()
-              resolve(describe(error))
+              resolve({ reason: describe(error), mayOpen: false })
               return 'wallet switched back, as it did not open'
             }
             resolve(undefined)
             return 'wallet switched'
           } catch (error) {
-            resolve(describe(error))
+            resolve({
+              reason: describe(error),
+              mayOpen: error instanceof MayBeOlderCopy,
+            })
             throw error
           } finally {
             this.attachEnded()
@@ -935,42 +1065,66 @@ export class DemoModel {
   }
 
   /**
-   * Of the kept wallets kept after `after`, but `skip`, those `words` belong to and those that
-   * would not open, each newest first.
+   * Of the kept wallets but `skip`, those `words` belong to and those that would not open, each
+   * newest first.
    */
   private async keptWith(
     words: string[],
-    after = 0,
-    skip: number[] = [],
+    skip?: number,
   ): Promise<{ matches: number[]; unopened: number[] }> {
     const matches: number[] = []
     const unopened: number[] = []
     for (const kept of await keptWallets()) {
-      if (kept <= after || skip.includes(kept)) continue
+      if (kept === skip) continue
       const theirs = await this.keptWords(kept)
       if (theirs === undefined) unopened.push(kept)
-      else if (theirs.join(' ') === words.join(' ')) matches.push(kept)
+      else if (samePhrase(theirs, words)) matches.push(kept)
     }
     return { matches, unopened }
   }
 
   /**
-   * The kept wallet `words` belong to that may open in place of a second copy of it: not an older
-   * copy, nor one kept before a wallet that would not open, which may be a newer copy. Else, for a
-   * restore of `words`, the kept wallets that may be older copies of it.
+   * The kept wallet `words` belong to that may open in place of a second copy of it: the newest, but
+   * not an older copy, nor one kept before a wallet that would not open, which may be a newer copy.
+   * Else, for a restore of `words`, the kept wallets that may be older copies of it. `bySwitch`:
+   * Switch wallet would open it, so a marked one counts too, on the terms `switchWallet` opens it.
    */
   private async keptToOpen(
     words: string[],
+    bySwitch = false,
   ): Promise<{ kept?: number; older: number[] }> {
-    const { matches, unopened } = await this.keptWith(
-      words,
-      0,
-      await olderCopies(),
-    )
+    const marked = await olderCopies()
+    const { matches, unopened } = await this.keptWith(words)
+    const older = [...unopened, ...matches]
     const kept = matches[0]
-    if (kept !== undefined && !unopened.some((other) => other > kept))
-      return { kept, older: [] }
-    return { older: [...unopened, ...matches] }
+    if (kept === undefined) return { older }
+    const opens = marked.includes(kept)
+      ? bySwitch && older.length === 1
+      : !unopened.some((other) => other > kept && !marked.includes(other))
+    return opens ? { kept, older: [] } : { older }
+  }
+
+  /** The stored wallet's phrase, or `undefined` if it will not open. Throws if it is still closing. */
+  private async storedWords(): Promise<string[] | undefined> {
+    let probe: SdkSession
+    try {
+      probe = await this.openDataDir()
+    } catch (error) {
+      if (this.mayBeHeld(error)) throw stillClosing()
+      return undefined
+    }
+    try {
+      return probe.sdk.exportMnemonic().words()
+    } finally {
+      await this.release(probe)
+    }
+  }
+
+  /** Before anything takes what a restore cut short left for a wallet. */
+  private async dropUnfinishedRestore() {
+    if (!(await restoreInterrupted())) return
+    await this.ensureReleased()
+    await undoRestore()
   }
 
   /**
@@ -1039,7 +1193,7 @@ export class DemoModel {
     // Restored again, it would be a second copy of a kept wallet Switch wallet can open.
     let older: number[]
     try {
-      const found = await this.exclusive(() => this.keptToOpen(words))
+      const found = await this.exclusive(() => this.keptToOpen(words, true))
       if (found.kept !== undefined)
         return 'That wallet is kept on this device. Open it with Switch wallet.'
       older = found.older
@@ -1083,8 +1237,7 @@ export class DemoModel {
     try {
       await this.adoptOrClose(await this.openDataDir(), 'reopened', true)
     } catch (error) {
-      this.set({ hasSdk: false, replacing: false })
-      this.failReopen(describe(error))
+      await this.failReopen(describe(error))
     }
   }
 
@@ -1162,8 +1315,14 @@ export class DemoModel {
     this.session = undefined
     this.federation = undefined
     this.lastEcashSend = undefined
-    const { results, failures, working, attachesInFlight, attachments } =
-      this.state
+    const {
+      results,
+      failures,
+      working,
+      attachesInFlight,
+      attachments,
+      ecashNotes,
+    } = this.state
     // `set` merges, and `initialState` leaves the optional fields out: each is cleared by name, or
     // the old wallet's federation, its invite code among them, would outlive it.
     const cleared = Object.fromEntries(
@@ -1181,6 +1340,8 @@ export class DemoModel {
       attachesInFlight,
       // Screens about the federation that was attached see it is gone.
       attachments: attachments + 1,
+      // Not the wallet's: notes pasted and not redeemed may have no other copy.
+      ecashNotes,
       ...keep,
     })
   }
