@@ -1,7 +1,9 @@
 import { Platform } from 'react-native'
 import RNFS from 'react-native-fs'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 
-// Where the wallet lives on the device, and the two small facts kept beside it: whether this
+// Where the wallet lives on the device, and the small facts kept beside it, such as whether this
 // device created the seed, and which federation was attached last.
 
 /**
@@ -28,6 +30,16 @@ const backupPendingMarker = `${root}/fedimint-backup-pending`
  * opens once compared with every kept wallet, or once the owner says it was used last.
  */
 const olderCopyMarker = `${root}/fedimint-may-be-older-copy`
+/**
+ * A hash of the wallet's phrase, to compare wallets without opening them: an open resumes unfinished
+ * payments, which an older copy must not do.
+ */
+const phraseFile = `${root}/fedimint-phrase-id`
+
+/** Not reversible: a phrase is too random to guess. */
+export function phraseId(words: string[]): string {
+  return bytesToHex(sha256(utf8ToBytes(words.join(' '))))
+}
 
 /** How `dataDir` reads now: an unreadable wallet must not be taken for an empty one. */
 type DataDirState = 'absent' | 'empty' | 'wallet' | 'unreadable'
@@ -60,6 +72,7 @@ const walletMarkers = [
   lastFederationFile,
   backupPendingMarker,
   olderCopyMarker,
+  phraseFile,
 ]
 const keptMarker = (kept: number, marker: string) =>
   `${keptDir}/${kept}-${marker.split('/').pop()}`
@@ -80,6 +93,13 @@ interface Markers {
   backupPending: boolean
   lastFederation?: string
   mayBeOlderCopy: boolean
+  phraseId?: string
+}
+
+/** One cut short by a kill reads as none. */
+async function readPhraseId(path: string): Promise<string | undefined> {
+  const id = await RNFS.readFile(path).catch(() => '')
+  return /^[0-9a-f]{64}$/.test(id) ? id : undefined
 }
 
 async function readMarkers(at: (marker: string) => string): Promise<Markers> {
@@ -91,6 +111,7 @@ async function readMarkers(at: (marker: string) => string): Promise<Markers> {
     backupPending: await RNFS.exists(at(backupPendingMarker)),
     lastFederation: lastFederation.trim() || undefined,
     mayBeOlderCopy: await RNFS.exists(at(olderCopyMarker)),
+    phraseId: await readPhraseId(at(phraseFile)),
   }
 }
 
@@ -103,6 +124,7 @@ async function writeMarkers(
     [backupPendingMarker, markers.backupPending ? '' : undefined],
     [lastFederationFile, markers.lastFederation],
     [olderCopyMarker, markers.mayBeOlderCopy ? '' : undefined],
+    [phraseFile, markers.phraseId],
   ]
   for (const [marker, contents] of files) {
     const path = at(marker)
@@ -156,6 +178,7 @@ export async function moveLegacyWallet(): Promise<number | undefined> {
   if (dest === 'unreadable')
     throw new Error('the wallet storage already in place could not be read')
   await RNFS.mkdir(root)
+  await forgetStoredPhrase()
   if (dest === 'empty') await RNFS.unlink(dataDir)
   await RNFS.moveFile(legacyDir, dataDir)
   return undefined
@@ -330,7 +353,8 @@ function isMarkers(value: unknown): value is Markers {
     typeof markers.backupPending === 'boolean' &&
     (markers.lastFederation === undefined ||
       typeof markers.lastFederation === 'string') &&
-    typeof markers.mayBeOlderCopy === 'boolean'
+    typeof markers.mayBeOlderCopy === 'boolean' &&
+    (markers.phraseId === undefined || typeof markers.phraseId === 'string')
   )
 }
 
@@ -350,6 +374,26 @@ async function readNote(): Promise<ReplaceNote | undefined> {
   } catch {
     return undefined
   }
+}
+
+const phrasePath = (kept?: number) =>
+  kept === undefined ? phraseFile : keptMarker(kept, phraseFile)
+
+/** The phrase hash of the wallet in `dataDir`, or of kept wallet `kept`, if one was saved. */
+export async function savedPhraseId(
+  kept?: number,
+): Promise<string | undefined> {
+  return readPhraseId(phrasePath(kept))
+}
+
+/** Not saved is safe: the wallet is opened to compare it. */
+export async function savePhraseId(id: string, kept?: number): Promise<void> {
+  await RNFS.writeFile(phrasePath(kept), id).catch(() => {})
+}
+
+/** Before a new wallet takes `dataDir`: a hash there is an earlier wallet's. */
+export async function forgetStoredPhrase(): Promise<void> {
+  if (await RNFS.exists(phraseFile)) await RNFS.unlink(phraseFile)
 }
 
 /** Marks kept wallet `kept` as a possible older copy. */
