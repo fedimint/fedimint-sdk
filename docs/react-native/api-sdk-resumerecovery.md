@@ -21,7 +21,7 @@ Continues the recovery of a `federation`.
 
 **Returns.** `RecoveryHandle`. A handle to the `federation` and its recovery operation.
 
-**Throws.** [`InvalidInput`](./errors.md#code-invalidinput), [`FederationClosed`](./errors.md#code-federationclosed), [`Storage`](./errors.md#code-storage). InvalidInput means the wallet joined this federation with join, so no recovery record exists. FederationClosed means the id names no open federation, or the SDK is shut down. Not verified: more codes can exist past these three.
+**Throws.** [`InvalidInput`](./errors.md#code-invalidinput), [`FederationClosed`](./errors.md#code-federationclosed), [`Storage`](./errors.md#code-storage), [`StorageCorrupt`](./errors.md#code-storagecorrupt). InvalidInput means the wallet joined this federation with join, so no recovery record exists. FederationClosed means the id names no open federation, or the SDK is shut down. Not verified: more codes can exist past these four.
 
 **Example**
 {#example}

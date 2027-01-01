@@ -699,7 +699,9 @@ impl Sdk {
     /// [`FederationUnreachable`](crate::ErrorCode::FederationUnreachable)
     /// and [`Timeout`](crate::ErrorCode::Timeout) when the guardians cannot
     /// be reached in time, [`Storage`](crate::ErrorCode::Storage) if the
-    /// federation's local state cannot be read, and
+    /// storage backend fails,
+    /// [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) if the
+    /// federation's stored state cannot be decoded, and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) if the
     /// whole instance has been shut down.
     pub async fn reopen_federation(&self, id: &FederationId) -> Result<Federation> {
@@ -1534,6 +1536,8 @@ impl SdkBuilder {
     /// [`Entropy`](crate::ErrorCode::Entropy) if a fresh seed had to be
     /// generated and the platform's secure random source failed,
     /// [`Storage`](crate::ErrorCode::Storage) for a root-storage failure,
+    /// [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) if a stored
+    /// federation key or record cannot be decoded,
     /// and [`StorageOrphaned`](crate::ErrorCode::StorageOrphaned), with
     /// [`ErrorDetails::StorageOrphaned`](crate::ErrorDetails::StorageOrphaned),
     /// for the orphaned and unreadable-seed cases in step 2.
@@ -1710,8 +1714,10 @@ pub enum FederationStatus {
         /// most often),
         /// [`FederationUnreachable`](crate::ErrorCode::FederationUnreachable)
         /// or [`Timeout`](crate::ErrorCode::Timeout) when no guardian
-        /// answered in time, and [`Storage`](crate::ErrorCode::Storage)
-        /// when the federation's local state could not be read. A reopen
+        /// answered in time, [`Storage`](crate::ErrorCode::Storage) when the
+        /// storage backend fails, and
+        /// [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) when the
+        /// federation's stored state cannot be decoded. A reopen
         /// that fails for any other reason surfaces as
         /// [`Internal`](crate::ErrorCode::Internal).
         ///
@@ -2444,8 +2450,9 @@ fn multisig_backend_of(
 
 /// The code for a client that could not be opened, joined or recovered.
 ///
-/// A failure of the stored state, its migration or its decoding is a storage fault, as is a
-/// database that is missing, already in use for another join, or keyed to another secret. A
+/// An undecodable stored config is `StorageCorrupt`. Other failures of the stored state or its
+/// migration are `Storage`, as is a database that is missing, already in use for another join, or
+/// keyed to another secret. A
 /// federation request that failed while the client was being built is the federation being
 /// unreachable. Any other module failure, a client that was already stopped, and any cause this
 /// build does not recognise are `Internal`: none of them is something the storage backend did.
@@ -2460,9 +2467,9 @@ fn build_error_code(err: &ClientBuildError) -> crate::ErrorCode {
         ClientBuildError::DatabaseNotInitialized
         | ClientBuildError::DatabaseAlreadyInitialized
         | ClientBuildError::SecretMismatch
-        | ClientBuildError::ConfigDecode(_)
         | ClientBuildError::Migration(_)
         | ClientBuildError::Database(_) => crate::ErrorCode::Storage,
+        ClientBuildError::ConfigDecode(_) => crate::ErrorCode::StorageCorrupt,
         ClientBuildError::ConfigDownload(_) => crate::ErrorCode::FederationUnreachable,
         ClientBuildError::ModuleInit { source, .. }
         | ClientBuildError::ModuleRecoveryPrepare { source, .. }

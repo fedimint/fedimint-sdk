@@ -405,10 +405,15 @@ impl Sdk {
     /// closed federation back, recovery record and all, and this call then works on it:
     /// re-joining is neither needed nor accepted.
     ///
-    /// [`Storage`](crate::ErrorCode::Storage) if the attempt cannot be recorded durably or the
-    /// client cannot be reopened over the federation's local state, which is all a new attempt
-    /// needs: no guardian is contacted to start one. This does not release the lock or unwind
-    /// the recovery record. An error raised while retrying a *stopped* attempt on an open
+    /// [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) if the stored recovery record cannot
+    /// be decoded, or if the client configuration cannot be decoded when reopening a stopped
+    /// attempt.
+    ///
+    /// [`Storage`](crate::ErrorCode::Storage) if the storage backend fails, the attempt cannot be
+    /// recorded durably, or the client cannot be reopened over the federation's local state for
+    /// another storage fault (no guardian is contacted to start one; not every reopen failure is
+    /// `Storage`). This does not release the lock or unwind the recovery record. An error raised
+    /// while retrying a *stopped* attempt on an open
     /// federation can leave the federation with no live handle, in which case it transitions
     /// to [`Quarantined`](crate::FederationStatus::Quarantined) carrying the error as its
     /// diagnostic, this call reports
@@ -536,8 +541,9 @@ impl Sdk {
     ///
     /// # Errors
     ///
-    /// [`Storage`](crate::ErrorCode::Storage) if the recovery record cannot
-    /// be read, and
+    /// [`Storage`](crate::ErrorCode::Storage) if the storage backend fails,
+    /// [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) if the stored
+    /// recovery record cannot be decoded, and
     /// [`FederationClosed`](crate::ErrorCode::FederationClosed) when the id
     /// names no open federation or the instance has been shut down. A
     /// federation that has no recovery is `Ok(None)`, never an error, that

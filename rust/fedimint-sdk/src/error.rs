@@ -1432,13 +1432,28 @@ pub enum ErrorCode {
     ///
     /// It does **not** cover a store whose contents are wrong. Storage that
     /// holds state but no usable seed is [`StorageOrphaned`], which is
-    /// permanent and needs a human;
-    /// [`SeedMismatch`](ErrorCode::SeedMismatch) and
+    /// permanent and needs a human; stored bytes that cannot be decoded by this
+    /// build are [`StorageCorrupt`](ErrorCode::StorageCorrupt), which is also
+    /// permanent; [`SeedMismatch`](ErrorCode::SeedMismatch) and
     /// [`StorageInUse`](ErrorCode::StorageInUse) are the other two conditions
     /// that are about the store rather than the backend.
     ///
     /// [`StorageOrphaned`]: ErrorCode::StorageOrphaned
     Storage,
+    /// Stored local data exists and was read in full, but could not be decoded
+    /// by this build (either corrupted bytes or an encoding written by a newer
+    /// or incompatible schema).
+    ///
+    /// **Permanent, not transient**, unlike [`Storage`](ErrorCode::Storage):
+    /// retrying will fail the same way on every attempt.
+    ///
+    /// **What a caller can do.** Do not retry and do not repair or delete the
+    /// storage automatically. Deleting the location destroys any funds whose
+    /// only backup is the seed stored in it. Report the error and recommend
+    /// updating the SDK or app first, since a newer build may read a format
+    /// this one cannot; if recovery is needed, restore from the seed phrase
+    /// into a fresh location rather than overwriting this one.
+    StorageCorrupt,
     /// An internal error that does not fit any other category. Its presence
     /// generally indicates a bug; `message` carries what diagnostic detail
     /// is available.
