@@ -1,0 +1,27 @@
+name: Pull Request on label
+
+# Adding the `ci-ios` or `ci-web` label to a pull request starts what the label asks for
+# straight away rather than at the next push. From then on pull-request.yml sees the label on
+# every push by itself; this workflow only covers the moment it is added.
+#
+# A workflow of its own rather than a `labeled` trigger on pull-request.yml. There, every label
+# started another "Pull Request" run on the same commit, one that skipped Verify. When such a
+# run was the newest, branch protection waited for the Verify checks forever: the pull request
+# stayed blocked with every check green. Dependabot labels its pull requests as it opens them,
+# so its pull requests were the ones that got stuck.
+#
+# Called from here, the jobs report under this workflow's job name, which nothing requires.
+
+on:
+  pull_request:
+    types: [labeled]
+
+# No `permissions:` block, as in pull-request.yml: the Lint job of verify.yml asks for
+# `contents: write`, and a called workflow cannot hold more than its caller grants.
+
+jobs:
+  checks:
+    name: 'Checks on label'
+    if: github.event.label.name == 'ci-ios' || github.event.label.name == 'ci-web'
+    uses: ./.github/workflows/pull-request.yml
+    secrets: inherit

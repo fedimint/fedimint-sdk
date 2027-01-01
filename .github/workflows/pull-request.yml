@@ -1,9 +1,12 @@
 name: Pull Request
 on:
   pull_request:
-    # `labeled` lets the ci-ios label start the otherwise gated iOS build, and the ci-web
-    # label the whole of Verify, browser tests included.
-    types: [opened, reopened, synchronize, ready_for_review, labeled]
+    # Not `labeled`: a run that a label starts skips Verify, and when it is the newest run on
+    # the commit, branch protection waits for the Verify checks forever. The `ci-ios` and
+    # `ci-web` labels have a workflow of their own, pull-request-label.yml.
+    types: [opened, reopened, synchronize, ready_for_review]
+  # For pull-request-label.yml. The jobs then see its event, a `labeled` one.
+  workflow_call:
   push:
     branches: [main]
   workflow_dispatch:
@@ -18,8 +21,8 @@ on:
     types: [checks_requested]
 
 concurrency:
-  # Label events only need to consider the gated lanes. Give each one its own group so
-  # ordinary label churn cannot cancel a full verification run.
+  # A call from pull-request-label.yml gets a group of its own, so that two labels added
+  # together do not cancel each other's run.
   group: ${{ github.workflow }}-${{ github.event.action == 'labeled' && github.run_id || github.head_ref || github.run_id }}
   cancel-in-progress: true
 
