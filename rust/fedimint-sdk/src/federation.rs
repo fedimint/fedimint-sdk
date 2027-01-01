@@ -760,20 +760,8 @@ impl FederationInner {
     /// observe the operation, which settles it — and the alternative would mean guessing about
     /// bearer notes that may still be live.
     pub(crate) async fn has_unsettled_ecash_send(&self) -> Result<bool> {
-        use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
-        use futures::StreamExt;
-
-        let db = self.db();
-        let mut dbtx = db.begin_transaction_nc().await;
-        let mut records = dbtx
-            .find_by_prefix(&crate::db::OperationRecordKeyPrefix)
-            .await;
-        while let Some((_, record)) = records.next().await {
-            if record.kind == crate::operation::kinds::ECASH_SEND && record.final_state.is_none() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.has_non_final_operation(crate::operation::kinds::ECASH_SEND)
+            .await
     }
 
     /// Whether this federation has an on-chain deposit that has not yet reached a final state.
@@ -784,18 +772,168 @@ impl FederationInner {
     /// abandon. The caller first runs [`pick_up_deposits`](crate::onchain::pick_up_deposits),
     /// which records the deposits found since the last pass.
     pub(crate) async fn has_seen_unclaimed_deposit(&self) -> Result<bool> {
-        use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
-        use futures::StreamExt;
+        self.has_non_final_operation(crate::operation::kinds::ONCHAIN_RECEIVE)
+            .await
+    }
+
+    /// Returns whether any stored operation record of `kind` still has no `final_state`.
+    async fn has_non_final_operation(&self, kind: &str) -> Result<bool> {
+        let db = self.db();
+        let mut dbtx = db.begin_transaction_nc().await;
+        let records = crate::db::read_entries_by_prefix(
+            &mut dbtx,
+            &crate::db::OperationRecordKeyPrefix,
+            &fedimint_core::module::registry::ModuleDecoderRegistry::default(),
+        )
+        .await?;
+        Ok(records
+            .into_iter()
+            .any(|(_, record)| record.kind == kind && record.final_state.is_none()))
+    }
+
+    /// Spendable Bitcoin ecash balance read straight from stored client tables without a live client.
+    ///
+    /// Used by the erase guard when `quiesce()` returns `None` (already closed, quarantined, or
+    /// retried after an earlier phase-2 refusal). Reads storage directly so closed or offline
+    /// empty federations can still be forgotten without contacting guardians.
+    pub(crate) async fn stored_bitcoin_balance(
+        &self,
+        module_inits: &fedimint_client::module_init::ClientModuleInitRegistry,
+    ) -> Result<Amount> {
+        let db = self.db();
+        let mut dbtx = db.begin_transaction_nc().await;
+        let Some(config) = read_client_config(&mut dbtx).await? else {
+            // Client storage was never initialized (for example an interrupted `Joining`
+            // record or a test fixture with no client database), so no notes can exist.
+            return Ok(Amount::from_msats(0));
+        };
+        drop(dbtx);
+
+        let decoders = crate::modules::decoders(module_inits, &config);
+        let mut total_msats: u64 = 0;
+
+        // A stored row whose `generation` is missing or mismatched bypasses the `forget_federation`
+        // preflight check; refuse before decoding any module config rather than returning
+        // `Internal` on an unreadable v2 module ahead of a v1 module.
+        #[cfg(not(feature = "v1-modules"))]
+        if config
+            .modules
+            .values()
+            .any(|module| crate::modules::generation_of(module.kind().as_str()) == Some(1))
+        {
+            return Err(crate::modules::no_v1_modules());
+        }
+
+        // Built-in ecash in this SDK is held solely by the v1 `"mint"` module (always Bitcoin)
+        // or v2 `"mintv2"` modules whose `amount_unit` is Bitcoin.
+        for (&module_id, module_cfg) in &config.modules {
+            let kind = module_cfg.kind().as_str();
+            if kind == "mintv2" {
+                let redecoded = module_cfg.clone().redecode_raw(&decoders).map_err(|err| {
+                    crate::Error::new(
+                        crate::ErrorCode::Internal,
+                        format!("unreadable mintv2 configuration: {}", err.fmt_compact()),
+                    )
+                })?;
+                let mint_cfg = redecoded
+                    .cast::<fedimint_mintv2_common::config::MintClientConfig>()
+                    .map_err(|err| {
+                        crate::Error::new(
+                            crate::ErrorCode::Internal,
+                            format!("unreadable mintv2 configuration: {}", err.fmt_compact()),
+                        )
+                    })?;
+                if mint_cfg.amount_unit != AmountUnit::BITCOIN {
+                    continue;
+                }
+            } else if cfg!(feature = "v1-modules") && kind == "mint" {
+                // handled below
+            } else {
+                continue;
+            }
+
+            let (module_db, _) = db.with_prefix_module_id(module_id);
+            let mut module_dbtx = module_db.begin_transaction_nc().await;
+            #[cfg(feature = "v1-modules")]
+            if kind == "mint" {
+                let keys = crate::db::read_keys_by_prefix(
+                    &mut module_dbtx,
+                    &fedimint_mint_client::client_db::NoteKeyPrefix,
+                    &decoders,
+                )
+                .await?;
+                sum_msats(&mut total_msats, keys.into_iter().map(|k| k.amount.msats))?;
+                continue;
+            }
+            let keys = crate::db::read_keys_by_prefix(
+                &mut module_dbtx,
+                &fedimint_mintv2_client::client_db::SpendableNotePrefix,
+                &decoders,
+            )
+            .await?;
+            sum_msats(
+                &mut total_msats,
+                keys.into_iter().map(|k| k.0.amount().msats),
+            )?;
+        }
+        Ok(Amount::from_msats(total_msats))
+    }
+
+    /// Whether stored client state machines still belong to an operation in the client's log.
+    ///
+    /// Mirrors `Client::get_active_operations` without requiring a live `Client` handle, so an
+    /// already-quiesced federation still blocks erase while operations are in flight.
+    pub(crate) async fn has_active_operations_in_db(
+        &self,
+        module_inits: &fedimint_client::module_init::ClientModuleInitRegistry,
+    ) -> Result<bool> {
+        use std::collections::HashSet;
+
+        use fedimint_client_module::transaction::TRANSACTION_SUBMISSION_MODULE_INSTANCE;
+        use fedimint_core::db::DatabaseKeyPrefix;
 
         let db = self.db();
         let mut dbtx = db.begin_transaction_nc().await;
-        let mut records = dbtx
-            .find_by_prefix(&crate::db::OperationRecordKeyPrefix)
-            .await;
-        while let Some((_, record)) = records.next().await {
-            if record.kind == crate::operation::kinds::ONCHAIN_RECEIVE
-                && record.final_state.is_none()
-            {
+        let Some(config) = read_client_config(&mut dbtx).await? else {
+            return Ok(false);
+        };
+
+        // A stored row whose `generation` is missing or mismatched bypasses the `forget_federation`
+        // preflight check; refuse rather than silently ignoring active V1 operations whose module
+        // inits are absent in a build without `v1-modules`.
+        #[cfg(not(feature = "v1-modules"))]
+        if config
+            .modules
+            .values()
+            .any(|module| crate::modules::generation_of(module.kind().as_str()) == Some(1))
+        {
+            return Err(crate::modules::no_v1_modules());
+        }
+
+        let decoders = crate::modules::decoders(module_inits, &config);
+        let active_states = crate::db::read_keys_by_prefix(
+            &mut dbtx,
+            &fedimint_client::sm::executor::ActiveStateKeyPrefixBytes,
+            &decoders,
+        )
+        .await?;
+        let candidate_ops: HashSet<fedimint_core::core::OperationId> = active_states
+            .into_iter()
+            .filter_map(|state| {
+                let known_owner = state.module_instance_id
+                    == TRANSACTION_SUBMISSION_MODULE_INSTANCE
+                    || config
+                        .modules
+                        .get(&state.module_instance_id)
+                        .is_some_and(|module| module_inits.get(module.kind()).is_some());
+                known_owner.then_some(state.operation_id)
+            })
+            .collect();
+
+        for operation_id in candidate_ops {
+            let log_key =
+                DatabaseKeyPrefix::to_bytes(&fedimint_client::db::OperationLogKey { operation_id });
+            if crate::db::read_raw(&mut dbtx, &log_key).await?.is_some() {
                 return Ok(true);
             }
         }
@@ -1908,6 +2046,33 @@ pub(crate) async fn balance_of(client: &Client, status: FederationStatus) -> Res
         }
     };
     Ok(Amount::from_msats(balance.msats))
+}
+
+/// Reads the client config, mapping decode errors to `ErrorCode::Internal` while keeping backend
+/// I/O failures as `ErrorCode::Storage`.
+async fn read_client_config<Cap: Send>(
+    dbtx: &mut fedimint_core::db::DatabaseTransaction<'_, Cap>,
+) -> Result<Option<fedimint_core::config::ClientConfig>> {
+    match crate::db::read_raw_record(dbtx, &fedimint_client::db::ClientConfigKey).await? {
+        crate::db::RawRecord::Absent => Ok(None),
+        crate::db::RawRecord::Decoded(config) => Ok(Some(config)),
+        crate::db::RawRecord::Unreadable(err) => {
+            Err(crate::Error::new(crate::ErrorCode::Internal, err.message))
+        }
+    }
+}
+
+/// Accumulates millisatoshi amounts, reporting overflow as `ErrorCode::Internal`.
+fn sum_msats(acc: &mut u64, amounts: impl IntoIterator<Item = u64>) -> Result<()> {
+    for msats in amounts {
+        *acc = acc.checked_add(msats).ok_or_else(|| {
+            crate::Error::new(
+                crate::ErrorCode::Internal,
+                "stored ecash balance overflows u64",
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// A read guard over one federation's live client.

@@ -16157,6 +16157,13 @@ export interface SdkLike {
    * [`Sdk::reopen_federation`] is how the application gets it running
    * again.
    *
+   * A balance can only be spent, and an operation can only finish, while
+   * the federation is running. A quarantined federation that
+   * [`Sdk::reopen_federation`] cannot bring back therefore keeps being
+   * refused until the cause of the quarantine is resolved. A recovery whose
+   * root recovery record, attempt record, or final state cannot be decoded
+   * is not treated as unfinished, so the guards above apply to it.
+   *
    * # 3. Commit the erase before performing it
    *
    * A durable tombstone is written in a single step before any state is
@@ -16206,6 +16213,10 @@ export interface SdkLike {
    * [`BalanceNotEmpty`](crate::ErrorCode::BalanceNotEmpty) and
    * [`PendingOperations`](crate::ErrorCode::PendingOperations) for a
    * phase-2 refusal, which deletes nothing;
+   * [`Internal`](crate::ErrorCode::Internal) if stored state phase 2 has
+   * to check cannot be decoded (client config, mintv2 config, note or
+   * active-state keys, or operation records), which deletes nothing and
+   * which a retry does not fix;
    * [`Storage`](crate::ErrorCode::Storage) if the backend fails,
    * retryable either way; and
    * [`FederationClosed`](crate::ErrorCode::FederationClosed) after
@@ -17047,6 +17058,13 @@ export class Sdk extends UniffiAbstractObject implements SdkLike {
    * [`Sdk::reopen_federation`] is how the application gets it running
    * again.
    *
+   * A balance can only be spent, and an operation can only finish, while
+   * the federation is running. A quarantined federation that
+   * [`Sdk::reopen_federation`] cannot bring back therefore keeps being
+   * refused until the cause of the quarantine is resolved. A recovery whose
+   * root recovery record, attempt record, or final state cannot be decoded
+   * is not treated as unfinished, so the guards above apply to it.
+   *
    * # 3. Commit the erase before performing it
    *
    * A durable tombstone is written in a single step before any state is
@@ -17096,6 +17114,10 @@ export class Sdk extends UniffiAbstractObject implements SdkLike {
    * [`BalanceNotEmpty`](crate::ErrorCode::BalanceNotEmpty) and
    * [`PendingOperations`](crate::ErrorCode::PendingOperations) for a
    * phase-2 refusal, which deletes nothing;
+   * [`Internal`](crate::ErrorCode::Internal) if stored state phase 2 has
+   * to check cannot be decoded (client config, mintv2 config, note or
+   * active-state keys, or operation records), which deletes nothing and
+   * which a retry does not fix;
    * [`Storage`](crate::ErrorCode::Storage) if the backend fails,
    * retryable either way; and
    * [`FederationClosed`](crate::ErrorCode::FederationClosed) after
@@ -19105,7 +19127,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_sdk_forget_federation() !==
-    40943
+    30582
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_sdk_forget_federation',
