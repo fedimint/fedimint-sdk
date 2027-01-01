@@ -17,6 +17,16 @@
 //! quote is executed rather than re-derived at send time, is settled for
 //! every platform at once, and a fix made here is a fix everywhere.
 //!
+//! # Explicit mnemonic initialization
+//!
+//! Empty storage opens seedless. Call [`Sdk::set_mnemonic`] only after the user
+//! chooses Create or Restore. Once initialization starts, commit-and-publish runs
+//! independently of the caller: cancelling or dropping the await does **not**
+//! guarantee persistence was cancelled. Retry with the same mnemonic (idempotent),
+//! or shut down and reopen to load the stored seed. Do not generate different words
+//! because the await was cancelled or [`Sdk::has_mnemonic`] is still false while
+//! initialization is in flight.
+//!
 //! # Status
 //!
 //! The surface documented throughout this crate is implemented behind every
@@ -48,11 +58,9 @@
 //!     invite_code: &str,
 //! ) -> fedimint_sdk::Result<()> {
 //!     // One storage, one seed, as many federations as the user joins.
-//!     // Parsing the phrase validates it; leaving `.mnemonic(..)` off
-//!     // entirely would use the seed already in this storage, or, if the
-//!     // storage is empty, generate a fresh one, which `build` reports as
-//!     // `ErrorCode::Entropy` in the rare case the platform's random source
-//!     // fails.
+//!     // Parsing the phrase validates it. Omitting `.mnemonic(..)` loads
+//!     // the stored seed, or opens a seedless session if storage is empty.
+//!     // Use `Sdk::set_mnemonic` to initialize that session explicitly.
 //!     let mnemonic: Mnemonic = phrase.parse()?;
 //!     let sdk = Sdk::builder()
 //!         .storage(Storage::at(data_dir)?)
