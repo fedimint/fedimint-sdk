@@ -862,6 +862,30 @@ fn ecash_backfiller_reconstructs_spend_oob_and_reissuance_entries() {
     );
 }
 
+/// A mintv2 note of the given denomination, signed by no federation: the
+/// signature is the BLS12-381 G1 generator, a valid curve point.
+fn forged_mintv2_note(denomination: u8) -> fedimint_mintv2_client::SpendableNote {
+    use fedimint_core::encoding::Decodable;
+    use fedimint_core::module::registry::ModuleDecoderRegistry;
+    use fedimint_core::secp256k1::{Keypair, SECP256K1};
+
+    const G1_GENERATOR: &str = "97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb";
+    let signature_bytes: Vec<u8> = (0..G1_GENERATOR.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&G1_GENERATOR[i..i + 2], 16).expect("hex"))
+        .collect();
+
+    fedimint_mintv2_client::SpendableNote {
+        denomination: fedimint_mintv2_common::Denomination(denomination),
+        keypair: Keypair::from_seckey_slice(SECP256K1, &[1; 32]).expect("a valid secret key"),
+        signature: Decodable::consensus_decode_whole(
+            &signature_bytes,
+            &ModuleDecoderRegistry::default(),
+        )
+        .expect("the G1 generator decodes as a signature"),
+    }
+}
+
 #[test]
 fn ecash_backfiller_reconstructs_mintv2_send_and_receive_entries() {
     let backfiller = EcashBackfiller;
@@ -977,6 +1001,37 @@ fn ecash_backfiller_reconstructs_mintv2_send_and_receive_entries() {
         .expect("decodes cleanly with notes = None");
     assert_eq!(details.notes, None);
     assert_eq!(details.notes_value.msats(), 2_000);
+
+    // A receive of a token whose value does not fit in an amount (a Denomination(64)
+    // note): `Notes` refuses it, so the rebuilt record must not sum its notes either,
+    // and falls back to the recorded value.
+    let overflowing_receive = fedimint_mintv2_client::MintOperationMeta::Receive {
+        change_outpoint_range: outpoint_range,
+        ecash: fedimint_core::base32::encode_prefixed(
+            fedimint_core::base32::FEDIMINT_PREFIX,
+            &fedimint_mintv2_client::ECash::new(
+                fedimint_core::config::FederationId::dummy(),
+                vec![forged_mintv2_note(64)],
+            ),
+        ),
+        custom_meta: serde_json::json!({
+            "facade": crate::ecash::FACADE_ECASH_RECEIVE,
+            "notes_value_msats": 3_000u64,
+        }),
+    };
+    let overflowing_receive_json = serde_json::to_value(&overflowing_receive).expect("serializes");
+    let backfilled = backfiller
+        .backfill(
+            UpstreamOperationId([0u8; 32]),
+            "mintv2",
+            &overflowing_receive_json,
+            0,
+        )
+        .expect("claims a Receive entry even for a token Notes refuses");
+    let wire: crate::ecash::EcashReceiveDetailsWire =
+        serde_json::from_str(&backfilled.details).expect("valid wire json");
+    assert_eq!(wire.notes, None);
+    assert_eq!(wire.notes_value_msats, 3_000);
 
     // The send driver's own reclaim submits a real mintv2 Receive. It settles an
     // ECASH_SEND as Canceled and is not an incoming receive, so it must never be rebuilt

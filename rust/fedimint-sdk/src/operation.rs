@@ -1800,22 +1800,14 @@ impl Backfiller for EcashBackfiller {
                         return None;
                     }
 
-                    let decoded_ecash = fedimint_core::base32::decode_prefixed::<
-                        fedimint_mintv2_client::ECash,
-                    >(
-                        fedimint_core::base32::FEDIMINT_PREFIX, &ecash
-                    )
-                    .ok();
-                    let parsed_notes = ecash.parse::<crate::Notes>().ok().or_else(|| {
-                        decoded_ecash
-                            .as_ref()
-                            .map(|e| crate::Notes::from_mintv2(e.clone()))
-                    });
-                    let decoded_amount = decoded_ecash
+                    // Only the parse result is used: a token that `Notes` refuses (one whose
+                    // value does not fit in an amount) must not be summed from the raw
+                    // decoded e-cash, so it gets `notes: None` and the recorded value, like
+                    // any other unreadable token.
+                    let parsed_notes = ecash.parse::<crate::Notes>().ok();
+                    let notes_val = parsed_notes
                         .as_ref()
-                        .map(|e| e.amount().msats)
-                        .or_else(|| parsed_notes.as_ref().map(|n| n.value().msats()));
-                    let notes_val = decoded_amount
+                        .map(|n| n.value().msats())
                         .or_else(|| meta_obj.get("notes_value_msats").and_then(|v| v.as_u64()))?;
                     let fee_msats = meta_obj
                         .get("fee_msats")
