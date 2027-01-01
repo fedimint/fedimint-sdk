@@ -564,6 +564,9 @@ protected:
   jsi::Value cpp_uniffi_fedimint_sdk_fn_method_sdk_federation_status_updates(
       jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
       size_t count);
+  jsi::Value cpp_uniffi_fedimint_sdk_fn_method_sdk_force_forget_federation(
+      jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+      size_t count);
   jsi::Value cpp_uniffi_fedimint_sdk_fn_method_sdk_forget_federation(
       jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
       size_t count);
@@ -1166,6 +1169,10 @@ protected:
       size_t count);
   jsi::Value
   cpp_uniffi_fedimint_sdk_checksum_method_sdk_federation_status_updates(
+      jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
+      size_t count);
+  jsi::Value
+  cpp_uniffi_fedimint_sdk_checksum_method_sdk_force_forget_federation(
       jsi::Runtime &rt, const jsi::Value &thisVal, const jsi::Value *args,
       size_t count);
   jsi::Value cpp_uniffi_fedimint_sdk_checksum_method_sdk_forget_federation(

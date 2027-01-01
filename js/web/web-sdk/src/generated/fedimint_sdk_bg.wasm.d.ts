@@ -254,6 +254,7 @@ export const uniffi_fedimint_sdk_checksum_method_sdk_federation: () => number
 export const uniffi_fedimint_sdk_checksum_method_sdk_federation_status: () => number
 export const uniffi_fedimint_sdk_checksum_method_sdk_federation_status_updates: () => number
 export const uniffi_fedimint_sdk_checksum_method_sdk_federations: () => number
+export const uniffi_fedimint_sdk_checksum_method_sdk_force_forget_federation: () => number
 export const uniffi_fedimint_sdk_checksum_method_sdk_forget_federation: () => number
 export const uniffi_fedimint_sdk_checksum_method_sdk_join: () => number
 export const uniffi_fedimint_sdk_checksum_method_sdk_preview: () => number
@@ -821,6 +822,10 @@ export const uniffi_fedimint_sdk_fn_method_sdk_federations: (
   b: bigint,
   c: number,
 ) => void
+export const uniffi_fedimint_sdk_fn_method_sdk_force_forget_federation: (
+  a: bigint,
+  b: number,
+) => bigint
 export const uniffi_fedimint_sdk_fn_method_sdk_forget_federation: (
   a: bigint,
   b: number,

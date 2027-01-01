@@ -157,6 +157,7 @@ interface NativeModuleInterface {
   ubrn_uniffi_fedimint_sdk_checksum_method_sdk_federation_status(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_sdk_federation_status_updates(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_sdk_federations(): number
+  ubrn_uniffi_fedimint_sdk_checksum_method_sdk_force_forget_federation(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_sdk_forget_federation(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_sdk_join(): number
   ubrn_uniffi_fedimint_sdk_checksum_method_sdk_preview(): number
@@ -633,6 +634,10 @@ interface NativeModuleInterface {
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
+  ubrn_uniffi_fedimint_sdk_fn_method_sdk_force_forget_federation(
+    uniffiSelf: bigint,
+    id: Uint8Array,
+  ): bigint
   ubrn_uniffi_fedimint_sdk_fn_method_sdk_forget_federation(
     uniffiSelf: bigint,
     id: Uint8Array,

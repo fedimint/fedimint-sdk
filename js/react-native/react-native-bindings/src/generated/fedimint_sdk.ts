@@ -16086,6 +16086,47 @@ export interface SdkLike {
    */
   federations(): Array<FederationLike>
   /**
+   * Permanently deletes a stopped or quarantined federation's local state
+   * without running [`Sdk::forget_federation`]'s balance or
+   * pending-operation checks.
+   *
+   * This is an explicit escape hatch for federations that cannot be removed
+   * safely via [`Sdk::forget_federation`], such as a
+   * [`Quarantined`](FederationStatus::Quarantined) federation with stuck
+   * pending operations or a [`Closed`](FederationStatus::Closed) federation
+   * with unreadable local client state. **Any spendable ecash, unsettled
+   * out-of-band sends, unclaimed deposits, or active operations recorded
+   * locally will be forfeited.** Applications should warn the user and
+   * obtain explicit confirmation before calling this.
+   *
+   * Only accepts [`Closed`](FederationStatus::Closed),
+   * [`Quarantined`](FederationStatus::Quarantined), or
+   * [`Forgetting`](FederationStatus::Forgetting) federations. A live
+   * [`Running`](FederationStatus::Running) or
+   * [`Recovering`](FederationStatus::Recovering) federation is refused
+   * before anything is stopped or modified: call
+   * [`Sdk::close_federation`] first for a running one, or
+   * [`Sdk::forget_federation`] for a recovering one.
+   *
+   * Idempotent: an id with no local state returns `Ok(())`, and an id
+   * already in [`Forgetting`](FederationStatus::Forgetting) finishes the
+   * erase.
+   *
+   * # Errors
+   *
+   * [`InvalidInput`](crate::ErrorCode::InvalidInput) if the federation is
+   * still [`Running`](FederationStatus::Running) or
+   * [`Recovering`](FederationStatus::Recovering);
+   * [`Storage`](crate::ErrorCode::Storage) if the backend fails while
+   * committing or finishing the erase, retryable either way; and
+   * [`FederationClosed`](crate::ErrorCode::FederationClosed) after
+   * shutdown.
+   */
+  forceForgetFederation(
+    id: FederationId,
+    asyncOpts_?: { signal: AbortSignal },
+  ) /*throws*/ : Promise<void>
+  /**
    * Permanently deletes this federation's local state.
    *
    * This is destructive and unrecoverable from within the SDK: the
@@ -16216,7 +16257,8 @@ export interface SdkLike {
    * [`Internal`](crate::ErrorCode::Internal) if stored state phase 2 has
    * to check cannot be decoded (client config, mintv2 config, note or
    * active-state keys, or operation records), which deletes nothing and
-   * which a retry does not fix;
+   * which a retry does not fix (use [`Sdk::force_forget_federation`] to
+   * erase after warning the user);
    * [`Storage`](crate::ErrorCode::Storage) if the backend fails,
    * retryable either way; and
    * [`FederationClosed`](crate::ErrorCode::FederationClosed) after
@@ -16987,6 +17029,83 @@ export class Sdk extends UniffiAbstractObject implements SdkLike {
   }
 
   /**
+   * Permanently deletes a stopped or quarantined federation's local state
+   * without running [`Sdk::forget_federation`]'s balance or
+   * pending-operation checks.
+   *
+   * This is an explicit escape hatch for federations that cannot be removed
+   * safely via [`Sdk::forget_federation`], such as a
+   * [`Quarantined`](FederationStatus::Quarantined) federation with stuck
+   * pending operations or a [`Closed`](FederationStatus::Closed) federation
+   * with unreadable local client state. **Any spendable ecash, unsettled
+   * out-of-band sends, unclaimed deposits, or active operations recorded
+   * locally will be forfeited.** Applications should warn the user and
+   * obtain explicit confirmation before calling this.
+   *
+   * Only accepts [`Closed`](FederationStatus::Closed),
+   * [`Quarantined`](FederationStatus::Quarantined), or
+   * [`Forgetting`](FederationStatus::Forgetting) federations. A live
+   * [`Running`](FederationStatus::Running) or
+   * [`Recovering`](FederationStatus::Recovering) federation is refused
+   * before anything is stopped or modified: call
+   * [`Sdk::close_federation`] first for a running one, or
+   * [`Sdk::forget_federation`] for a recovering one.
+   *
+   * Idempotent: an id with no local state returns `Ok(())`, and an id
+   * already in [`Forgetting`](FederationStatus::Forgetting) finishes the
+   * erase.
+   *
+   * # Errors
+   *
+   * [`InvalidInput`](crate::ErrorCode::InvalidInput) if the federation is
+   * still [`Running`](FederationStatus::Running) or
+   * [`Recovering`](FederationStatus::Recovering);
+   * [`Storage`](crate::ErrorCode::Storage) if the backend fails while
+   * committing or finishing the erase, retryable either way; and
+   * [`FederationClosed`](crate::ErrorCode::FederationClosed) after
+   * shutdown.
+   */
+  async forceForgetFederation(
+    id: FederationId,
+    asyncOpts_?: { signal: AbortSignal },
+  ): Promise<void> /*throws*/ {
+    const __stack = uniffiIsDebug ? new Error().stack : undefined
+    try {
+      return await uniffiRustCallAsync(
+        /*rustCaller:*/ uniffiCaller,
+        /*rustFutureFunc:*/ () => {
+          return nativeModule().ubrn_uniffi_fedimint_sdk_fn_method_sdk_force_forget_federation(
+            uniffiTypeSdkObjectFactory.clonePointer(this),
+            FfiConverterTypeFederationId.lower(
+              id,
+              nativeModule().rustbuffer_alloc,
+            ),
+          )
+        },
+        /*pollFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_poll_void,
+        /*cancelFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_cancel_void,
+        /*completeFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_complete_void,
+        /*freeFunc:*/ nativeModule()
+          .ubrn_ffi_fedimint_sdk_rust_future_free_void,
+        /*liftFunc:*/ (_v) => {},
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+        /*asyncOpts:*/ asyncOpts_,
+        /*errorHandler:*/ FfiConverterTypeError__as_error.lift.bind(
+          FfiConverterTypeError__as_error,
+        ),
+      )
+    } catch (__error: any) {
+      if (uniffiIsDebug && __error instanceof Error) {
+        __error.stack = __stack
+      }
+      throw __error
+    }
+  }
+
+  /**
    * Permanently deletes this federation's local state.
    *
    * This is destructive and unrecoverable from within the SDK: the
@@ -17117,7 +17236,8 @@ export class Sdk extends UniffiAbstractObject implements SdkLike {
    * [`Internal`](crate::ErrorCode::Internal) if stored state phase 2 has
    * to check cannot be decoded (client config, mintv2 config, note or
    * active-state keys, or operation records), which deletes nothing and
-   * which a retry does not fix;
+   * which a retry does not fix (use [`Sdk::force_forget_federation`] to
+   * erase after warning the user);
    * [`Storage`](crate::ErrorCode::Storage) if the backend fails,
    * retryable either way; and
    * [`FederationClosed`](crate::ErrorCode::FederationClosed) after
@@ -19126,8 +19246,16 @@ function uniffiEnsureInitialized() {
     )
   }
   if (
+    nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_sdk_force_forget_federation() !==
+    17060
+  ) {
+    throw new UniffiInternalError.ApiChecksumMismatch(
+      'uniffi_fedimint_sdk_checksum_method_sdk_force_forget_federation',
+    )
+  }
+  if (
     nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_sdk_forget_federation() !==
-    30582
+    38410
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_sdk_forget_federation',
