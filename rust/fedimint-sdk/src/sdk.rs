@@ -1149,7 +1149,7 @@ impl Sdk {
             };
             if remaining_msats != 0 {
                 let remaining = Amount::from_msats(remaining_msats);
-                self.persist_closed(&federation).await?;
+                self.persist_closed(&federation, client.is_some()).await?;
                 return Err(crate::Error::with_details(
                     crate::ErrorCode::BalanceNotEmpty,
                     "this federation still holds spendable ecash",
@@ -1170,7 +1170,7 @@ impl Sdk {
                 }
             };
             if has_active_ops {
-                self.persist_closed(&federation).await?;
+                self.persist_closed(&federation, client.is_some()).await?;
                 return Err(crate::Error::new(
                     crate::ErrorCode::PendingOperations,
                     "this federation still has operations that have not finished",
@@ -1191,7 +1191,7 @@ impl Sdk {
                 )
                 .await?;
             if unsettled_send {
-                self.persist_closed(&federation).await?;
+                self.persist_closed(&federation, client.is_some()).await?;
                 return Err(crate::Error::new(
                     crate::ErrorCode::PendingOperations,
                     "this federation still has out-of-band ecash that has not been redeemed \
@@ -1217,7 +1217,7 @@ impl Sdk {
                 )
                 .await?;
             if unclaimed_deposit {
-                self.persist_closed(&federation).await?;
+                self.persist_closed(&federation, client.is_some()).await?;
                 return Err(crate::Error::new(
                     crate::ErrorCode::PendingOperations,
                     "this federation still has a deposit that has been found but not claimed",
@@ -1408,8 +1408,17 @@ impl Sdk {
         }
     }
 
-    /// Records a phase-2 refusal: nothing deleted, and the federation left stopped.
-    async fn persist_closed(&self, federation: &Arc<FederationInner>) -> Result<()> {
+    /// Records a phase-2 refusal when a live client was retired: nothing deleted, and the
+    /// federation left stopped. Without a live client, leaves `Closed` and `Quarantined` status
+    /// (and the stored `Open` flag) untouched so startup still retries a quarantined federation.
+    async fn persist_closed(
+        &self,
+        federation: &Arc<FederationInner>,
+        had_client: bool,
+    ) -> Result<()> {
+        if !had_client {
+            return Ok(());
+        }
         let mut record = federation.record();
         record.status = StoredStatus::Closed;
         crate::db::write_federation(&self.inner.db, &federation.id, &record).await?;
@@ -1429,9 +1438,7 @@ impl Sdk {
         match outcome {
             Ok(value) => Ok(value),
             Err(err) => {
-                if had_client {
-                    self.persist_closed(federation).await?;
-                }
+                self.persist_closed(federation, had_client).await?;
                 Err(err)
             }
         }

@@ -31,10 +31,15 @@ pub(crate) enum AttemptOnFile {
     Running,
     /// The operation record's final state decodes as done.
     Done,
-    /// The operation record's final state decodes as failed, or does not decode at all: an
-    /// ending this build cannot interpret is treated the same as a failed one.
+    /// The operation record's final state decodes as failed.
     Failed {
-        /// Why, for the case this build could decode; the decode error's own text otherwise.
+        /// Why the attempt stopped.
+        reason: String,
+    },
+    /// The operation record's final state could not be decoded by this build, so whether the
+    /// recovery finished is unknown.
+    Unknown {
+        /// The decode error's own text.
         reason: String,
     },
 }
@@ -55,7 +60,9 @@ pub(crate) enum PreOpen {
 pub(crate) fn plan_pre_open(on_file: &AttemptOnFile) -> PreOpen {
     match on_file {
         AttemptOnFile::None => PreOpen::RecordMissing,
-        AttemptOnFile::Running | AttemptOnFile::Done => PreOpen::Keep,
+        AttemptOnFile::Running | AttemptOnFile::Done | AttemptOnFile::Unknown { .. } => {
+            PreOpen::Keep
+        }
         AttemptOnFile::Failed { .. } => PreOpen::Mint,
     }
 }
@@ -71,9 +78,9 @@ fn decode_attempt_state(op_record: Option<OperationRecord>) -> AttemptOnFile {
         Ok(RecoveryState::Running { .. }) => AttemptOnFile::Running,
         Ok(RecoveryState::Done) => AttemptOnFile::Done,
         Ok(RecoveryState::Failed { reason }) => AttemptOnFile::Failed { reason },
-        // A fresh attempt is the safe reading of a record this build cannot interpret:
-        // minting one beats trusting an ending nothing here can understand.
-        Err(err) => AttemptOnFile::Failed {
+        // Keep `Unknown` separate from `Failed` so a failed reopen never replaces an unreadable
+        // record with `final_state: None` and bypasses forget guards on a completed wallet.
+        Err(err) => AttemptOnFile::Unknown {
             reason: err.message,
         },
     }
@@ -152,31 +159,37 @@ pub(crate) async fn prepare_open(
 ///
 /// Like [`finish`], this runs under the lifecycle mutex, or inside the build before any handle
 /// exists to contend for it.
+///
+/// Returns the attempt id that `after_open` actually tracks, which differs from `attempt` only
+/// when an undecodable `final_state` is replaced after the client confirms recovery still needs
+/// tracking.
 pub(crate) async fn after_open(
     sdk: &Arc<SdkInner>,
     federation: &Arc<FederationInner>,
     client: ClientHandleArc,
     attempt: Option<UpstreamOperationId>,
-) {
+) -> Option<UpstreamOperationId> {
     let Some(attempt) = attempt else {
         federation.set_status(FederationStatus::Running);
-        return;
+        return None;
     };
     if client.has_pending_recoveries() {
+        let attempt = mint_if_unknown(sdk, federation, attempt).await;
         federation.set_status(FederationStatus::Recovering);
         watch(sdk.clone(), federation.clone(), client, attempt);
-        return;
+        return Some(attempt);
     }
     // A rescan that ended between the client's construction and here reports nothing pending,
     // but a module it held back for the duration (a v1 mint) is still out of the registry
     // until the next build: the same swap the watcher would have made is made now.
     if !client.all_modules_usable() {
         drop(client);
+        let attempt = mint_if_unknown(sdk, federation, attempt).await;
         // A federation brought up at startup was built closed, and a settle only concludes on
         // an open one.
         federation.set_status(FederationStatus::Recovering);
         finish(sdk, federation, attempt).await;
-        return;
+        return Some(attempt);
     }
     // The client's own durable state already corroborates that the rescan is over, but not that
     // what it found has landed: `Done` still waits for that. If the attempt's record has not
@@ -189,10 +202,11 @@ pub(crate) async fn after_open(
     {
         federation.set_status(FederationStatus::Recovering);
         start_settle(sdk.clone(), federation.clone(), client, attempt);
-        return;
+        return Some(attempt);
     }
     drop(client);
     federation.set_status(FederationStatus::Running);
+    Some(attempt)
 }
 
 /// One task per recovering federation: blocks until the client's rescan ends, then records
@@ -538,6 +552,36 @@ pub(crate) async fn new_attempt(
     crate::db::write_recovery(&sdk.db, &federation.id, &RecoveryRecord { attempt }).await?;
     federation.record_recovery_attempt(attempt).await?;
     Ok(attempt)
+}
+
+/// Replaces an attempt whose `final_state` this build cannot decode once the client has opened
+/// and confirmed recovery still needs tracking, because `record_final_state` never overwrites an
+/// existing `final_state`.
+async fn mint_if_unknown(
+    sdk: &SdkInner,
+    federation: &FederationInner,
+    attempt: UpstreamOperationId,
+) -> UpstreamOperationId {
+    let undecodable = read_attempt_record(federation, attempt)
+        .await
+        .and_then(|record| record.final_state)
+        .is_some_and(|encoded| wire::decode_state(&encoded).is_err());
+    if !undecodable {
+        return attempt;
+    }
+    match new_attempt(sdk, federation).await {
+        Ok(fresh) => fresh,
+        Err(err) => {
+            tracing::warn!(
+                target: "fedimint_sdk",
+                federation = %federation.id,
+                attempt = %attempt.fmt_full(),
+                error = %err,
+                "could not replace an unreadable recovery attempt after opening",
+            );
+            attempt
+        }
+    }
 }
 
 /// Records that an attempt stopped, for the reason the watcher observed. Status is untouched:

@@ -2200,3 +2200,225 @@ async fn forget_without_v1_modules_refuses_v1_config_with_mismatched_generation(
     );
     assert_eq!(sdk.stored_federations().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_after_failed_reopen_with_unreadable_final_state_keeps_unsettled_send() {
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+
+    let sdk = Sdk::builder()
+        .storage(Storage::in_memory())
+        .build()
+        .await
+        .expect("an instance opens");
+    let id = fedimint_core::config::FederationId::dummy();
+    let public = crate::FederationId::from_upstream(id);
+    let attempt = fedimint_core::core::OperationId([94u8; 32]);
+    let send_id = fedimint_core::core::OperationId([95u8; 32]);
+    let broken = r#"{"Paused":{}}"#.to_owned();
+    plant_closed_federation(&sdk, id).await;
+    plant_client_config(
+        &sdk,
+        id,
+        BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::BITCOIN))]),
+    )
+    .await;
+    crate::db::write_recovery(&sdk.inner().db, &id, &crate::db::RecoveryRecord { attempt })
+        .await
+        .expect("recovery record written");
+
+    let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+    let fed_db = fed_inner.db();
+    let mut dbtx = fed_db.begin_transaction().await;
+    dbtx.insert_entry(
+        &crate::db::OperationRecordKey(attempt),
+        &crate::db::OperationRecord {
+            schema_version: crate::operation::READABLE_STATE_SCHEMA,
+            kind: crate::operation::kinds::RECOVERY.to_owned(),
+            module: String::new(),
+            created_at: 0,
+            details: "{}".to_owned(),
+            phase: None,
+            cancel_requested_at: None,
+            final_state: Some(broken.clone()),
+        },
+    )
+    .await;
+    dbtx.insert_entry(
+        &crate::db::OperationRecordKey(send_id),
+        &crate::db::OperationRecord {
+            schema_version: crate::operation::READABLE_STATE_SCHEMA,
+            kind: crate::operation::kinds::ECASH_SEND.to_owned(),
+            module: "mintv2".to_owned(),
+            created_at: 1,
+            details: "{}".to_owned(),
+            phase: None,
+            cancel_requested_at: None,
+            final_state: None,
+        },
+    )
+    .await;
+    dbtx.commit_tx().await;
+
+    // Reopening fails because there is no initialized client store to open.
+    sdk.reopen_federation(&public)
+        .await
+        .expect_err("reopen fails without an initialized client store");
+    let diagnostic = match sdk.federation_status(&public) {
+        Some(FederationStatus::Quarantined { diagnostic }) => diagnostic,
+        other => panic!("expected Quarantined after failed reopen, got {other:?}"),
+    };
+
+    // The failed reopen must not have replaced the unreadable recovery attempt with a fresh
+    // `final_state: None` record.
+    let recovery = crate::db::read_recovery(&sdk.inner().db, &id)
+        .await
+        .expect("read")
+        .expect("recovery record exists");
+    assert_eq!(recovery.attempt, attempt);
+    let mut dbtx = fed_db.begin_transaction_nc().await;
+    assert_eq!(
+        dbtx.get_value(&crate::db::OperationRecordKey(attempt))
+            .await
+            .and_then(|record| record.final_state),
+        Some(broken)
+    );
+    drop(dbtx);
+
+    let err = sdk
+        .forget_federation(&public)
+        .await
+        .expect_err("unsettled send must still block forget after a failed reopen");
+    assert_eq!(err.code, crate::ErrorCode::PendingOperations);
+    assert_eq!(
+        sdk.federation_status(&public),
+        Some(FederationStatus::Quarantined { diagnostic })
+    );
+    assert_eq!(sdk.stored_federations().len(), 1);
+    let mut dbtx = fed_db.begin_transaction_nc().await;
+    assert!(
+        dbtx.get_value(&crate::db::OperationRecordKey(send_id))
+            .await
+            .is_some(),
+        "unsettled send record must survive refusal"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forget_quarantined_refusals_preserve_diagnostic_and_stored_open() {
+    use fedimint_client_module::transaction::TRANSACTION_SUBMISSION_MODULE_INSTANCE;
+    use fedimint_core::db::IDatabaseTransactionOpsCoreTyped;
+    use fedimint_core::encoding::Encodable;
+
+    for (label, expected_code) in [
+        ("balance", crate::ErrorCode::BalanceNotEmpty),
+        ("active_op", crate::ErrorCode::PendingOperations),
+        ("unsettled_send", crate::ErrorCode::PendingOperations),
+        ("unclaimed_deposit", crate::ErrorCode::PendingOperations),
+    ] {
+        let sdk = Sdk::builder()
+            .storage(Storage::in_memory())
+            .build()
+            .await
+            .expect("an instance opens");
+        let id = fedimint_core::config::FederationId::dummy();
+        let public = crate::FederationId::from_upstream(id);
+        let diagnostic = crate::Diagnostic::new(crate::ErrorCode::FederationUnreachable, "offline");
+        plant_federation(
+            &sdk,
+            id,
+            Some(2),
+            crate::db::StoredStatus::Open,
+            FederationStatus::Quarantined {
+                diagnostic: diagnostic.clone(),
+            },
+        )
+        .await;
+        plant_client_config(
+            &sdk,
+            id,
+            BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::BITCOIN))]),
+        )
+        .await;
+
+        let fed_inner = sdk.inner().federation_inner(&id).expect("planted");
+        match label {
+            "balance" => plant_v2_note(&sdk, id, 0, 10).await,
+            "active_op" => {
+                let op_tx = fedimint_core::core::OperationId([96u8; 32]);
+                let mut state_bytes =
+                    Encodable::consensus_encode_to_vec(&TRANSACTION_SUBMISSION_MODULE_INSTANCE);
+                state_bytes.push(1);
+                let state_tx = fedimint_client::sm::executor::ActiveStateKeyBytes {
+                    operation_id: op_tx,
+                    module_instance_id: TRANSACTION_SUBMISSION_MODULE_INSTANCE,
+                    state: state_bytes,
+                };
+                let meta = fedimint_client_module::sm::ActiveStateMeta {
+                    created_at: std::time::SystemTime::UNIX_EPOCH,
+                };
+                let op_log_entry = fedimint_client_module::oplog::OperationLogEntry::new(
+                    "tx".to_owned(),
+                    fedimint_client_module::oplog::JsonStringed(serde_json::json!({})),
+                    None,
+                );
+                let fed_db = fed_inner.db();
+                let mut dbtx = fed_db.begin_transaction().await;
+                dbtx.insert_entry(&state_tx, &meta).await;
+                dbtx.insert_entry(
+                    &fedimint_client::db::OperationLogKey {
+                        operation_id: op_tx,
+                    },
+                    &op_log_entry,
+                )
+                .await;
+                dbtx.commit_tx().await;
+            }
+            "unsettled_send" | "unclaimed_deposit" => {
+                let kind = if label == "unsettled_send" {
+                    crate::operation::kinds::ECASH_SEND
+                } else {
+                    crate::operation::kinds::ONCHAIN_RECEIVE
+                };
+                let fed_db = fed_inner.db();
+                let mut dbtx = fed_db.begin_transaction().await;
+                dbtx.insert_entry(
+                    &crate::db::OperationRecordKey(fedimint_core::core::OperationId([97u8; 32])),
+                    &crate::db::OperationRecord {
+                        schema_version: crate::operation::READABLE_STATE_SCHEMA,
+                        kind: kind.to_owned(),
+                        module: "mintv2".to_owned(),
+                        created_at: 1,
+                        details: "{}".to_owned(),
+                        phase: None,
+                        cancel_requested_at: None,
+                        final_state: None,
+                    },
+                )
+                .await;
+                dbtx.commit_tx().await;
+            }
+            _ => unreachable!(),
+        }
+
+        let err = sdk
+            .forget_federation(&public)
+            .await
+            .expect_err("quarantined federation refusal must fail");
+        assert_eq!(err.code, expected_code, "{label}");
+        assert_eq!(
+            sdk.federation_status(&public),
+            Some(FederationStatus::Quarantined { diagnostic }),
+            "{label}: diagnostic must survive"
+        );
+        let on_disk = crate::db::read_federation(&sdk.inner().db, &id)
+            .await
+            .expect("read")
+            .expect("record exists");
+        assert_eq!(
+            on_disk.status,
+            crate::db::StoredStatus::Open,
+            "{label}: stored status must remain Open so startup retries"
+        );
+        assert_eq!(sdk.stored_federations().len(), 1, "{label}");
+    }
+}

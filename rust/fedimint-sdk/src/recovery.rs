@@ -464,11 +464,17 @@ impl Sdk {
                 record.attempt
             }
             // The underlying client only derives and spawns recoveries when it is built, so
-            // retrying a stopped attempt means rebuilding the client. The new attempt is made
-            // durable before the rebuild, so it survives as the current attempt for a later
-            // reopen to resume rather than minting another.
-            engine::AttemptOnFile::Failed { .. } => {
-                let new_attempt = engine::new_attempt(self.inner(), &federation).await?;
+            // retrying a stopped attempt means rebuilding the client. A known-`Failed` attempt
+            // mints durably before the rebuild so a later reopen resumes it; an `Unknown`
+            // (unreadable) `final_state` waits until the rebuild succeeds so a failed reopen
+            // keeps `forget_federation`'s guards enforced on a possibly completed wallet.
+            engine::AttemptOnFile::Failed { .. } | engine::AttemptOnFile::Unknown { .. } => {
+                let mint_before = matches!(on_file, engine::AttemptOnFile::Failed { .. });
+                let pre_minted = if mint_before {
+                    Some(engine::new_attempt(self.inner(), &federation).await?)
+                } else {
+                    None
+                };
                 match federation
                     .replace_client(|| async { self.inner().open_client(&upstream).await })
                     .await
@@ -488,15 +494,18 @@ impl Sdk {
                         return Err(err);
                     }
                     Ok(()) => {
+                        let initial = pre_minted.unwrap_or(record.attempt);
                         let client = federation.client(false).await?.handle();
-                        engine::after_open(self.inner(), &federation, client, Some(new_attempt))
-                            .await;
+                        let tracked =
+                            engine::after_open(self.inner(), &federation, client, Some(initial))
+                                .await
+                                .unwrap_or(initial);
                         #[cfg(feature = "extension-api")]
                         federation.tell_extensions().await;
                         self.inner().announce(&federation);
+                        tracked
                     }
                 }
-                new_attempt
             }
         };
 
@@ -576,7 +585,8 @@ impl Sdk {
                 }
             }
             engine::AttemptOnFile::Done => RecoveryState::Done,
-            engine::AttemptOnFile::Failed { reason } => RecoveryState::Failed { reason },
+            engine::AttemptOnFile::Failed { reason }
+            | engine::AttemptOnFile::Unknown { reason } => RecoveryState::Failed { reason },
         }))
     }
 }
