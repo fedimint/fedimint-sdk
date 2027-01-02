@@ -499,11 +499,11 @@ jobs:
 
       - name: 'Stage the example app with the tarballs installed'
         env:
-          BINDINGS: fedimint-react-native-bindings${{ matrix.flavor != 'default' && format('-{0}', matrix.flavor) || '' }}
+          BINDINGS_TARBALL: fedimint-react-native-bindings${{ matrix.flavor != 'default' && format('-{0}', matrix.flavor) || '' }}
         run: |
           nix develop --accept-flake-config .#rn-android-emulator --command \
             scripts/react-native-sdk-example.sh "$RUNNER_TEMP/app" \
-            "$RUNNER_TEMP"/tarballs/"$BINDINGS"-[0-9]*.tgz \
+            "$RUNNER_TEMP"/tarballs/"$BINDINGS_TARBALL"-[0-9]*.tgz \
             "$RUNNER_TEMP"/tarballs/fedimint-react-native-[0-9]*.tgz
 
       # A release build: it carries the JavaScript bundle, so the app needs
@@ -549,10 +549,10 @@ jobs:
 
       - name: 'Stage the example app with the tarballs installed'
         env:
-          BINDINGS: fedimint-react-native-bindings${{ matrix.flavor != 'default' && format('-{0}', matrix.flavor) || '' }}
+          BINDINGS_TARBALL: fedimint-react-native-bindings${{ matrix.flavor != 'default' && format('-{0}', matrix.flavor) || '' }}
         run: |
           scripts/react-native-sdk-example.sh "$RUNNER_TEMP/app" \
-            "$RUNNER_TEMP"/tarballs/"$BINDINGS"-[0-9]*.tgz \
+            "$RUNNER_TEMP"/tarballs/"$BINDINGS_TARBALL"-[0-9]*.tgz \
             "$RUNNER_TEMP"/tarballs/fedimint-react-native-[0-9]*.tgz
 
       - name: 'Install the pods'
@@ -736,7 +736,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.check.outputs.version }}
-          FLAVORS: ${{ join(fromJSON(needs.check.outputs.matrix), ' ') }}
+          RELEASE_FLAVORS: ${{ join(fromJSON(needs.check.outputs.matrix), ' ') }}
         run: |
           . scripts/sdk-components.sh
           notes="$RUNNER_TEMP/notes.md"
@@ -748,7 +748,7 @@ jobs:
             # One block per flavor of the release: another flavor's bindings are installed
             # under the default name. The backticks are a Markdown code fence, not an
             # expansion.
-            for flavor in $FLAVORS; do
+            for flavor in $RELEASE_FLAVORS; do
               bindings="@fedimint/react-native-bindings@$VERSION"
               if [[ "$flavor" != default ]]; then
                 bindings="@fedimint/react-native-bindings@npm:@fedimint/react-native-bindings"

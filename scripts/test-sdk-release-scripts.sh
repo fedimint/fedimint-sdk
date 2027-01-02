@@ -5394,6 +5394,93 @@ for row in "id-token|publish" "environment: npm|publish" "contents: write|github
         "$(job_text "$job" "$web_code" | grep -cF "$text" || true)"
 done
 
+# The jobs that publish are given the flavors of the release in a variable, and their steps source
+# scripts/sdk-components.sh, which assigns names of its own. A variable of a workflow with one of
+# those names is overwritten before the step reads it: as `FLAVORS` it became the array of every
+# flavor, which `$FLAVORS` reads as `default` alone, so an Android release would have uploaded the
+# default flavor only, and the notes of every release would have named that one. So no workflow
+# gives a step a variable that the file assigns, and the steps that read the flavors are run below
+# as the workflows have them, with all three flavors and with one.
+assigned="$(sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$components_file")"
+expect_equal "scripts/sdk-components.sh assigns the names these cases know" \
+    "$(lines COMPONENTS BINDINGS FLAVORS)" "$assigned"
+for name in $assigned; do
+    expect_equal "no workflow gives a step a variable named $name" "" \
+        "$(grep -lE "^ +$name:" "$ROOT"/.github/workflows/*.y*ml || true)"
+done
+
+fresh_registries
+r="$(repo 0.1.0-beta.1 < <(finished_notes))"
+# A `gh` that finds the release and changes nothing, for the steps that write the notes.
+mkdir -p "$WORK/quiet-gh"
+printf '#!/bin/sh\nexit 0\n' >"$WORK/quiet-gh/gh"
+chmod +x "$WORK/quiet-gh/gh"
+
+# flavor_step <step file> <flavors> <runner temp> [<name>=<value>...]: runs the step in the
+# repository, with the flavors of the release as the workflow passes them.
+flavor_step() {
+    local file="$1" flavors="$2" temp="$3"
+    shift 3
+    run in_repo "$r" env PATH="$WORK/quiet-gh:$PATH" RELEASE_FLAVORS="$flavors" \
+        RUNNER_TEMP="$temp" GH_TOKEN=ghs_not_a_token "$@" bash -eo pipefail "$file"
+}
+
+# What the chains of an Android release uploaded, for 'The flavors must differ': a library and the
+# bindings of each flavor, the bindings of default and legacy-compat being the same.
+differ_step="$WORK/android-flavors-differ-step.sh"
+step_commands 'The flavors must differ' \
+    "$ROOT/.github/workflows/$(sourced "component_workflow android")" >"$differ_step"
+inputs="$WORK/flavor-inputs"
+for flavor in default legacy-compat omni; do
+    suffix="$(sourced "flavor_suffix $flavor")"
+    mkdir -p "$inputs/inputs/jniLibs$suffix/arm64-v8a" "$inputs/inputs/android-bindings$suffix"
+    echo "library of $flavor" >"$inputs/inputs/jniLibs$suffix/arm64-v8a/libfedimint_sdk.so"
+    echo "bindings" >"$inputs/inputs/android-bindings$suffix/fedimint_sdk.kt"
+done
+echo "bindings of omni" >"$inputs/inputs/android-bindings-omni/fedimint_sdk.kt"
+flavor_step "$differ_step" "default legacy-compat omni" "$inputs"
+expect_equal "three flavors that differ pass the Android workflow's comparison" "0:" \
+    "$STATUS:$OUT"
+cp "$inputs/inputs/jniLibs/arm64-v8a/libfedimint_sdk.so" \
+    "$inputs/inputs/jniLibs-legacy-compat/arm64-v8a/libfedimint_sdk.so"
+flavor_step "$differ_step" "default legacy-compat omni" "$inputs"
+expect_equal "the Android workflow compares every flavor of the release with the others" \
+    "1:::error::arm64-v8a/libfedimint_sdk.so is the same in the default and the legacy-compat flavor" \
+    "$STATUS:$OUT"
+flavor_step "$differ_step" omni "$inputs"
+expect_equal "a release in one flavor has nothing to compare" "0:" "$STATUS:$OUT"
+
+# For each binding, what its notes show for a flavor: %s is where the flavor's suffix goes.
+for row in 'android|implementation("org.fedimint:sdk%s:0.1.0-beta.1")' \
+    'web|npm install @fedimint/web-sdk%s@0.1.0-beta.1' \
+    'react-native|npm install @fedimint/react-native@0.1.0-beta.1 @fedimint/react-native-bindings@npm:@fedimint/react-native-bindings%s@0.1.0-beta.1'; do
+    IFS='|' read -r component install <<<"$row"
+    notes_step="$WORK/$component-notes-step.sh"
+    step_commands 'Create or update the release' \
+        "$ROOT/.github/workflows/$(sourced "component_workflow $component")" >"$notes_step"
+    for flavors in "default legacy-compat omni" omni; do
+        temp="$(mktemp -d "$WORK/notes.XXXX")"
+        flavor_step "$notes_step" "$flavors" "$temp" VERSION=0.1.0-beta.1 \
+            TAG="$(prefix_of "$component")0.1.0-beta.1"
+        expect_equal "the $component workflow writes the notes of a release in: $flavors" \
+            "0:" "$STATUS:$OUT"
+        notes="$(cat "$temp/notes.md" 2>/dev/null || true)"
+        summaries=""
+        for flavor in $flavors; do
+            summaries="$summaries$(sourced "flavor_summary $flavor"):"$'\n'
+            # shellcheck disable=SC2059 # The row is the format.
+            line="$(printf "$install" "$(sourced "flavor_suffix $flavor")")"
+            # The default bindings are installed under their own name, not under an alias.
+            [[ "$flavor" != default ]] ||
+                line="${line/@npm:@fedimint\/react-native-bindings@/@}"
+            expect_equal "the $component notes show how to install $flavor, of: $flavors" 1 \
+                "$(grep -cxF "$line" <<<"$notes" || true)"
+        done
+        expect_equal "the $component notes name the flavors of the release only: $flavors" \
+            "$summaries" "$(grep ' flavor, with ' <<<"$notes" || true)"$'\n'
+    done
+done
+
 # What starts a release, what can stop one, and how `publish` packs the crate are pinned as text
 # too, each to the lines that the workflows spell. Were one of them changed by mistake, a push that
 # is not of a release tag could start a release, a release could be cancelled half way through an

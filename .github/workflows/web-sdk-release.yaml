@@ -549,7 +549,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.check.outputs.version }}
-          FLAVORS: ${{ join(fromJSON(needs.check.outputs.matrix), ' ') }}
+          RELEASE_FLAVORS: ${{ join(fromJSON(needs.check.outputs.matrix), ' ') }}
         run: |
           . scripts/sdk-components.sh
           notes="$RUNNER_TEMP/notes.md"
@@ -560,7 +560,7 @@ jobs:
             scripts/sdk-changelog.sh release-notes web "$VERSION"
             # One block per flavor of the release. The backticks are a Markdown code fence,
             # not an expansion.
-            for flavor in $FLAVORS; do
+            for flavor in $RELEASE_FLAVORS; do
               printf '\n%s:\n' "$(flavor_summary "$flavor")"
               # shellcheck disable=SC2016
               printf '\n```sh\nnpm install %s\n```\n' \

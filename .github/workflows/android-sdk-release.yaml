@@ -228,7 +228,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       # The flavors of the release, separated by spaces, in the order they are built.
-      FLAVORS: ${{ join(fromJSON(needs.version.outputs.matrix), ' ') }}
+      RELEASE_FLAVORS: ${{ join(fromJSON(needs.version.outputs.matrix), ' ') }}
 
     steps:
       - name: 'Checkout'
@@ -261,7 +261,7 @@ jobs:
         run: |
           . scripts/sdk-components.sh
           so=arm64-v8a/libfedimint_sdk.so
-          read -ra flavors <<<"$FLAVORS"
+          read -ra flavors <<<"$RELEASE_FLAVORS"
           same=0
           for a in "${flavors[@]}"; do
             for b in "${flavors[@]}"; do
@@ -319,7 +319,7 @@ jobs:
         run: |
           . scripts/sdk-components.sh
           main=android/fedimint-sdk/src/main
-          for flavor in $FLAVORS; do
+          for flavor in $RELEASE_FLAVORS; do
             suffix="$(flavor_suffix "$flavor")"
             rm -rf "$main/jniLibs" "$main/java/org/fedimint/sdk"
             mkdir -p "$main/jniLibs" "$main/java/org/fedimint/sdk"
@@ -336,7 +336,7 @@ jobs:
         run: |
           . scripts/sdk-components.sh
           artifacts=()
-          for flavor in $FLAVORS; do artifacts+=("sdk$(flavor_suffix "$flavor")"); done
+          for flavor in $RELEASE_FLAVORS; do artifacts+=("sdk$(flavor_suffix "$flavor")"); done
           scripts/android-sdk-central.sh bundle "$RUNNER_TEMP/central" "$VERSION" \
             "$RUNNER_TEMP/central-bundle.zip" "${artifacts[@]}"
 
@@ -348,7 +348,7 @@ jobs:
         run: |
           . scripts/sdk-components.sh
           artifacts=()
-          for flavor in $FLAVORS; do artifacts+=("sdk$(flavor_suffix "$flavor")"); done
+          for flavor in $RELEASE_FLAVORS; do artifacts+=("sdk$(flavor_suffix "$flavor")"); done
           scripts/android-sdk-central.sh publish "$RUNNER_TEMP/central" "$VERSION" \
             "$RUNNER_TEMP/central-bundle.zip" "${artifacts[@]}"
 
@@ -384,7 +384,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          FLAVORS: ${{ join(fromJSON(needs.version.outputs.matrix), ' ') }}
+          RELEASE_FLAVORS: ${{ join(fromJSON(needs.version.outputs.matrix), ' ') }}
         run: |
           . scripts/sdk-components.sh
           version="${TAG#android-sdk-v}"
@@ -395,7 +395,7 @@ jobs:
             scripts/sdk-changelog.sh release-notes android "$version"
             # One block per flavor of the release. The backticks are a Markdown code fence,
             # not an expansion.
-            for flavor in $FLAVORS; do
+            for flavor in $RELEASE_FLAVORS; do
               printf '\n%s:\n' "$(flavor_summary "$flavor")"
               # shellcheck disable=SC2016
               printf '\n```kotlin\nimplementation("org.fedimint:sdk%s:%s")\n```\n' \
