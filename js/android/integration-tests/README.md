@@ -107,7 +107,7 @@ The federation runs one generation of the mint, wallet and lightning modules. `F
 picks it, and `scripts/setup_test_shell.sh` turns it into the `FM_ENABLE_MODULE_*` flags devimint
 starts fedimintd with (through `scripts/devimint-modules.sh`, which the Rust integration tests'
 `scripts/devimint-shape.sh` shares, so a shape means the same modules everywhere). It defaults to
-`v1`, which is what the browser package's tests (`js/web/web-sdk`) run through the same script.
+`v1`; the browser package's tests (`js/web/web-sdk`) run through the same script, on both shapes.
 
 | shape   | modules                      | Android E2E | CI (`android-e2e.yml` matrix)  |
 | ------- | ---------------------------- | ----------- | ------------------------------ |
@@ -116,7 +116,10 @@ starts fedimintd with (through `scripts/devimint-modules.sh`, which the Rust int
 | `mixed` | v1 mint/wallet, `ln`+`lnv2`  | refused     | no                             |
 
 The suite joins the federation with the app it is given, so the APK has to be of a flavor that
-runs the shape: an app built with the default flavor refuses a `v1` federation.
+runs the shape: an app built with the default flavor refuses a `v1` federation. On a pull
+request that carries `ci-android-e2e` and in the merge queue, `android-sdk.yaml` drives the
+default flavor's APK on `v2` and the legacy-compat one on `v1`. A release drives each of its
+flavors: the default one on `v2`, the others on both shapes.
 
 `mixed` is refused by `run-android-e2e.sh` up front: the SDK rejects a federation that mixes
 module generations by design, so there is no successful payment to test there.
