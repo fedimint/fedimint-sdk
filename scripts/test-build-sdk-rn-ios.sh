@@ -218,21 +218,28 @@ make_repo() {
     echo "$repo"
 }
 
-# run <repo> [--path <dir>] [VAR=value...]: runs the copy of the script in <repo> from the case
-# directory, with only the fakes and the system programs on PATH, and a fresh call log.
+# run <repo> [--path <dir>] [--flavor <flavor>] [VAR=value...]: runs the copy of the script in
+# <repo> from the case directory, with only the fakes and the system programs on PATH, and a fresh
+# call log. `--flavor` and its value are passed on to the script.
 run() {
-    local repo="$1" path="$FULL_PATH" case_dir
+    local repo="$1" path="$FULL_PATH" case_dir flavor=()
     shift
     if [[ "${1:-}" == "--path" ]]; then
         path="$2"
+        shift 2
+    fi
+    if [[ "${1:-}" == "--flavor" ]]; then
+        flavor=(--flavor "$2")
         shift 2
     fi
     case_dir="$(dirname "$repo")"
     : >"$case_dir/calls.log"
     (
         cd "$case_dir"
+        # An empty array is spelled this way for bash 3.2, which takes it for an unset variable.
         env PATH="$path" FAKE_LOG="$case_dir/calls.log" FAKE_TARGET_DIR="$case_dir/target" \
-            FAKE_PODSPEC="$case_dir/podspec.template" "$@" "$repo/scripts/build-sdk-rn-ios.sh"
+            FAKE_PODSPEC="$case_dir/podspec.template" "$@" "$repo/scripts/build-sdk-rn-ios.sh" \
+            ${flavor[@]+"${flavor[@]}"}
     )
 }
 
@@ -348,7 +355,8 @@ expect_ok "ubrn gets exactly the triples that were built" \
     "aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios" -- ubrn_targets "$r"
 expect_ok "the target directory is asked for first, ubrn runs once and last" \
     "metadata rustc rustc rustc ubrn" -- calls "$r"
-for option in --locked --lib --release "--features uniffi,v1-modules" "--crate-type lib" \
+# `--features uniffi` alone: the default flavor, which the published bindings are built as.
+for option in --locked --lib --release "--features uniffi" "--crate-type lib" \
     "--crate-type staticlib"; do
     expect_ok "every cargo rustc call has $option" "$builds" -- \
         calls_with "$r" "cargo rustc" "$option"
@@ -376,6 +384,25 @@ expect_ok "cargo builds the default triples for an empty list" \
     "aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios" -- built "$r"
 expect_ok "ubrn gets the default triples for an empty list" \
     "aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios" -- ubrn_targets "$r"
+
+echo
+echo "the flavor"
+
+# Each flavor is built with the crate features nix/ffi.nix gives it (RELEASING.md, "Flavors"), so
+# a local build is the build that flavor's package is published with.
+for row in "default|uniffi" "legacy-compat|uniffi,v1-modules" "omni|uniffi,omni"; do
+    IFS='|' read -r flavor features <<<"$row"
+    r="$(make_repo)"
+    expect_success "building the $flavor flavor succeeds" -- run "$r" --flavor "$flavor"
+    expect_ok "every cargo rustc call of the $flavor flavor has --features $features" "$builds" -- \
+        calls_with "$r" "cargo rustc" "--features $features"
+    expect_ok "the $flavor flavor builds the default triples" \
+        "aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios" -- built "$r"
+done
+r="$(make_repo)"
+expect_fail "a flavor that does not exist is refused with the usage" \
+    "[--flavor default|legacy-compat|omni]" -- run "$r" --flavor v1
+expect_ok "a flavor that does not exist starts neither a build nor ubrn" 0 -- log_count "$r" '*'
 
 echo
 echo "a narrowed list"

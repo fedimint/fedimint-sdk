@@ -13,8 +13,11 @@ build-android-so:
 build-android-bindings:
     ./scripts/generate-android-bindings.sh
 
-build-android-sdk:
-    ./scripts/build-android-sdk.sh
+# The native library and the Kotlin generated from it. `flavor` is the flavor of the SDK to build
+# (RELEASING.md, "Flavors"): default, which has the v2 modules only and is what `org.fedimint:sdk`
+# ships, legacy-compat, with the v1 modules as well, or omni.
+build-android-sdk flavor="default":
+    ./scripts/build-android-sdk.sh --flavor {{flavor}}
 
 # Compile the library and the demo app against the freshly generated bindings.
 test-android-sdk: build-android-sdk
@@ -27,9 +30,10 @@ test-android-sdk: build-android-sdk
 # step from `test-android-e2e` on purpose: a Gradle
 # build alongside an emulator and a devimint federation starves the emulator
 # until Android's System UI stops responding, so the build finishes — daemon
-# and all — before either of those starts.
-build-android-apk:
-    nix develop --accept-flake-config .#android -c bash -c './scripts/build-android-sdk.sh && cd android && ./gradlew :app:assembleDebug'
+# and all — before either of those starts. `flavor` is the flavor of the SDK the
+# app is built with, as for build-android-sdk.
+build-android-apk flavor="default":
+    nix develop --accept-flake-config .#android -c bash -c './scripts/build-android-sdk.sh --flavor {{flavor}} && cd android && ./gradlew :app:assembleDebug'
 
 # Boot an emulator, install the example app and drive it with the Appium suite
 # (js/android/integration-tests) against a devimint federation — the Android
@@ -38,9 +42,10 @@ build-android-apk:
 # deliberately no federation-free variant: one way to run this suite, so what CI
 # does and what you can reproduce are the same thing. Builds the APK first (see
 # build-android-apk); the script itself only installs one. `shape` picks the
-# federation's module generation: v1 (mint, wallet, ln) or v2 (mintv2, walletv2,
-# lnv2).
-test-android-e2e shape="v1": build-android-apk
+# federation's module generation: v2 (mintv2, walletv2, lnv2) or v1 (mint,
+# wallet, ln). The default flavor of the SDK refuses a v1 federation, so v1
+# builds and drives the legacy-compat flavor, and v2 the default one, as CI does.
+test-android-e2e shape="v2": (build-android-apk if shape == "v1" { "legacy-compat" } else { "default" })
     FM_SDK_SHAPE={{shape}} nix develop --accept-flake-config .#android-tests -c scripts/setup_test_shell.sh bash scripts/e2e-android/run-android-e2e.sh
 
 # Test the release checks: the component, version and changelog scripts the
@@ -68,8 +73,8 @@ build-android-aar: build-android-sdk
 
 # Non-nix escape hatch: cross-compile + generate locally with cargo-ndk.
 # Needs the `.#android` shell (NDK, cargo-ndk, cmake/go for aws-lc-sys).
-build-android-local:
-    nix develop --accept-flake-config .#android -c ./scripts/build-android-sdk.sh --local
+build-android-local flavor="default":
+    nix develop --accept-flake-config .#android -c ./scripts/build-android-sdk.sh --local --flavor {{flavor}}
 
 # Boot the emulator the React Native example apps run on (created on first use, see the
 # script). Leave it running; pass emulator flags after the recipe name, e.g. -no-window.
@@ -92,28 +97,30 @@ rn-android-example app="react-native":
 # the SDKs. macOS host with Xcode required.
 #
 # IOS_TARGETS="aarch64-apple-darwin" narrows it to the host slice, which is all
-# `test-swift` needs and is roughly a quarter of the work.
-build-ios-lib:
-    nix develop --accept-flake-config .#ios -c ./scripts/build-ios-lib.sh
+# `test-swift` needs and is roughly a quarter of the work. `flavor` is the flavor
+# of the SDK to build, here and in the four recipes below: default, legacy-compat
+# or omni (RELEASING.md, "Flavors").
+build-ios-lib flavor="default":
+    nix develop --accept-flake-config .#ios -c ./scripts/build-ios-lib.sh --flavor {{flavor}}
 
 # The Apple native libraries via Nix — cachix-cached, see nix/ffi.nix. Nothing
 # compiles locally when the cache is warm; a cold run cross-compiles the crate
 # (heavy: rocksdb + aws-lc from C). This is what `build-swift` uses by default.
-build-ios-lib-nix:
-    ./scripts/nix-build-ios-lib.sh
+build-ios-lib-nix flavor="default":
+    ./scripts/nix-build-ios-lib.sh --flavor {{flavor}}
 
 # The Swift bindings, read out of an already-built .a.
 build-swift-bindings:
     ./scripts/generate-swift-bindings.sh
 
-build-swift:
-    ./scripts/build-ios-sdk.sh
+build-swift flavor="default":
+    ./scripts/build-ios-sdk.sh --flavor {{flavor}}
 
 # Non-nix escape hatch: cross-compile locally with plain cargo instead of
 # fetching from Cachix, for a machine that cannot or should not use Nix.
 # Needs the `.#ios` shell (Apple Rust targets, cmake/perl/go for aws-lc-sys).
-build-swift-local:
-    nix develop --accept-flake-config .#ios -c ./scripts/build-ios-sdk.sh --local
+build-swift-local flavor="default":
+    nix develop --accept-flake-config .#ios -c ./scripts/build-ios-sdk.sh --local --flavor {{flavor}}
 
 # Runs on the macOS slice of the XCFramework — no simulator boot needed.
 test-swift: build-swift
@@ -153,11 +160,12 @@ build-rn-android: generate-sdk-rn-bindings
 # then ubrn assembles the xcframework from those libraries and regenerates the bindings, building
 # nothing itself (scripts/build-sdk-rn-ios.sh). UBRN_IOS_TARGETS (comma separated) narrows the
 # slices; CI passes aarch64-apple-ios on pull requests. NIX_CONFIG serialises the build so rocksdb
-# and aws-lc-sys do not exhaust macos-latest's memory.
-build-rn-ios:
+# and aws-lc-sys do not exhaust macos-latest's memory. `flavor` is the flavor of the SDK to build;
+# the bindings ubrn regenerates are the committed ones for default and legacy-compat, not for omni.
+build-rn-ios flavor="default":
     nix develop --accept-flake-config .#ios -c pnpm --dir js install
     NIX_CONFIG=$'max-jobs = 1\ncores = 1' \
-      nix develop --accept-flake-config .#ios -c scripts/build-sdk-rn-ios.sh
+      nix develop --accept-flake-config .#ios -c scripts/build-sdk-rn-ios.sh --flavor {{flavor}}
     nix develop --accept-flake-config .#ios -c pnpm --dir js run build:reactnative
 
 # The xcframework @fedimint/react-native-bindings is published with, assembled from the Apple

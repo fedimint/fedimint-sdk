@@ -216,6 +216,11 @@ installs that APK on an emulator.
 Non-Nix escape hatch: `just build-android-local` (`scripts/build-android-sdk.sh
 --local`, via `cargo-ndk` in the `.#android` shell).
 
+Both build the default flavor, which has fedimint's v2 modules only and refuses
+a v1 federation. Pass a flavor to build another one, with either path:
+`just build-android-sdk legacy-compat`, `just build-android-apk legacy-compat`
+or `scripts/build-android-sdk.sh [--local] --flavor legacy-compat`.
+
 Gradle needs a JDK 17. `just build-android-apk` gets one from the `.#android` shell; the recipes that run
 Gradle directly (`test-android-sdk`, `build-android-aar`) use the host's, so those still need one installed.
 

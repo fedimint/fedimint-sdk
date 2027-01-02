@@ -3,9 +3,15 @@
 # Cross-compiles the Apple native libraries and nothing else — no bindings of
 # any language.
 #
-#   scripts/build-ios-lib.sh
+#   scripts/build-ios-lib.sh [--flavor <flavor>]
 #     -> rust/fedimint-sdk/target/<triple>/release/libfedimint_sdk.a
 #     -> rust/fedimint-sdk/target/lipo-ios-sim/release/libfedimint_sdk.a
+#
+# The libraries are the default flavor's, built with the crate's `uniffi` feature
+# alone (RELEASING.md, "Flavors"). `--flavor legacy-compat` adds the `v1-modules`
+# feature and `--flavor omni` the `omni` one, as scripts/nix-build-ios-lib.sh
+# does with the same option. They land in the same places, so the tree holds one
+# flavor at a time.
 #
 # This stands on its own for the same reason scripts/nix-build-android-so.sh
 # does: the native library is the input every binding generator shares.
@@ -39,10 +45,16 @@ LIB_NAME="libfedimint_sdk.a"
 DEFAULT_TARGETS="aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin"
 TARGETS="${IOS_TARGETS:-$DEFAULT_TARGETS}"
 
-if [[ -n "${1:-}" ]]; then
-    echo "usage: $0" >&2
-    exit 1
-fi
+# The crate features of the flavor, which are the ones nix/ffi.nix builds it with.
+case "$*" in
+    "" | "--flavor default") FEATURES=uniffi ;;
+    "--flavor legacy-compat") FEATURES=uniffi,v1-modules ;;
+    "--flavor omni") FEATURES=uniffi,omni ;;
+    *)
+        echo "usage: $0 [--flavor default|legacy-compat|omni]" >&2
+        exit 1
+        ;;
+esac
 
 # The record of what this invocation actually built, which is the only thing
 # downstream can safely act on. `--library` metadata extraction and XCFramework
@@ -100,13 +112,13 @@ for triple in $TARGETS; do
     # The manifest lists no `staticlib` (rust/fedimint-sdk/Cargo.toml says why), so
     # this build asks for one, with `lib` beside it so that rustc compiles the crate
     # as it does for every other build of it.
-    echo "==> cargo rustc --locked --release --lib --features uniffi,v1-modules --target $triple" \
+    echo "==> cargo rustc --locked --release --lib --features $FEATURES --target $triple" \
         "--crate-type lib --crate-type staticlib"
     (cd "$CRATE_DIR" && cargo rustc \
         --locked \
         --release \
         --lib \
-        --features uniffi,v1-modules \
+        --features "$FEATURES" \
         --target "$triple" \
         --crate-type lib \
         --crate-type staticlib)

@@ -30,11 +30,13 @@ separate so that shell doesn't pay for the emulator's multi-gigabyte closure), a
 this package — Nix supplies the Android toolchain around Appium, not Appium itself):
 
 ```bash
-just test-android-e2e        # a v1 federation (mint, wallet, ln)
-just test-android-e2e v2     # a v2 federation (mintv2, walletv2, lnv2)
+just test-android-e2e        # a v2 federation (mintv2, walletv2, lnv2)
+just test-android-e2e v1     # a v1 federation (mint, wallet, ln)
 ```
 
-That builds the example APK, then boots (or lets you pick) a device, starts Appium, and runs
+That builds the example APK with the flavor of the SDK the shape needs: the default flavor for
+`v2`, and the legacy-compat flavor for `v1`, since the default one has the v2 modules only and
+refuses a v1 federation ("Flavors" in [`RELEASING.md`](../../../RELEASING.md)). It then boots (or lets you pick) a device, starts Appium, and runs
 the suite inside a devimint federation. There is one way to run it on purpose: no
 federation-free variant, so what CI runs and what you can reproduce are the same thing.
 
@@ -107,11 +109,14 @@ starts fedimintd with (through `scripts/devimint-modules.sh`, which the Rust int
 `scripts/devimint-shape.sh` shares, so a shape means the same modules everywhere). It defaults to
 `v1`, which is what the browser package's tests (`js/web/web-sdk`) run through the same script.
 
-| shape   | modules                      | Android E2E | CI (`android-e2e.yml` matrix) |
-| ------- | ---------------------------- | ----------- | ----------------------------- |
-| `v1`    | `mint`, `wallet`, `ln`       | supported   | yes                           |
-| `v2`    | `mintv2`, `walletv2`, `lnv2` | supported   | yes                           |
-| `mixed` | v1 mint/wallet, `ln`+`lnv2`  | refused     | no                            |
+| shape   | modules                      | Android E2E | CI (`android-e2e.yml` matrix)  |
+| ------- | ---------------------------- | ----------- | ------------------------------ |
+| `v1`    | `mint`, `wallet`, `ln`       | supported   | the legacy-compat and omni APK |
+| `v2`    | `mintv2`, `walletv2`, `lnv2` | supported   | every flavor's APK             |
+| `mixed` | v1 mint/wallet, `ln`+`lnv2`  | refused     | no                             |
+
+The suite joins the federation with the app it is given, so the APK has to be of a flavor that
+runs the shape: an app built with the default flavor refuses a `v1` federation.
 
 `mixed` is refused by `run-android-e2e.sh` up front: the SDK rejects a federation that mixes
 module generations by design, so there is no successful payment to test there.

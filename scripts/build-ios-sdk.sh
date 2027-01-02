@@ -28,6 +28,10 @@
 # Only the XCFramework assembly lives here; everything else is delegated, so a
 # local build and CI can never run different bindgen invocations.
 #
+# Either producer builds the default flavor, with the crate's `uniffi` feature
+# alone (RELEASING.md, "Flavors"). `--flavor legacy-compat` and `--flavor omni`,
+# after `--local` when both are given, are passed on to it.
+#
 # Needs a macOS host with Xcode. The default path additionally needs Nix; the
 # --local path needs the Apple Rust targets and the cmake/perl/go that
 # aws-lc-sys's and rocksdb's C sources want — `nix develop .#ios` supplies all
@@ -44,15 +48,21 @@ LIB_NAME="libfedimint_sdk.a"
 MODE="nix"
 if [[ "${1:-}" == "--local" ]]; then
     MODE="local"
-elif [[ -n "${1:-}" ]]; then
-    echo "usage: $0 [--local]" >&2
-    exit 1
+    shift
 fi
+# What is left is the flavor, which both producers take in the same words.
+case "$*" in
+    "" | "--flavor default" | "--flavor legacy-compat" | "--flavor omni") ;;
+    *)
+        echo "usage: $0 [--local] [--flavor default|legacy-compat|omni]" >&2
+        exit 1
+        ;;
+esac
 
 if [[ "$MODE" == "nix" ]]; then
-    "$ROOT/scripts/nix-build-ios-lib.sh"
+    "$ROOT/scripts/nix-build-ios-lib.sh" "$@"
 else
-    "$ROOT/scripts/build-ios-lib.sh"
+    "$ROOT/scripts/build-ios-lib.sh" "$@"
 fi
 
 # Everything below keys off what that run *produced*, not off what is on disk: a
