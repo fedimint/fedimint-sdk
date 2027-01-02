@@ -137,8 +137,14 @@ build-ios-demo: build-swift
     nix develop --accept-flake-config .#ios -c bash -c 'cd ios/Demo && xcodegen generate'
     cd ios/Demo && xcodebuild build -project FedimintDemo.xcodeproj -scheme FedimintDemo -destination 'generic/platform=iOS Simulator'
 
-test:
-    nix develop --accept-flake-config .#wasm-tests -c pnpm --dir js run test
+# The browser package's tests (js/web/web-sdk), against a devimint federation of the given shape
+# and with the module that is staged in js/web/web-sdk/src/generated. The default is v2, which
+# the default flavor's module joins: the tests that move no money run, and the others are
+# skipped. v1 runs every test and needs the legacy-compat flavor's module staged first:
+#   nix develop .#wasm -c bash -c 'scripts/generate-sdk-web-bindings.sh "$(scripts/nix-build-sdk-wasm.sh --flavor legacy-compat)"'
+# and `pnpm --dir js build` after either, since the tests load the built package.
+test shape="v2":
+    FM_SDK_SHAPE={{shape}} nix develop --accept-flake-config .#wasm-tests -c pnpm --dir js run test
 
 # The browser package's bindings, regenerated from the Nix-built wasm module. Run after any
 # change to rust/fedimint-sdk's UniFFI surface and commit the result; CI checks it is fresh.

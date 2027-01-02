@@ -45,6 +45,9 @@ export default defineConfig({
             // fallback matches devimint's current hard-coded default. `||` so a
             // set-but-empty variable also falls back, like `:-` in the setup script.
             FAUCET: `http://localhost:${process.env.FM_PORT_FAUCET || '15243'}`,
+            // The generation of the federation's modules, which scripts/setup_test_shell.sh
+            // exports: v1 unless the caller asked for v2.
+            SHAPE: process.env.FM_SDK_SHAPE || 'v1',
           },
           testTimeout: 180_000,
         },

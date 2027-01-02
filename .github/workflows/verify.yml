@@ -213,11 +213,25 @@ jobs:
           EOF
           echo "sizes=$(<"$RUNNER_TEMP/sdk-web-wasm-size-head.txt")" >>"$GITHUB_OUTPUT"
 
-      # The tests run against a federation of the v1 shape (scripts/setup_test_shell.sh), which
-      # the default flavor, measured above, refuses. So they run the legacy-compat flavor's
-      # module, which has the v1 modules as well and the same bindings: the action builds it,
-      # checks again that the bindings it generates are the committed ones, and stages it where
-      # the build above staged the default one.
+      # The module staged now is the default flavor's, the one `@fedimint/web-sdk` ships. It has
+      # the v2 modules only, so it is driven against a federation of the v2 shape: the tests that
+      # hold on either shape run, which open a session, join the federation, read it and close,
+      # reopen and forget it. The tests that move money are written for v1 and are skipped here
+      # (`v1Test` in js/web/web-sdk/src/__tests__/fixtures.ts says why); they run below.
+      - name: Run pnpm tests, the default flavor on a v2 federation
+        shell: bash
+        run: |
+          nix develop --accept-flake-config .#wasm-tests --command bash << 'EOF'
+            set -euo pipefail
+            pnpm --dir js build
+            FM_SDK_SHAPE=v2 pnpm --dir js test
+          EOF
+
+      # Every test runs against a federation of the v1 shape (scripts/setup_test_shell.sh), which
+      # the default flavor refuses. So they run the legacy-compat flavor's module, which has the
+      # v1 modules as well and the same bindings: the action builds it, checks again that the
+      # bindings it generates are the committed ones, and stages it where the build above staged
+      # the default one.
       - name: Build SDK web bindings, legacy-compat flavor, for the tests
         uses: ./.github/actions/build-sdk-web
         with:

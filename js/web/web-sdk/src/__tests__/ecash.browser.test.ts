@@ -5,10 +5,10 @@ import {
   ErrorCode,
   OperationKind,
 } from '@fedimint/web-sdk'
-import { faucet, sdkTest, withSession } from './fixtures'
+import { faucet, v1Test, withSession } from './fixtures'
 
 describe('ecash', () => {
-  sdkTest('refuses a quote on an empty wallet', async ({ federation }) => {
+  v1Test('refuses a quote on an empty wallet', async ({ federation }) => {
     const ecash = (await federation.ecash())!
     await expect(ecash.quote(1_000n)).rejects.toMatchObject({
       name: 'SdkError',
@@ -16,7 +16,7 @@ describe('ecash', () => {
     })
   })
 
-  sdkTest(
+  v1Test(
     'sends notes out of band, and another wallet redeems them',
     async ({ session, funded }) => {
       const { federation, balance } = funded
@@ -65,7 +65,7 @@ describe('ecash', () => {
     },
   )
 
-  sdkTest('a wallet can redeem its own notes', async ({ session, funded }) => {
+  v1Test('a wallet can redeem its own notes', async ({ session, funded }) => {
     const { federation, balance } = funded
     const ecash = (await federation.ecash())!
     const sent = await ecash.send(await ecash.quote(5_000n))

@@ -1,12 +1,12 @@
 import { describe, expect } from 'vitest'
 import { ErrorCode } from '@fedimint/web-sdk'
-import { sdkTest } from './fixtures'
+import { v1Test } from './fixtures'
 
 // Deposits and withdrawals settle only with mined blocks, which devimint's faucet cannot mine;
 // the crate's own tests cover that with bitcoin-cli. What is tested here is what the browser
 // reaches without a block: the address, the quote and the deposit subscription.
 describe('onchain', () => {
-  sdkTest(
+  v1Test(
     'hands out a fresh regtest deposit address each time',
     async ({ federation }) => {
       const onchain = (await federation.onchain())!
@@ -16,7 +16,7 @@ describe('onchain', () => {
     },
   )
 
-  sdkTest('refuses a quote it cannot fill', async ({ federation }) => {
+  v1Test('refuses a quote it cannot fill', async ({ federation }) => {
     const onchain = (await federation.onchain())!
     // A well-formed address for the wrong chain, from `bitcoin`'s own test suite.
     const mainnet = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq'
@@ -38,7 +38,7 @@ describe('onchain', () => {
     })
   })
 
-  sdkTest(
+  v1Test(
     'a deposit subscription waits until it is aborted',
     async ({ federation }) => {
       const onchain = (await federation.onchain())!

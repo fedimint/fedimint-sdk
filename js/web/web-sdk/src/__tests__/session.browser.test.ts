@@ -1,6 +1,6 @@
 import { describe, expect } from 'vitest'
 import { ErrorCode, FederationStatus_Tags, openSdk } from '@fedimint/web-sdk'
-import { fund, sdkTest, uniqueStorage, withSession } from './fixtures'
+import { fund, sdkTest, uniqueStorage, v1Test, withSession } from './fixtures'
 
 // What crosses the worker boundary before anything is joined: opening and closing, the storage
 // claim, the seed, and the errors each of them reports.
@@ -72,7 +72,7 @@ describe('session', () => {
     },
   )
 
-  sdkTest(
+  v1Test(
     'an abort ends a waiting call, and an aborted signal is refused up front',
     async ({ federation }) => {
       const updates = await federation.balanceUpdates()
@@ -94,7 +94,7 @@ describe('session', () => {
     },
   )
 
-  sdkTest(
+  v1Test(
     'a funded wallet comes back after a restart',
     async ({ storage, session, federation }) => {
       const balance = await fund(federation)
