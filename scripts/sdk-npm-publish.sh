@@ -23,6 +23,15 @@
 # the newest beta. `latest` stays where it is when it is on a release, or on a version the beta
 # is not newer than, and the script says so.
 #
+# A beta of the React Native SDK in one flavor alone moves no `latest`. The wrapper is one package
+# for every flavor and names the exact version of the bindings as a peer, so the wrapper of such a
+# release fits that flavor's bindings only. Were `latest` of the wrapper moved to it, a plain
+# `npm install` of the wrapper and another flavor's bindings would not resolve until the next
+# release in every flavor, and were `latest` of the flavor's bindings moved without it, a plain
+# install of that flavor would not either. So `latest` of each package stays on the last release
+# that was in every flavor, where the wrapper fits all of them. The web SDK has no package that
+# its flavors share, so there a beta in one flavor moves `latest` of that flavor's package.
+#
 # The tarballs of a component were tested together, and only they are ever released. A release
 # that stopped half way can be run again with the same tarballs: a package whose version is
 # already on npm is skipped, and so is one that turns out to be on npm although `npm publish`
@@ -408,12 +417,18 @@ if ((dry_run)); then
 fi
 
 check_npm
+# Whether `latest` follows this beta: not when it is of the React Native SDK in one flavor alone,
+# as the header says.
+follow=0
+if [[ "$tag" == beta ]] && ! [[ "$component" == react-native && -n "$flavor" ]]; then
+    follow=1
+fi
 # Nothing is uploaded before every package has passed, and where `latest` goes is decided before
 # anything is uploaded too.
 plans=()
 for i in "${!packages[@]}"; do
     preflight "${tarballs[i]}" "${packages[i]}" "$version" "$tag"
-    if [[ "$tag" == beta ]]; then
+    if ((follow)); then
         plan="$(latest_plan "${packages[i]}" "$version")" || exit 1
         plans+=("$plan")
     fi
@@ -422,10 +437,13 @@ for i in "${!packages[@]}"; do
     publish_one "${tarballs[i]}" "${packages[i]}" "$version" "$tag"
 done
 # In the order the packages were published in, once they all are.
-if [[ "$tag" == beta ]]; then
+if ((follow)); then
     for i in "${!packages[@]}"; do
         move_latest "${packages[i]}" "$version" "${plans[i]}"
     done
+elif [[ "$tag" == beta ]]; then
+    echo "latest of every package stays where it is: $version is in the $flavor flavor alone, and" \
+        "its wrapper fits no other flavor's bindings"
 fi
 names=()
 for tarball in "${tarballs[@]}"; do

@@ -60,7 +60,9 @@ The other flavors do not get that version: their next release takes the next ver
 line, like a component that a point release left out. The React Native wrapper is published
 with any flavor, at the release's version, and only fits bindings of that version, so after
 a release in one flavor `@fedimint/react-native@beta` does not fit the other flavors' bindings
-until a release in all of them. The documentation site installs the default bindings, so a
+until a release in all of them. For the same reason such a release moves `latest` of no React
+Native package: a plain `npm install` keeps getting the last release that was in every flavor,
+whose wrapper fits each of them. The documentation site installs the default bindings, so a
 release without them does not deploy it.
 
 ## Versions

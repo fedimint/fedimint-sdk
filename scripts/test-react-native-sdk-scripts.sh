@@ -1793,10 +1793,17 @@ expect_equal "the omni flavor alone publishes its bindings and the wrapper" \
     "$(publishes beta "$FT" "$NT")" "$(publish_log "$d")"
 expect_equal "SHA256SUMS of the omni flavor alone lists the two tarballs" \
     "$(sha256 "$d/$FT")  $FT"$'\n'"$(sha256 "$d/$NT")  $NT" "$(cat "$d/SHA256SUMS")"
-expect_equal "the omni flavor alone moves latest of its two packages" \
-    "dist-tag add $OMNI@$VERSION latest"$'\n'"dist-tag add $WRAPPER@$VERSION latest" "$(tags_log)"
-expect_equal "the omni flavor alone leaves the default bindings where they were" 0.0.0 \
-    "$(registry_tag "$BINDINGS" latest)"
+# The wrapper of such a release fits the omni bindings only, so `latest` of no package follows
+# it: a plain install of the wrapper and any flavor's bindings still gets a pair that fits.
+expect_equal "the omni flavor alone moves no latest" "" "$(tags_log)"
+expect_contains "the omni flavor alone says that latest stays, and why" \
+    "latest of every package stays where it is: $VERSION is in the omni flavor alone" "$OUT"
+for name in "$WRAPPER" "$OMNI" "$BINDINGS" "$LEGACY"; do
+    expect_equal "the omni flavor alone leaves latest of $name where it was" 0.0.0 \
+        "$(registry_tag "$name" latest)"
+done
+expect_equal "the omni flavor alone puts beta of the wrapper on the release" "$VERSION" \
+    "$(registry_tag "$WRAPPER" beta)"
 fresh "$VERSION"
 rm "${d:?}/$BT" "$FAKE_NPM/dist-tags/${BINDINGS//\//__}.json"
 run "$publish" --flavor omni react-native "$d"
@@ -1807,6 +1814,7 @@ run "$publish" --flavor default react-native "$d"
 expect_equal "a release of the default flavor alone succeeds" 0 "$STATUS"
 expect_equal "the default flavor alone publishes its bindings and the wrapper" \
     "$(publishes beta "$BT" "$NT")" "$(publish_log "$d")"
+expect_equal "the default flavor alone moves no latest either" "" "$(tags_log)"
 fresh "$VERSION"
 run "$publish" --flavor legacy-compat react-native "$d"
 expect_equal "a release of the legacy-compat flavor alone succeeds" 0 "$STATUS"
@@ -1827,6 +1835,9 @@ run "$publish" --flavor omni web "$d"
 expect_equal "web: a release of the omni flavor alone succeeds" 0 "$STATUS"
 expect_equal "web: the omni flavor alone publishes one package" "$(publishes beta "$WFT")" \
     "$(publish_log "$d")"
+# The web SDK has no package that its flavors share, so `latest` of the flavor follows its beta.
+expect_equal "web: the omni flavor alone moves latest of its package" \
+    "dist-tag add $WEB_OMNI@$VERSION latest" "$(tags_log)"
 fresh_web "$VERSION"
 run "$publish" --flavor default web "$d"
 expect_equal "web: a release of the default flavor alone succeeds" 0 "$STATUS"
