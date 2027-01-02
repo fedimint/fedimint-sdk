@@ -21,14 +21,19 @@ export interface ObservableOperation<S> {
  * The subscription is keyed on `federation.id()`, so a new handle for the same federation does
  * not restart it. A stream that fails (`FederationClosed` once the federation or the SDK is
  * closed) is reported to `onError`, the balance goes back to `undefined`, and it is not
- * retried. To watch again after reopening, remount the component, for example with a React
- * `key`.
+ * retried. Pass a stable `sessionKey` (the open session or a reset counter) and change it
+ * after reopening to restart even when the federation id stays the same. Keys are compared
+ * with `Object.is`; do not create a new key on every render. Publish the new key and handle
+ * in the same render (for example in one state object), or pass `undefined` as the source
+ * while reopening. Changing the key with an old closed handle starts a failed subscription;
+ * a later same-id handle alone does not retry it.
  */
 export function useBalance(
   federation: FederationLike | undefined,
   onError?: (err: unknown) => void,
+  sessionKey?: unknown,
 ): Amount | undefined {
-  return useUpdates(federation, (f) => f.balanceUpdates(), onError)
+  return useUpdates(federation, (f) => f.balanceUpdates(), onError, sessionKey)
 }
 
 /**
@@ -37,26 +42,34 @@ export function useBalance(
  *
  * Keyed on `operation.id()`. A failure to observe is reported to `onError`, the state goes back
  * to `undefined`, and it is not retried; it is never the operation's outcome, which is a state.
+ * Change `sessionKey` together with the reopened handle, or pass `undefined` while reopening.
+ * A later same-id handle alone does not restart a subscription opened with an old handle.
  */
 export function useOperation<S>(
   operation: ObservableOperation<S> | undefined,
   onError?: (err: unknown) => void,
+  sessionKey?: unknown,
 ): S | undefined {
-  return useUpdates(operation, (o) => o.updates(), onError)
+  return useUpdates(operation, (o) => o.updates(), onError, sessionKey)
 }
 
 /**
- * Pulls `open(source)`'s cursor while `source.id()` stays the same. The first `next()` is the
+ * Pulls `open(source)`'s cursor while the source id and session key stay the same. The first `next()` is the
  * current value, and `undefined` is the clean end. Unmounting or a new id aborts the pending
- * `next()`.
+ * `next()`. Changing the session key also aborts and clears the previous value.
  */
 function useUpdates<Source extends { id(): string }, T>(
   source: Source | undefined,
   open: (source: Source) => Updates<T>,
   onError: ((err: unknown) => void) | undefined,
+  sessionKey: unknown,
 ): T | undefined {
   const key = source?.id()
-  const [latest, setLatest] = useState<{ key: string; value: T }>()
+  const [latest, setLatest] = useState<{
+    key: string
+    sessionKey: unknown
+    value: T
+  }>()
   // Read when a failure arrives. Set at commit, so a render React abandons cannot replace it.
   const onErrorRef = useRef(onError)
   useLayoutEffect(() => {
@@ -76,7 +89,7 @@ function useUpdates<Source extends { id(): string }, T>(
         for (;;) {
           const value = await updates.next({ signal })
           if (signal.aborted || value === undefined) return
-          setLatest({ key, value })
+          setLatest({ key, sessionKey, value })
         }
       } catch (err) {
         if (signal.aborted) return
@@ -99,7 +112,11 @@ function useUpdates<Source extends { id(): string }, T>(
       // Without this, the same id coming back would show the old value until its cursor yields.
       setLatest(undefined)
     }
-  }, [key])
+  }, [key, sessionKey])
 
-  return latest !== undefined && latest.key === key ? latest.value : undefined
+  return latest !== undefined &&
+    latest.key === key &&
+    Object.is(latest.sessionKey, sessionKey)
+    ? latest.value
+    : undefined
 }

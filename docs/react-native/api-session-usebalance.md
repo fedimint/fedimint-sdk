@@ -8,17 +8,21 @@ description: 'A React hook that follows the balance of a federation.'
 <!-- signature: typeof useBalance -->
 
 ```ts
-useBalance(federation: FederationLike | undefined, onError?: (err: unknown) => void): Amount | undefined
+useBalance(federation: FederationLike | undefined, onError?: (err: unknown) => void, sessionKey?: unknown): Amount | undefined
 ```
 
 A React hook that follows the balance of a `federation`.
 
 **Parameters**
 
-| Name         | Type                          | Description                                   |
-| ------------ | ----------------------------- | --------------------------------------------- |
-| `federation` | `FederationLike \| undefined` | The `federation` to watch.                    |
-| `onError`    | `(err: unknown) => void`      | Optional. Receives the failure of the stream. |
+| Name         | Type                          | Description                                                                                                                   |
+| ------------ | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `federation` | `FederationLike \| undefined` | The `federation` to watch.                                                                                                    |
+| `onError`    | `(err: unknown) => void`      | Optional. Receives the failure of the stream.                                                                                 |
+| `sessionKey` | `unknown`                     | Optional stable session identity or reset counter, compared with `Object.is`. Change it in the same render as the new handle. |
+
+Change the key and handle together, or pass `undefined` as the source while reopening.
+See [Session, step 03](./session.md#step-03) for an atomic update example.
 
 **Returns.** `Amount | undefined`. The live balance in msat (a bigint). It is `undefined` until the first value arrives, and after a failure.
 
@@ -30,8 +34,15 @@ A React hook that follows the balance of a `federation`.
 ```tsx [example.tsx]
 import { useBalance, type FederationLike } from '@fedimint/react-native'
 
-export function useBalanceSats(fed: FederationLike | undefined) {
-  const msat = useBalance(fed, (err) => console.log('balance watch', err)) // [!code focus]
+export function useBalanceSats(
+  fed: FederationLike | undefined,
+  sessionKey?: unknown,
+) {
+  const msat = useBalance(
+    fed, // [!code focus]
+    (err) => console.log('balance watch', err), // [!code focus]
+    sessionKey, // [!code focus]
+  )
   return msat === undefined ? undefined : msat / 1000n
 }
 ```
