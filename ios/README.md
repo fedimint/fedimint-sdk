@@ -363,6 +363,12 @@ just build-ios-lib        # just the cargo half
 tree — per-triple archives, the lipo'd simulator slice, and
 `target/apple-slices.txt` — so everything downstream is identical either way.
 
+Both build the default flavor of the SDK, which has fedimint's v2 modules only
+and refuses a v1 federation. Pass a flavor to build another one:
+`just build-swift legacy-compat`, `just build-swift-local legacy-compat`, or
+`--flavor legacy-compat` after `--local` on the scripts. "Flavors" in
+[`RELEASING.md`](../RELEASING.md) says what each carries.
+
 A full build produces four targets. To iterate faster, narrow it:
 
 ```sh

@@ -18,6 +18,20 @@ import {
 
 const FAUCET = import.meta.env.FAUCET
 
+/**
+ * The generation of the federation's modules, as scripts/setup_test_shell.sh stood it up: `v1`
+ * (mint, wallet, ln) or `v2` (mintv2, walletv2, lnv2). A module of the default flavor has the v2
+ * modules only and refuses a v1 federation, so which shape a run has depends on the module that
+ * is staged: CI runs the default flavor on v2 and the legacy-compat flavor on v1.
+ */
+export const SHAPE: 'v1' | 'v2' = import.meta.env.SHAPE === 'v2' ? 'v2' : 'v1'
+
+/** The module kinds a preview of the federation lists, for each shape. */
+export const MODULES = {
+  v1: ['mint', 'wallet', 'ln'],
+  v2: ['mintv2', 'walletv2', 'lnv2'],
+} as const
+
 // devimint's faucet: it hands out its federation's invite code, and pays and issues invoices
 // through its gateway. Amounts are in millisatoshis.
 async function call(path: string, body?: string): Promise<string> {
@@ -132,6 +146,16 @@ export const sdkTest = base.extend<Fixtures>({
     await use({ federation, balance })
   },
 })
+
+/**
+ * `sdkTest` for a test that holds only on a v1 federation, and is skipped on a v2 one: every
+ * test that moves money, and those that pin a quote, an address or an error of one generation.
+ * The generations differ in fees, in the amounts ecash comes in and in how a gateway is picked,
+ * and devimint funds only one of the gateways that lnv2 picks from, so these tests would need
+ * amounts and a setup of their own for v2. The tests left as `sdkTest` move no money and run on
+ * either shape: they are what drives the default flavor's module against a federation.
+ */
+export const v1Test: typeof sdkTest.skip = sdkTest.skipIf(SHAPE !== 'v1')
 
 /** Opens another session for the duration of `run`, on a storage of its own unless given. */
 export async function withSession<T>(

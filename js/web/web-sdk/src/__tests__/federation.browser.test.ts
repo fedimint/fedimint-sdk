@@ -9,7 +9,7 @@ import {
   OperationKind,
   OperationSupport,
 } from '@fedimint/web-sdk'
-import { fund, nextMatching, sdkTest } from './fixtures'
+import { MODULES, SHAPE, fund, nextMatching, sdkTest, v1Test } from './fixtures'
 
 describe('preview and join', () => {
   sdkTest(
@@ -20,10 +20,12 @@ describe('preview and join', () => {
       expect(preview.id).toBe(await invite.federationId())
       expect(preview.network).toBe(Network.Regtest)
       expect(preview.guardians).toBeGreaterThan(0)
-      // The v1 shape scripts/setup_test_shell.sh stands up.
+      // The shape scripts/setup_test_shell.sh stood up, and none of the other generation.
       expect(preview.modules).toEqual(
-        expect.arrayContaining(['mint', 'wallet', 'ln']),
+        expect.arrayContaining([...MODULES[SHAPE]]),
       )
+      for (const kind of MODULES[SHAPE === 'v1' ? 'v2' : 'v1'])
+        expect(preview.modules).not.toContain(kind)
       expect(preview.meta).toBeInstanceOf(Map)
       expect(await session.sdk.storedFederations()).toEqual([])
     },
@@ -141,7 +143,7 @@ describe('lifecycle', () => {
 })
 
 describe('balance and activity', () => {
-  sdkTest(
+  v1Test(
     'balance updates report the current balance, then each change',
     async ({ federation }) => {
       const updates = await federation.balanceUpdates()
@@ -163,7 +165,7 @@ describe('balance and activity', () => {
     },
   )
 
-  sdkTest(
+  v1Test(
     'activity lists the funding receive, and operation(id) opens it',
     async ({ funded }) => {
       const { federation } = funded

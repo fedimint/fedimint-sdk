@@ -16,7 +16,7 @@ export type TestClass = (new () => AppiumTestBase) & {
 }
 
 // Order matters for a run of `all`: the two local tests come first because
-// they need no federation, then the federation-backed ones in an order that
+// they join no federation, then the federation-backed ones in an order that
 // lets each inherit the last one's state (joined, then funded) instead of
 // resetting the app and joining again. The runner enforces the states
 // regardless — this ordering only decides how much work it repeats.

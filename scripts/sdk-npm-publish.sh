@@ -2,11 +2,12 @@
 #
 # Publishes the tarballs of the npm packages of a component to npm.
 #
-#   scripts/sdk-npm-publish.sh <component> <dir>
-#   scripts/sdk-npm-publish.sh --dry-run <component> <dir>
+#   scripts/sdk-npm-publish.sh [--dry-run] [--flavor <flavor>] <component> <dir>
 #
 # <component> is one that publishes to npm, `react-native` or `web`, and its packages are the ones
-# component_npm_packages names in sdk-components.sh, in the order they are published. <dir> holds
+# component_npm_packages names in sdk-components.sh, in the order they are published. With
+# `--flavor`, they are the packages of a release in that flavor alone (sdk-release.sh, rule 6):
+# the other flavors' packages are not looked for and not published. <dir> holds
 # their tarballs, as scripts/<component>-sdk-pack.sh wrote them: for each package exactly one
 # `<name>-<version>.tgz`, where <name> is the package name without its `@` and with `/` replaced
 # by `-`, which is what `pnpm pack` names it. Every tarball must hold the package it is named for,
@@ -22,6 +23,15 @@
 # the newest beta. `latest` stays where it is when it is on a release, or on a version the beta
 # is not newer than, and the script says so.
 #
+# A beta of the React Native SDK in one flavor alone moves no `latest`. The wrapper is one package
+# for every flavor and names the exact version of the bindings as a peer, so the wrapper of such a
+# release fits that flavor's bindings only. Were `latest` of the wrapper moved to it, a plain
+# `npm install` of the wrapper and another flavor's bindings would not resolve until the next
+# release in every flavor, and were `latest` of the flavor's bindings moved without it, a plain
+# install of that flavor would not either. So `latest` of each package stays on the last release
+# that was in every flavor, where the wrapper fits all of them. The web SDK has no package that
+# its flavors share, so there a beta in one flavor moves `latest` of that flavor's package.
+#
 # The tarballs of a component were tested together, and only they are ever released. A release
 # that stopped half way can be run again with the same tarballs: a package whose version is
 # already on npm is skipped, and so is one that turns out to be on npm although `npm publish`
@@ -35,7 +45,10 @@
 # already on a newer version, a later release has replaced this one, and the script stops.
 #
 # Every package is checked before anything is uploaded: one whose version is on npm has to be
-# there as the local tarball, and one whose version is not must not move its dist-tag back. Where
+# there as the local tarball, and one whose version is not must not move its dist-tag back. A
+# package that has no version on npm at all is refused there as well: trusted publishing only
+# publishes to a package that exists, so its upload would fail after the packages before it went
+# out. Where
 # `latest` goes is decided then too. A release that is refused there has uploaded nothing. When
 # the script succeeds, the files in <dir> are exactly what is on npm, and <dir>/SHA256SUMS lists
 # their SHA-256 digests in the format `sha256sum -c` reads, for the GitHub Release to carry.
@@ -178,11 +191,12 @@ on_npm() {
 }
 
 # Prints the version the dist-tag $2 of the package $1 is on, or nothing when the package has no
-# such dist-tag or was never published. Stops when npm cannot say: a dist-tag that cannot be
+# such dist-tag or was never published. With $3 set to `refuse`, a package that was never
+# published stops the script instead. Stops when npm cannot say: a dist-tag that cannot be
 # read must not look like one that is not there. It prints, so call it as
 # `x="$(dist_tag ...)" || exit 1`: its own exit only leaves the command substitution.
 dist_tag() {
-    local name="$1" tag="$2" out status=0 code
+    local name="$1" tag="$2" missing="${3:-}" out status=0 code
     out="$(npm view "$name" dist-tags --json 2>/dev/null)" || status=$?
     if ((status == 0)); then
         printf '%s' "$out" | node -e '
@@ -201,8 +215,15 @@ dist_tag() {
         const error = JSON.parse(require("fs").readFileSync(0, "utf8")).error;
         if (error && typeof error.code === "string") console.log(error.code);
     ' 2>/dev/null || true)"
-    # A package that was never published has no dist-tag to move.
-    [[ "$code" != E404 ]] || return 0
+    if [[ "$code" == E404 ]]; then
+        [[ "$missing" != refuse ]] ||
+            die "$name has no version on npm, and a release cannot create a package: trusted" \
+                "publishing only publishes to one that exists. Publish its placeholder and add" \
+                "its trusted publisher first (RELEASING.md, \"The first release of the web" \
+                "SDK\"). Nothing was uploaded."
+        # A package that was never published has no dist-tag to move.
+        return 0
+    fi
     if [[ -n "$code" ]]; then
         die "cannot read the dist-tags of $name from npm: error code $code; nothing was" \
             "uploaded, run the release again when npm answers"
@@ -212,10 +233,11 @@ dist_tag() {
 }
 
 # Stops the script when the dist-tag $3 of the package $1 is on a version that $2 is not newer
-# than: publishing $2 under it would move the dist-tag back.
+# than: publishing $2 under it would move the dist-tag back. It also stops when the package has
+# no version on npm at all.
 need_newer_than_tag() {
     local name="$1" version="$2" tag="$3" current
-    current="$(dist_tag "$name" "$tag")" || exit 1
+    current="$(dist_tag "$name" "$tag" refuse)" || exit 1
     [[ -n "$current" ]] || return 0
     "$VERSION_SCRIPT" check-newer --published "$version" <<<"$current" >/dev/null 2>&1 ||
         die "the dist-tag $tag of $name is on $current, and $version is not newer: publishing" \
@@ -240,7 +262,7 @@ need_same_tarball() {
 
 # Looks at $2@$3, the package in the tarball $1, before anything is uploaded. Stops the script
 # when the version is on npm as another tarball, or when it is not on npm and publishing it
-# under the dist-tag $4 would move that dist-tag back.
+# under the dist-tag $4 would move that dist-tag back, or the package was never published.
 preflight() {
     local tarball="$1" name="$2" version="$3" tag="$4"
     if on_npm "$name" "$version"; then
@@ -325,29 +347,35 @@ tarball_stem() {
 }
 
 dry_run=0
-case $# in
-    2)
-        [[ "$1" != -* ]] || usage
-        component="$1"
-        dir="$2"
-        ;;
-    3)
-        [[ "$1" == --dry-run ]] || usage
-        dry_run=1
-        component="$2"
-        dir="$3"
-        ;;
-    *) usage ;;
-esac
+flavor=""
+while (($# > 0)); do
+    case "$1" in
+        --dry-run)
+            ((!dry_run)) || usage
+            dry_run=1
+            shift
+            ;;
+        --flavor)
+            [[ -z "$flavor" && $# -ge 2 ]] || usage
+            flavor="$2"
+            shift 2
+            ;;
+        *) break ;;
+    esac
+done
+[[ $# -eq 2 && "$1" != -* && "$2" != -* ]] || usage
+component="$1"
+dir="$2"
 
 need node "to read the tarballs"
 need tar "to read the tarballs"
 need npm "to publish"
 is_component "$component" || exit 1
+[[ -z "$flavor" ]] || is_flavor "$flavor" || exit 1
 packages=()
 while IFS= read -r package; do
     packages+=("$package")
-done < <(component_npm_packages "$component")
+done < <(component_npm_packages "$component" "$flavor")
 if ((${#packages[@]} == 0)); then
     die "the component $component has no npm package, so there is nothing to publish to npm"
 fi
@@ -389,12 +417,18 @@ if ((dry_run)); then
 fi
 
 check_npm
+# Whether `latest` follows this beta: not when it is of the React Native SDK in one flavor alone,
+# as the header says.
+follow=0
+if [[ "$tag" == beta ]] && ! [[ "$component" == react-native && -n "$flavor" ]]; then
+    follow=1
+fi
 # Nothing is uploaded before every package has passed, and where `latest` goes is decided before
 # anything is uploaded too.
 plans=()
 for i in "${!packages[@]}"; do
     preflight "${tarballs[i]}" "${packages[i]}" "$version" "$tag"
-    if [[ "$tag" == beta ]]; then
+    if ((follow)); then
         plan="$(latest_plan "${packages[i]}" "$version")" || exit 1
         plans+=("$plan")
     fi
@@ -403,10 +437,13 @@ for i in "${!packages[@]}"; do
     publish_one "${tarballs[i]}" "${packages[i]}" "$version" "$tag"
 done
 # In the order the packages were published in, once they all are.
-if [[ "$tag" == beta ]]; then
+if ((follow)); then
     for i in "${!packages[@]}"; do
         move_latest "${packages[i]}" "$version" "${plans[i]}"
     done
+elif [[ "$tag" == beta ]]; then
+    echo "latest of every package stays where it is: $version is in the $flavor flavor alone, and" \
+        "its wrapper fits no other flavor's bindings"
 fi
 names=()
 for tarball in "${tarballs[@]}"; do

@@ -24,6 +24,12 @@
 # Only the cargo-ndk build lives here; everything else is delegated, so a
 # local build and CI can never run different bindgen invocations.
 #
+# Either way the library is the default flavor's, built with the crate's
+# `uniffi` feature alone, as the published `org.fedimint:sdk` is (RELEASING.md,
+# "Flavors"). `--flavor legacy-compat` adds the `v1-modules` feature and
+# `--flavor omni` the `omni` one, after `--local` when both are given. The
+# bindings are generated from what was built, so they are that flavor's too.
+#
 # The --local path needs the NDK, the Android Rust targets, cargo-ndk, and
 # the cmake + gnumake + go aws-lc-sys's C sources need on PATH — `nix develop
 # .#android` (or CI's non-Nix runner) supplies all of that; fully outside Nix,
@@ -42,17 +48,26 @@ MIN_SDK=28
 MODE="nix"
 if [[ "${1:-}" == "--local" ]]; then
     MODE="local"
-elif [[ "${1:-}" != "" ]]; then
-    echo "usage: $0 [--local]" >&2
-    exit 1
+    shift
 fi
+# The flavor, and the crate features nix/ffi.nix builds it with.
+FLAVOR=default
+case "$*" in
+    "" | "--flavor default") FEATURES=uniffi ;;
+    "--flavor legacy-compat") FLAVOR=legacy-compat FEATURES=uniffi,v1-modules ;;
+    "--flavor omni") FLAVOR=omni FEATURES=uniffi,omni ;;
+    *)
+        echo "usage: $0 [--local] [--flavor default|legacy-compat|omni]" >&2
+        exit 1
+        ;;
+esac
 
 # ---------------------------------------------------------------------------
 # Native library
 # ---------------------------------------------------------------------------
 
 if [[ "$MODE" == "nix" ]]; then
-    "$ROOT/scripts/nix-build-android-so.sh" "$JNI_LIBS"
+    "$ROOT/scripts/nix-build-android-so.sh" --flavor "$FLAVOR" "$JNI_LIBS"
 else
     if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
         SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -81,7 +96,7 @@ else
         --target x86_64 \
         --platform "$MIN_SDK" \
         --output-dir "$JNI_LIBS" \
-        rustc --release --lib --features uniffi,v1-modules --crate-type lib --crate-type cdylib)
+        rustc --release --lib --features "$FEATURES" --crate-type lib --crate-type cdylib)
 
     # cargo-ndk copies every cdylib it finds in the target dir, which sweeps up
     # a few dependency cdylibs (iroh's, at the time of writing) alongside ours.

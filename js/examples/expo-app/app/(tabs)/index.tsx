@@ -14,9 +14,6 @@ import {
 } from '../../src/components'
 import s from '../../src/styles'
 
-const TESTNET_FEDERATION_CODE =
-  'fed11qgqrgvnhwden5te0v9k8q6rp9ekh2arfdeukuet595cr2ttpd3jhq6rzve6zuer9wchxvetyd938gcewvdhk6tcqqysptkuvknc7erjgf4em3zfh90kffqf9srujn6q53d6r056e4apze5cw27h75'
-
 const JoinFederation = ({
   joined,
   refresh,
@@ -24,7 +21,7 @@ const JoinFederation = ({
   joined: boolean
   refresh: () => void
 }) => {
-  const [code, setCode] = useState(TESTNET_FEDERATION_CODE)
+  const [code, setCode] = useState('')
   const [preview, setPreview] = useState<FederationPreview>()
   const [previewing, setPreviewing] = useState(false)
   const [joinResult, setJoinResult] = useState('')
@@ -87,7 +84,7 @@ const JoinFederation = ({
         <Btn
           title={joining ? 'Joining...' : 'Join'}
           onPress={joinFederation}
-          disabled={joined || joining}
+          disabled={joined || joining || !code.trim()}
           primary
         />
       </Row>

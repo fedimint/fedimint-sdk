@@ -3,12 +3,16 @@
 # Builds the Android native libraries via Nix and drops them where a binding
 # generator can read them.
 #
-#   scripts/nix-build-android-so.sh [dest-dir] [all|arm64]
-#   ANDROID_TARGETS=arm64 scripts/nix-build-android-so.sh [dest-dir]
+#   scripts/nix-build-android-so.sh [--flavor <flavor>] [dest-dir] [all|arm64]
+#   ANDROID_TARGETS=arm64 scripts/nix-build-android-so.sh [--flavor <flavor>] [dest-dir]
 #
 #   nix build .#fedimint-sdk-android-jni             (all ABIs, default; cachix-cached)
 #   nix build .#fedimint-sdk-android-jni-arm64-v8a   (arm64, for local ARM64 emulator/device dev)
 #     -> <dest>/<abi>/{libfedimint_sdk,libc++_shared}.so
+#
+# `--flavor legacy-compat` and `--flavor omni` build that flavor instead,
+# `.#fedimint-sdk-<flavor>-android-jni` and its arm64 twin (RELEASING.md, "Flavors").
+# `--flavor default` is the same as no flag.
 #
 # This is the `.so`-only half — no bindings of any language. It stands on its
 # own because the native library is the input every binding generator shares:
@@ -23,8 +27,20 @@
 # cross-compiles the crate (heavy: rocksdb + aws-lc from C).
 set -euo pipefail
 
+prefix=fedimint-sdk
+if [[ "${1:-}" == --flavor ]]; then
+  case "${2:-}" in
+    default) ;;
+    legacy-compat | omni) prefix="fedimint-sdk-$2" ;;
+    *)
+      echo "${2:-} is not a flavor: it must be default, legacy-compat or omni" >&2
+      exit 1
+      ;;
+  esac
+  shift 2
+fi
 if (( $# > 2 )); then
-  echo "usage: $0 [dest-dir] [all|arm64]" >&2
+  echo "usage: $0 [--flavor <flavor>] [dest-dir] [all|arm64]" >&2
   exit 1
 fi
 
@@ -36,8 +52,8 @@ fi
 TARGETS="${2:-${ANDROID_TARGETS:-all}}"
 
 case "$TARGETS" in
-  all)                        attr="fedimint-sdk-android-jni" ;;
-  arm64|arm64-v8a|arm64-only) attr="fedimint-sdk-android-jni-arm64-v8a" ;;
+  all)                        attr="$prefix-android-jni" ;;
+  arm64|arm64-v8a|arm64-only) attr="$prefix-android-jni-arm64-v8a" ;;
   *)
     echo "unknown targets: $TARGETS (expected all | arm64 | arm64-v8a)" >&2
     exit 1

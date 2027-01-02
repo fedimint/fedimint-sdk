@@ -39,10 +39,17 @@ The browser tests (`*.browser.test.ts`) run the real package in headless Chromiu
 federation devimint stands up, with the faucet paying and issuing invoices:
 
 ```sh
-just test
+just test      # a v2 federation, which the default flavor's module joins
+just test v1   # a v1 federation, which needs the legacy-compat flavor's module
 ```
 
-from the repository root. They import the package through its `exports`, so the worker, the
+from the repository root. The module that is staged in `web-sdk/src/generated` decides the
+shape: the default flavor has the v2 modules only and refuses a v1 federation. On v2 the tests
+that move no money run, and the others are skipped: they are written for v1 (`v1Test` in
+`fixtures.ts` says why). On v1 every test runs, with the legacy-compat flavor's module, which
+the comment on the `test` recipe in the `Justfile` says how to stage. CI runs both.
+
+They import the package through its `exports`, so the worker, the
 glue and the module are loaded from `dist`, as an application loads them. `fixtures.ts` gives
 every test a session of its own on a fresh storage name, and on request the federation joined
 and funded over Lightning. The files are one per part of the API: the session, the seed and

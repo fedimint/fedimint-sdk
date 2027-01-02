@@ -49,9 +49,10 @@ States with data are tagged unions: compare `state.tag` with `*_Tags.X`.
 - Expo: not in Expo Go. Add `"plugins": ["@fedimint/react-native"]` to app.json (Expo SDK 52+),
   then `npx expo prebuild` and a development build. The plugin sets AndroidX and New
   Architecture on Android; it does nothing on iOS.
-- Test federation: Fedi Testnet, on signet. Its invite code:
-  `fed11qgqrgvnhwden5te0v9k8q6rp9ekh2arfdeukuet595cr2ttpd3jhq6rzve6zuer9wchxvetyd938gcewvdhk6tcqqysptkuvknc7erjgf4em3zfh90kffqf9srujn6q53d6r056e4apze5cw27h75`
-  Pay it from a signet faucet. (No faucet URL is confirmed yet.)
+- Test federation: the guide names none, and no page carries an invite code. The reader brings
+  the invite code of a federation on a test network, and the pages call it "your test
+  federation". It must run the v2 modules: these packages refuse a federation on the v1 modules
+  with `UnsupportedFederation`. (No faucet URL is confirmed yet.)
 
 ## Page rules
 

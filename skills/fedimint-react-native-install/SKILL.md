@@ -20,9 +20,10 @@ codes it throws.
 2. **Seed words are money.** Never print, log, commit, paste into chat, or put into an error
    message the words from `exportMnemonic()`, or any file in the SDK's `dataDir`. Do not
    screenshot a screen that shows them. Use test words only.
-3. **Test money only.** Use a signet federation (the guide names Fedi Testnet). Refuse
-   `Network.Bitcoin` in a test build. Ask the user how to get test funds: the guide names no
-   faucet.
+3. **Test money only.** Ask the user for the invite code of a federation on a test network,
+   such as signet: the guide names none. It must run the v2 modules, or the join fails with
+   `UnsupportedFederation`. Refuse `Network.Bitcoin` in a test build. Ask the user how to get
+   test funds: the guide names no faucet.
 4. **Install packages, not the monorepo.** Do not clone the SDK repo, run `pnpm`, `just` or Nix,
    build the Rust crate, or install `js/react-native/*` from a checkout. Those packages are
    private `0.0.0` builds with no native libraries.
@@ -100,7 +101,7 @@ Show the user each result:
 4. The app's typecheck passes (for example `npx tsc --noEmit`) for the new files.
 5. On a simulator and an emulator, the Installation page's debug screen answers (it reports a
    12-word seed; show the count, not the words).
-6. Join Fedi Testnet, and the balance reads `0` without an error.
+6. Join the user's test federation, and the balance reads `0` without an error.
 7. For each later page you used, its "You will see" check passed on a device.
 
 ## Rollback

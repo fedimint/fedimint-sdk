@@ -115,9 +115,63 @@ dependencies {
 // signing key too, though any throwaway key will do. That is how to check the
 // POM and the artifact set before a release. A snapshot is signed only if a
 // key is given; Central does not require it.
+//
+// `-PsdkFlavor=legacy-compat` and `-PsdkFlavor=omni` publish that flavor
+// (RELEASING.md, "Flavors") as org.fedimint:sdk-<flavor>: the same Kotlin
+// package, built from the native libraries and bindings of that flavor's
+// features, which the release workflow puts in src/main in place of the
+// default ones. The default is `default`, org.fedimint:sdk.
+//
+// A release does not upload with `publishToMavenCentral`, which would make
+// each flavor a deployment of its own, one of which Central could publish
+// without the other. It publishes every flavor of the release into one local
+// repository, `-PcentralBundle=<directory>`, with
+// `publishAllPublicationsToCentralBundleRepository`, signed like any release,
+// and scripts/android-sdk-central.sh uploads that directory as a single
+// deployment, which Central publishes whole or not at all. Snapshots still go
+// through `publishToMavenCentral`.
 val snapshotName = providers.gradleProperty("snapshot").orNull
 require(snapshotName == null || Regex("[A-Za-z0-9._-]+").matches(snapshotName)) {
     "-Psnapshot=$snapshotName: use only letters, digits, '.', '_' and '-'"
+}
+val sdkFlavor = providers.gradleProperty("sdkFlavor").orNull ?: "default"
+require(sdkFlavor in listOf("default", "legacy-compat", "omni")) {
+    "-PsdkFlavor=$sdkFlavor: use default, legacy-compat or omni"
+}
+// What the flavor's artifact id, and the name and description of its POM, add to the default
+// flavor's.
+val flavorSuffix = if (sdkFlavor == "default") "" else "-$sdkFlavor"
+val flavorDescription = when (sdkFlavor) {
+    "legacy-compat" -> " The legacy-compat flavor, with the v1 modules as well as the v2 ones."
+    "omni" -> " The omni flavor, with every module and every optional feature of the SDK."
+    else -> ""
+}
+val publishedVersion = snapshotName?.let { "$it-SNAPSHOT" } ?: libs.versions.fedimintSdk.get()
+
+// Every flavor holds the same classes and the same native library, so an app can have only one
+// of them. The other flavors' published metadata therefore also provides the capability of the
+// default one: Gradle then reports two of them in one build as a conflict, which the app settles
+// by choosing one, and not as duplicate classes at the end of the build. Only the configurations
+// that are published carry it, not the ones the other projects of this build consume.
+if (sdkFlavor != "default") {
+    configurations.configureEach {
+        if (name.endsWith("Publication")) {
+            outgoing.capability("org.fedimint:sdk$flavorSuffix:$publishedVersion")
+            outgoing.capability("org.fedimint:sdk:$publishedVersion")
+        }
+    }
+}
+
+publishing {
+    repositories {
+        maven {
+            name = "centralBundle"
+            url = uri(
+                providers.gradleProperty("centralBundle").orNull
+                    ?: layout.buildDirectory.dir("central-bundle").get().asFile,
+            )
+        }
+    }
 }
 
 mavenPublishing {
@@ -135,12 +189,9 @@ mavenPublishing {
         ),
     )
 
-    // Central publishes the deployment as soon as it validates it, and the
-    // build waits until Central reports it published (the plugin's
-    // `validateDeployment`, on by default). A deployment that fails
-    // validation fails the build with Central's reasons, and nothing is
-    // published. gradle.properties says how long the wait lasts. A snapshot
-    // has no deployment: it goes straight to the snapshots repository.
+    // What a snapshot is published with: it has no deployment and goes
+    // straight to Central's snapshots repository. A release is uploaded by
+    // scripts/android-sdk-central.sh instead, as the comment above says.
     publishToMavenCentral(automaticRelease = true)
 
     // Central rejects unsigned releases.
@@ -148,15 +199,17 @@ mavenPublishing {
 
     coordinates(
         groupId = "org.fedimint",
-        artifactId = "sdk",
-        version = snapshotName?.let { "$it-SNAPSHOT" } ?: libs.versions.fedimintSdk.get(),
+        artifactId = "sdk$flavorSuffix",
+        version = publishedVersion,
     )
 
     pom {
-        name.set("Fedimint SDK for Android")
+        name.set(
+            "Fedimint SDK for Android" + if (sdkFlavor == "default") "" else ", $sdkFlavor flavor",
+        )
         description.set(
             "Kotlin bindings for Android over fedimint-sdk, the high-level Fedimint client SDK, " +
-                "generated with UniFFI.",
+                "generated with UniFFI." + flavorDescription,
         )
         inceptionYear.set("2024")
         url.set("https://github.com/fedimint/fedimint-sdk")

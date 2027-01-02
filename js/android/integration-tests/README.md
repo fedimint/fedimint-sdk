@@ -30,11 +30,13 @@ separate so that shell doesn't pay for the emulator's multi-gigabyte closure), a
 this package — Nix supplies the Android toolchain around Appium, not Appium itself):
 
 ```bash
-just test-android-e2e        # a v1 federation (mint, wallet, ln)
-just test-android-e2e v2     # a v2 federation (mintv2, walletv2, lnv2)
+just test-android-e2e        # a v2 federation (mintv2, walletv2, lnv2)
+just test-android-e2e v1     # a v1 federation (mint, wallet, ln)
 ```
 
-That builds the example APK, then boots (or lets you pick) a device, starts Appium, and runs
+That builds the example APK with the flavor of the SDK the shape needs: the default flavor for
+`v2`, and the legacy-compat flavor for `v1`, since the default one has the v2 modules only and
+refuses a v1 federation ("Flavors" in [`RELEASING.md`](../../../RELEASING.md)). It then boots (or lets you pick) a device, starts Appium, and runs
 the suite inside a devimint federation. There is one way to run it on purpose: no
 federation-free variant, so what CI runs and what you can reproduce are the same thing.
 
@@ -105,13 +107,19 @@ The federation runs one generation of the mint, wallet and lightning modules. `F
 picks it, and `scripts/setup_test_shell.sh` turns it into the `FM_ENABLE_MODULE_*` flags devimint
 starts fedimintd with (through `scripts/devimint-modules.sh`, which the Rust integration tests'
 `scripts/devimint-shape.sh` shares, so a shape means the same modules everywhere). It defaults to
-`v1`, which is what the browser package's tests (`js/web/web-sdk`) run through the same script.
+`v1`; the browser package's tests (`js/web/web-sdk`) run through the same script, on both shapes.
 
-| shape   | modules                      | Android E2E | CI (`android-e2e.yml` matrix) |
-| ------- | ---------------------------- | ----------- | ----------------------------- |
-| `v1`    | `mint`, `wallet`, `ln`       | supported   | yes                           |
-| `v2`    | `mintv2`, `walletv2`, `lnv2` | supported   | yes                           |
-| `mixed` | v1 mint/wallet, `ln`+`lnv2`  | refused     | no                            |
+| shape   | modules                      | Android E2E | CI (`android-e2e.yml` matrix)  |
+| ------- | ---------------------------- | ----------- | ------------------------------ |
+| `v1`    | `mint`, `wallet`, `ln`       | supported   | the legacy-compat and omni APK |
+| `v2`    | `mintv2`, `walletv2`, `lnv2` | supported   | every flavor's APK             |
+| `mixed` | v1 mint/wallet, `ln`+`lnv2`  | refused     | no                             |
+
+The suite joins the federation with the app it is given, so the APK has to be of a flavor that
+runs the shape: an app built with the default flavor refuses a `v1` federation. On a pull
+request that carries `ci-android-e2e` and in the merge queue, `android-sdk.yaml` drives the
+default flavor's APK on `v2` and the legacy-compat one on `v1`. A release drives each of its
+flavors: the default one on `v2`, the others on both shapes.
 
 `mixed` is refused by `run-android-e2e.sh` up front: the SDK rejects a federation that mixes
 module generations by design, so there is no successful payment to test there.
@@ -134,7 +142,7 @@ Listed in the order `all` runs them; each also runs on its own, with the fixture
 | name               | what it proves                                                                                                                                                                                                                                                                                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `mnemonic`         | the SDK opens over app storage and exports a well-formed mnemonic (no federation)                                                                                                                                                                                                                            |
-| `inviteCode`       | `InviteCode.parse` and its federation id (no federation)                                                                                                                                                                                                                                                     |
+| `inviteCode`       | `InviteCode.parse` and its federation id, on the invite code the faucet hands out (no join)                                                                                                                                                                                                                  |
 | `federation`       | the join: regtest, all three capabilities, the module kinds of this shape and none of the other, an empty balance                                                                                                                                                                                            |
 | `lightning`        | lightning in: the faucet pays an app invoice and the live balance rises by at most the invoice                                                                                                                                                                                                               |
 | `mint`             | ecash out and back in: the debit is exactly the quoted notes + fee, the notes redeem (`Done`), and the send's own record is `ECASH_SEND` and not `CANCELED`                                                                                                                                                  |

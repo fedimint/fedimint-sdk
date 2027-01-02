@@ -210,7 +210,7 @@ A `recover` that throws `FederationUnreachable`, `Timeout` or `Storage` may alre
 :::
 
 ::: tip Check
-Recover Fedi Testnet with the words of a wallet that held money there. You will see `Looking for your money` with a count that grows, then `Your money is back.` From `Done` on, the balance line shows the restored amount.
+Recover your test federation with the words of a wallet that held money there. You will see `Looking for your money` with a count that grows, then `Your money is back.` From `Done` on, the balance line shows the restored amount.
 :::
 
 ### 04 · Pick a recovery up again after a restart <Badge type="info" text="JavaScript" /> {#step-04}

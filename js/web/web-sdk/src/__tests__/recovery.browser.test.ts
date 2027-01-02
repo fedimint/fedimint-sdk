@@ -4,7 +4,7 @@ import {
   FederationStatus_Tags,
   RecoveryState_Tags,
 } from '@fedimint/web-sdk'
-import { sdkTest, withSession } from './fixtures'
+import { sdkTest, v1Test, withSession } from './fixtures'
 
 describe('recovery', () => {
   sdkTest(
@@ -19,7 +19,7 @@ describe('recovery', () => {
     },
   )
 
-  sdkTest(
+  v1Test(
     'restores a funded wallet from its seed on a fresh storage',
     async ({ session, invite, funded }) => {
       const { federation, balance } = funded

@@ -6,7 +6,7 @@ import {
   LnSendState_Tags,
   OperationKind,
 } from '@fedimint/web-sdk'
-import { FUNDING, balanceBelow, faucet, sdkTest } from './fixtures'
+import { FUNDING, balanceBelow, faucet, v1Test } from './fixtures'
 
 // Two mainnet invoices, from the crate's own tests: one without an amount, one with.
 const AMOUNTLESS_MAINNET =
@@ -15,7 +15,7 @@ const MAINNET =
   'lnbc25m1pvjluezpp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5vdhkven9v5sxyetpdeessp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs9q5sqqqqqqqqqqqqqqqpqsq67gye39hfg3zd8rgc80k32tvy9xk2xunwm5lzexnvpx6fd77en8qaq424dxgt56cag2dpt359k3ssyhetktkpqh24jqnjyw6uqd08sgptq44qu'
 
 describe('lightning', () => {
-  sdkTest(
+  v1Test(
     'receive issues an invoice and the operation follows the payment to Claimed',
     async ({ federation }) => {
       const lightning = (await federation.lightning())!
@@ -53,7 +53,7 @@ describe('lightning', () => {
     },
   )
 
-  sdkTest(
+  v1Test(
     'refuses what cannot be received or quoted, naming why',
     async ({ federation }) => {
       const lightning = (await federation.lightning())!
@@ -81,7 +81,7 @@ describe('lightning', () => {
     },
   )
 
-  sdkTest(
+  v1Test(
     'quotes and pays an invoice from outside the federation',
     async ({ funded }) => {
       const { federation, balance } = funded

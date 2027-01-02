@@ -25,7 +25,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="1. Open the wallet  2. Join a federation  3. Generate an invoice and pay it from the mutinynet faucet (faucet.mutinynet.com)"
+            android:text="1. Open the wallet  2. Paste an invite code and join its federation  3. Generate an invoice and pay it (on mutinynet, from faucet.mutinynet.com)"
             android:textSize="13sp" />
 
         <!-- Wallet: createFedimintSdk, exportMnemonic, balanceUpdates -->

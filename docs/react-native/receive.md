@@ -115,7 +115,7 @@ export async function invoiceFor(fed: FederationLike, sats: number) {
   const ln = fed.lightning()
   if (!ln) throw new Error('This federation has no Lightning module.')
 
-  // A test build asks for test money only. Signet, like Fedi Testnet, is safe to play with.
+  // A test build asks for test money only. A test network such as signet is safe to play with.
   if (fed.network() === Network.Bitcoin && !REAL_MONEY_BUILD) {
     throw new Error(
       'This federation is on Bitcoin mainnet. Refusing in a test build.',
@@ -134,7 +134,7 @@ export async function invoiceFor(fed: FederationLike, sats: number) {
 You will see an invoice string that starts with `lntbs` on signet.
 
 ::: warning
-**Check the network before you ask for money.** While you build, use a signet federation such as Fedi Testnet and pay the invoice from a signet faucet. The check above stops a test build from asking anybody for real bitcoin because a mainnet invite slipped into a config file.
+**Check the network before you ask for money.** While you build, use a signet federation and pay the invoice from a signet faucet. The check above stops a test build from asking anybody for real bitcoin because a mainnet invite slipped into a config file.
 :::
 
 ### 04 · Lightning: watch the invoice <Badge type="info" text="JavaScript" /> {#step-04}

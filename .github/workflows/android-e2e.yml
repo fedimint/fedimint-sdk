@@ -57,22 +57,38 @@ on:
         description: 'Name of the debug APK artifact built by android-apk.yaml'
         required: true
         type: string
+      flavor:
+        description: >-
+          The flavor the APK is of: default, legacy-compat or omni. It names the log artifacts,
+          and decides the federation shapes the app is driven against.
+        type: string
+        default: default
+      shapes:
+        description: >-
+          The federation shapes to drive the app against, as a JSON list, in place of the ones
+          the flavor decides: '["v1"]' for a legacy-compat APK whose run has driven the default
+          flavor against v2 already. Empty for the flavor's own.
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   android-e2e:
-    name: Android E2E (${{ matrix.shape }})
+    name: Android E2E (${{ matrix.shape }}${{ inputs.flavor && inputs.flavor != 'default' && format(', {0}', inputs.flavor) || '' }})
     runs-on: [self-hosted, macOS, ARM64, device-tests]
     timeout-minutes: 120
     # One federation per module generation. The SDK refuses a federation that
     # mixes them, so `mixed` has no successful payment to test and is not here.
+    # The default flavor has the v2 modules only and refuses a v1 federation, so
+    # it is driven against the v2 shape alone; the other flavors against both,
+    # unless the caller names the shapes (`shapes`).
     # fail-fast off: a v2-only failure should not hide whether v1 still passes.
     strategy:
       fail-fast: false
       matrix:
-        shape: [v1, v2]
+        shape: ${{ fromJSON(inputs.shapes || ((inputs.flavor || 'default') == 'default' && '["v2"]' || '["v1","v2"]')) }}
     # Runs its own devimint federation, and does not join verify.yml's
     # `devimint-tests` concurrency group: devimint now allocates a free
     # faucet port per run (issue #340) and its federation ports come from a
@@ -157,7 +173,7 @@ jobs:
         if: ${{ always() }}
         continue-on-error: true
         with:
-          name: android-e2e-logs-${{ matrix.shape }}
+          name: android-e2e-logs-${{ matrix.shape }}${{ inputs.flavor && inputs.flavor != 'default' && format('-{0}', inputs.flavor) || '' }}
           include-hidden-files: true
           path: |
             js/android/integration-tests/.appium/runs/**/*.log
