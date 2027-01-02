@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { Button } from '../../components/Buttons'
-import { Caption } from '../../components/Labels'
+import { model, useDemo } from '../../model/DemoModel'
+import { Caption, FailureText } from '../../components/Labels'
 import { Screen } from '../../components/Surfaces'
 import { Metrics, Palette, Typeface } from '../../theme/tokens'
 
@@ -47,13 +48,9 @@ function makeChallenges(words: string[]): Challenge[] {
  * the wallet opens. Entirely local: nothing in the SDK records that a phrase was backed up, so
  * this proves only that the words were read, which is all a demo can claim.
  */
-export function VerifyScreen({
-  words,
-  finish,
-}: {
-  words: string[]
-  finish: () => void
-}) {
+export function VerifyScreen() {
+  const { seedWords: words, working, failures } = useDemo()
+  const saving = working.has('wallet')
   const [challenges] = useState(() => makeChallenges(words))
   const [picks, setPicks] = useState<Record<number, string>>({})
   const confirmed = challenges.filter(
@@ -68,10 +65,12 @@ export function VerifyScreen({
           <Text style={[Typeface.mono('Regular', 13), styles.count]}>
             {confirmed} / {challenges.length} confirmed
           </Text>
+          <FailureText text={failures.wallet} />
           <Button
-            title="Continue"
-            disabled={confirmed < challenges.length}
-            onPress={finish}
+            title={failures.wallet ? 'Retry' : 'Continue'}
+            busy={saving}
+            disabled={saving || confirmed < challengeCount}
+            onPress={() => model.markBackedUp()}
           />
         </>
       }
@@ -99,6 +98,7 @@ export function VerifyScreen({
                 <Pressable
                   key={option}
                   accessibilityRole="button"
+                  disabled={saving}
                   accessibilityState={{ selected: picked }}
                   onPress={() =>
                     setPicks({ ...picks, [challenge.position]: option })

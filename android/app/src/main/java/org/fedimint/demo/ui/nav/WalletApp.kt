@@ -93,14 +93,18 @@ class LaunchViewModel(private val session: WalletSession) : ViewModel() {
                 _state.value = UiState.Failed(userMessage(it))
                 return@launch
             }
-            _state.value = if (!session.hasWallet()) {
-                UiState.Ready(Welcome)
-            } else {
-                attempt { session.open() }.fold(
-                    { UiState.Ready(if (session.isBackedUp) Home else Backup) },
-                    { UiState.Failed(userMessage(it)) },
-                )
-            }
+            _state.value = attempt { session.reopen() }.fold(
+                { seeded ->
+                    UiState.Ready(
+                        when {
+                            !seeded -> Welcome
+                            session.isBackedUp -> Home
+                            else -> Backup
+                        },
+                    )
+                },
+                { UiState.Failed(userMessage(it)) },
+            )
         }
     }
 }

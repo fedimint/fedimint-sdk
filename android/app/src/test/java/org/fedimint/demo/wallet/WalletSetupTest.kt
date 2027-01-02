@@ -66,6 +66,7 @@ class WalletSetupTest {
             // Like the session's: a supervisor, so a refused step fails only its caller.
             scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scope.testScheduler)),
             hasSeed = { hasSeed },
+            generate = { "generated" },
             isOpen = { open },
             recordOrigin = {
                 origins += it
@@ -116,6 +117,19 @@ class WalletSetupTest {
         )
     }
 
+    @Test fun `passive reopen stays seedless until explicit Create and never regenerates`() = runTest {
+        val fake = Fake()
+        val setup = fake.setup(this)
+        assertFalse(setup.reopen())
+        assertTrue(fake.opens.isEmpty())
+        assertTrue(fake.origins.isEmpty())
+        setup.create()
+        assertEquals(listOf("generated"), fake.opens)
+        fake.restart()
+        assertTrue(fake.setup(this).reopen())
+        assertEquals(listOf("generated"), fake.opens)
+    }
+
     @Test fun `leaving Restore after the seed is stored, then Create, keeps it restored`() = runTest {
         val fake = Fake().apply { pauseAfterPersist = CompletableDeferred() }
         val setup = fake.setup(this)
@@ -153,6 +167,14 @@ class WalletSetupTest {
         val restored = Fake()
         restored.setup(this).restore("words")
         assertEquals(listOf(SeedOrigin.RESTORED), restored.origins)
+    }
+
+    @Test fun `Restore cannot ignore supplied words when a stored seed is found`() = runTest {
+        val fake = Fake(hasSeed = true)
+        assertTrue(runCatching { fake.setup(this).restore("other words") }.isFailure)
+        assertTrue(fake.opens.isEmpty())
+        assertTrue(fake.origins.isEmpty())
+        assertEquals(0, fake.discards)
     }
 
     @Test fun `restoring once a wallet is open is refused`() = runTest {
@@ -303,7 +325,7 @@ class WalletSetupTest {
 
         fake.failNextDiscard = true
         assertTrue("refused, not run over the leftovers", runCatching { setup.restore("imported words") }.isFailure)
-        assertEquals("nothing opened over them", listOf<String?>(null), fake.opens)
+        assertEquals("nothing opened over them", listOf<String?>("generated"), fake.opens)
         assertEquals(listOf(SeedOrigin.CREATED), fake.origins)
 
         // A relaunch discards them too.
@@ -347,7 +369,7 @@ class WalletSetupTest {
         fake.failNextDiscardCommit = true
         assertTrue("refused again", runCatching { setup.create() }.isFailure)
         assertEquals("each step retried the cleanup", 3, fake.discardAttempts)
-        assertEquals("and opened nothing", listOf<String?>(null), fake.opens)
+        assertEquals("and opened nothing", listOf<String?>("generated"), fake.opens)
         assertTrue(fake.pendingOnDisk)
 
         // The activity is recreated in the same process: launch retries it too.

@@ -61,7 +61,7 @@
                 <Button
                     android:id="@+id/openWallet"
                     style="@style/Action"
-                    android:text="Open wallet" />
+                    android:text="Create or open wallet" />
 
                 <Button
                     android:id="@+id/toggleSeed"

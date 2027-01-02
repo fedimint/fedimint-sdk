@@ -37,7 +37,7 @@ async fn main() -> fedimint_sdk::Result<()> {
     let action = parse_action(subcommand, arg)?;
 
     let sdk = common::build(data_dir).await?;
-    let federation = common::open(&sdk, invite).await?;
+    let federation = sdk.open(invite).await?;
     let ecash = federation
         .ecash()
         .expect("this federation has no mint module");

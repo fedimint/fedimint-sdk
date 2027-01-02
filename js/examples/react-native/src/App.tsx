@@ -126,8 +126,7 @@ type BackupRoutes = { Backup: undefined; Verify: undefined }
 const Backup = createNativeStackNavigator<BackupRoutes>()
 
 /** Back up, then Verify, straight after a wallet is created and before it is used. */
-function BackupFlow({ done }: { done: () => void }) {
-  const state = useDemo()
+function BackupFlow() {
   // Hides the phrase on every way out: finishing, and on Android the back button, which closes
   // the app while the model, and so the words, stay in memory for its next launch.
   useEffect(() => () => model.hideSeed(), [])
@@ -135,15 +134,10 @@ function BackupFlow({ done }: { done: () => void }) {
     <Backup.Navigator screenOptions={{ ...stackOptions, title: '' }}>
       <Backup.Screen name="Backup" options={{ headerBackVisible: false }}>
         {({ navigation }) => (
-          <BackupScreen
-            next={() => navigation.navigate('Verify')}
-            later={done}
-          />
+          <BackupScreen next={() => navigation.navigate('Verify')} />
         )}
       </Backup.Screen>
-      <Backup.Screen name="Verify">
-        {() => <VerifyScreen words={state.seedWords} finish={done} />}
-      </Backup.Screen>
+      <Backup.Screen name="Verify" component={VerifyScreen} />
     </Backup.Navigator>
   )
 }
@@ -748,7 +742,11 @@ export default function App() {
     // be refused as storage in use. A Restore up over a stuck wallet carries on too: a launch
     // would undo it midway.
     const { hasSdk, restoringStuck } = model.getState()
-    if (hasSdk || restoringStuck) return
+    if (hasSdk) {
+      model.resumePendingBackup()
+      return
+    }
+    if (restoringStuck) return
     launch()
   }, [launch])
 
@@ -765,8 +763,13 @@ export default function App() {
 
   let stage: React.ReactNode
   let dark = false
-  if (state.hasSdk && state.walletOrigin === 'created' && !state.backedUp) {
-    stage = <BackupFlow done={() => model.markBackedUp()} />
+  if (
+    state.hasSdk &&
+    state.walletOrigin === 'created' &&
+    !state.backedUp &&
+    !state.backupDeferred
+  ) {
+    stage = <BackupFlow />
   } else if (state.hasSdk) {
     stage = <MainTabs />
   } else if (stuck !== undefined && state.restoringStuck) {

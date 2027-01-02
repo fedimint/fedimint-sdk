@@ -1,8 +1,7 @@
 import { Platform } from 'react-native'
 import RNFS from 'react-native-fs'
 
-// Where the wallet lives on the device, and the two small facts kept beside it: whether this
-// device created the seed, and which federation was attached last.
+// Where the wallet lives, with app-owned setup progress, seed origin and last federation beside it.
 
 /**
  * The SDK's directory. On iOS it is Application Support, excluded from backup, not Documents,
@@ -16,6 +15,17 @@ const root =
 export const dataDir = `${root}/fedimint`
 
 /** Beside the data directory rather than inside, so the SDK's holds only what it put there. */
+const backupPendingFile = `${root}/fedimint-backup-pending`
+
+/** App-owned onboarding state: a saved seed alone is not a verified backup. */
+export const backupPending = (): Promise<boolean> =>
+  RNFS.exists(backupPendingFile)
+export const rememberBackup = (): Promise<void> =>
+  RNFS.writeFile(backupPendingFile, '')
+export async function completeBackup(): Promise<void> {
+  if (await backupPending()) await RNFS.unlink(backupPendingFile)
+}
+
 const createdMarker = `${root}/fedimint-created`
 const lastFederationFile = `${root}/fedimint-last-federation`
 
@@ -84,6 +94,8 @@ const replacedDir = `${root}/fedimint-replaced`
 interface ReplaceNote {
   /** Whether the old wallet carried the created marker, which belongs to it alone. */
   created: boolean
+  /** A backup still awaiting verification belongs to the wallet being moved out. */
+  backupPending?: boolean
 }
 
 /**
@@ -92,12 +104,16 @@ interface ReplaceNote {
  * would skip the recovery that finds its funds.
  */
 export async function beginReplace(): Promise<void> {
-  const note: ReplaceNote = { created: await RNFS.exists(createdMarker) }
+  const note: ReplaceNote = {
+    created: await RNFS.exists(createdMarker),
+    backupPending: await backupPending(),
+  }
   // Left by an earlier replace whose delete failed: the move needs the name free.
   if (await RNFS.exists(replacedDir)) await RNFS.unlink(replacedDir)
   await RNFS.writeFile(replacingNote, JSON.stringify(note))
   // A marker that will not go fails the replace, which the note then undoes.
   if (note.created) await RNFS.unlink(createdMarker)
+  await completeBackup()
   await RNFS.moveFile(dataDir, replacedDir)
 }
 
@@ -138,7 +154,9 @@ export async function undoReplace(): Promise<void> {
   }
   // Unreadable means not created here: recovering a wallet that needed none costs a scan, while
   // skipping a recovery it needed hides its funds.
-  if ((await readNote())?.created) await RNFS.writeFile(createdMarker, '')
+  const note = await readNote()
+  if (note?.created) await RNFS.writeFile(createdMarker, '')
+  if (note?.backupPending) await rememberBackup()
   await RNFS.unlink(replacingNote)
 }
 
