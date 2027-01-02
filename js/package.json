@@ -26,20 +26,20 @@
     "format": "prettier --write .. --ignore-path ../.gitignore --ignore-path ../.prettierignore"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
-    "@vitest/browser-playwright": "^5.0.4",
-    "@vitest/coverage-v8": "^5.0.4",
-    "@vitest/ui": "^5.0.4",
+    "@types/node": "^26.6.12",
+    "@vitest/browser-playwright": "^5.1.2",
+    "@vitest/coverage-v8": "^5.1.2",
+    "@vitest/ui": "^5.1.2",
     "happy-dom": "^21.0.4",
     "patch-package": "^8.0.1",
-    "playwright": "1.56.1",
-    "prettier": "^3.9.10",
+    "playwright": "1.66.1",
+    "prettier": "^3.10.3",
     "sherif": "^1.13.0",
     "simple-git-hooks": "^2.14.0",
-    "typescript": "6.0.3",
-    "vite": "^8.3.7",
+    "typescript": "7.1.2",
+    "vite": "^8.4.4",
     "vite-plugin-wasm": "^3.6.0",
-    "vitest": "^5.0.4"
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@11.22.0",
   "engines": {
