@@ -62,6 +62,12 @@ fn plan_pre_open_answers_the_three_fixed_cases() {
         }),
         PreOpen::Mint
     );
+    assert_eq!(
+        plan_pre_open(&AttemptOnFile::Unknown {
+            reason: "unknown variant".to_owned(),
+        }),
+        PreOpen::Keep
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -122,7 +128,7 @@ async fn attempt_on_file_reads_the_operation_records_final_state() {
         (
             4u8,
             Some(broken),
-            AttemptOnFile::Failed {
+            AttemptOnFile::Unknown {
                 reason: undecodable_reason,
             },
         ),
@@ -341,6 +347,41 @@ async fn prepare_open_mints_a_new_attempt_after_a_failed_one() {
             reason: "guardian gone".to_owned(),
         }
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_open_keeps_an_unreadable_final_state_without_minting() {
+    let sdk = detached_sdk().await;
+    let federation = detached_federation(&sdk.inner().db);
+    let old_attempt = UpstreamOperationId([8u8; 32]);
+    let broken = r#"{"Paused":{}}"#.to_owned();
+    crate::db::write_recovery(
+        &sdk.inner().db,
+        &federation.id,
+        &RecoveryRecord {
+            attempt: old_attempt,
+        },
+    )
+    .await
+    .expect("write the root record");
+    plant_operation_record(&federation, old_attempt, Some(broken.clone())).await;
+
+    let prepared = prepare_open(sdk.inner(), &federation)
+        .await
+        .expect("prepare")
+        .expect("keeps the existing attempt");
+    assert_eq!(prepared, old_attempt);
+
+    let root_record = crate::db::read_recovery(&sdk.inner().db, &federation.id)
+        .await
+        .expect("read")
+        .expect("the root record still exists");
+    assert_eq!(root_record.attempt, old_attempt);
+
+    let old_record = read_attempt_record(&federation, old_attempt)
+        .await
+        .expect("the old record survives");
+    assert_eq!(old_record.final_state, Some(broken));
 }
 
 #[test]
