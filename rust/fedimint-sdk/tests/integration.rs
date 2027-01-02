@@ -720,10 +720,14 @@ async fn lightning_send_pays_an_invoice_from_outside_the_federation() {
         }
         other => panic!("expected Success, got {other:?}"),
     }
-    assert_eq!(
-        federation.balance().await.expect("balance"),
-        funded.checked_sub(total).expect("the total was debited")
-    );
+    // `Success` arrives when the lightning module settles the payment; change from the mintv2
+    // notes that funded the contract can land right afterwards, so wait for the balance to
+    // settle instead of reading it once.
+    balance_settles_at(
+        &federation,
+        funded.checked_sub(total).expect("the total was debited"),
+    )
+    .await;
 
     let any = federation
         .operation(&id)
