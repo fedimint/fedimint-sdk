@@ -650,6 +650,11 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
+    uniffi_fedimint_sdk_checksum_method_sdk_force_forget_federation: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
     uniffi_fedimint_sdk_checksum_method_sdk_forget_federation: {
       args: [],
       ret: FfiType.UInt16,
@@ -1324,6 +1329,11 @@ const DEFINITIONS = {
       args: [FfiType.Handle],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
+    },
+    uniffi_fedimint_sdk_fn_method_sdk_force_forget_federation: {
+      args: [FfiType.Handle, FfiType.RustBuffer],
+      ret: FfiType.Handle,
+      hasRustCallStatus: false,
     },
     uniffi_fedimint_sdk_fn_method_sdk_forget_federation: {
       args: [FfiType.Handle, FfiType.RustBuffer],
@@ -2105,6 +2115,7 @@ interface NativeModuleInterface {
   uniffi_fedimint_sdk_checksum_method_sdk_federation_status(): number
   uniffi_fedimint_sdk_checksum_method_sdk_federation_status_updates(): number
   uniffi_fedimint_sdk_checksum_method_sdk_federations(): number
+  uniffi_fedimint_sdk_checksum_method_sdk_force_forget_federation(): number
   uniffi_fedimint_sdk_checksum_method_sdk_forget_federation(): number
   uniffi_fedimint_sdk_checksum_method_sdk_join(): number
   uniffi_fedimint_sdk_checksum_method_sdk_preview(): number
@@ -2573,6 +2584,10 @@ interface NativeModuleInterface {
     uniffiSelf: bigint,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
+  uniffi_fedimint_sdk_fn_method_sdk_force_forget_federation(
+    uniffiSelf: bigint,
+    id: Uint8Array,
+  ): bigint
   uniffi_fedimint_sdk_fn_method_sdk_forget_federation(
     uniffiSelf: bigint,
     id: Uint8Array,
