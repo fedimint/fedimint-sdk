@@ -34,10 +34,6 @@ import org.fedimint.sdk.createFedimintSdk
 // shadow `kotlin.Exception`.
 import org.fedimint.sdk.Exception as SdkException
 
-/** The mutinynet federation ios/Demo also pre-fills, so both demos start from the same place. */
-private const val TESTNET_FEDERATION_CODE =
-    "fed11qgqrgvnhwden5te0v9k8q6rp9ekh2arfdeukuet595cr2ttpd3jhq6rzve6zuer9wchxvetyd938gcewvdhk6tcqqysptkuvknc7erjgf4em3zfh90kffqf9srujn6q53d6r056e4apze5cw27h75"
-
 /**
  * Every SDK action on one scrolling screen, section by section: wallet
  * status, join, generate an invoice, redeem and send ecash, pay lightning,
@@ -108,8 +104,6 @@ class HarnessActivity : AppCompatActivity() {
         lnPay = findViewById(R.id.lnPay)
         depositCopy = findViewById(R.id.depositCopy)
         onchainSend = findViewById(R.id.onchainSend)
-
-        invite.setText(TESTNET_FEDERATION_CODE)
 
         findViewById<Button>(R.id.openWallet).setOnClickListener { onOpenWallet() }
         toggleSeed.setOnClickListener { onToggleSeed() }

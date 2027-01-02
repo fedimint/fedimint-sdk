@@ -50,11 +50,6 @@ import {
 } from './storage'
 import { authenticateOwner } from './auth'
 
-/** The Mutinynet test federation Join is pre-filled with. */
-const testnetFederationCode =
-  'fed11qgqrgvnhwden5te0v9k8q6rp9ekh2arfdeukuet595cr2ttpd3jhq6rzve6zuer9wchxvetyd938gcewvdhk6tcqq' +
-  'ysptkuvknc7erjgf4em3zfh90kffqf9srujn6q53d6r056e4apze5cw27h75'
-
 /** Names a result line, so each section can render its own outcome. */
 export type Section =
   | 'wallet'
@@ -240,7 +235,7 @@ const initialState: DemoState = {
   activityItems: [],
   olderActivityFailed: false,
   restoreWords: '',
-  invite: testnetFederationCode,
+  invite: '',
   lnReceiveAmount: '5000',
   lnReceiveDescription: 'Coffee',
   ecashNotes: '',

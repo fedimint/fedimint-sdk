@@ -4,12 +4,6 @@ import SwiftUI
 
 import FedimintSdk
 
-/// The mutinynet federation `android/app` also pre-fills, so both demos start
-/// from the same place.
-let testnetFederationCode =
-    "fed11qgqrgvnhwden5te0v9k8q6rp9ekh2arfdeukuet595cr2ttpd3jhq6rzve6zuer9wchxvetyd938gcewvdhk6tcqq"
-    + "ysptkuvknc7erjgf4em3zfh90kffqf9srujn6q53d6r056e4apze5cw27h75"
-
 /// Names a result line, so each section can render its own outcome.
 enum Section: String {
     case wallet, join, lnReceive, ecashReceive, ecashSend, lnPay
@@ -115,7 +109,7 @@ final class DemoModel: ObservableObject {
     @Published var restoreWords = ""
     /// Editing the code drops the preview taken of the previous one, so a
     /// preview on screen always describes the code in the field.
-    @Published var invite = testnetFederationCode {
+    @Published var invite = "" {
         didSet { if invite != oldValue, invitePreview != nil { invitePreview = nil } }
     }
     /// The last preview of `invite`: what joining it would mean, before it

@@ -15,7 +15,7 @@ A federation is a group of guardians who between them issue the ecash your walle
 Leaving is hard. `sdk.forgetFederation(id)` erases a federation only when it holds no money and has no pending operation. So a screen that joins should show the user what they are joining first. That is why the preview comes before the join.
 
 ::: info
-**Practise on money that is not real.** Fedi Testnet runs on signet, where coins have no value. Pay it from a signet faucet. Its invite code is: `fed11qgqrgvnhwden5te0v9k8q6rp9ekh2arfdeukuet595cr2ttpd3jhq6rzve6zuer9wchxvetyd938gcewvdhk6tcqqysptkuvknc7erjgf4em3zfh90kffqf9srujn6q53d6r056e4apze5cw27h75`
+**Practise on money that is not real.** Use a federation on a test network such as signet, where coins have no value, and pay it from a faucet for that network. This guide names no public test federation. Ask the guardians of one for its invite code. The federation must run the v2 modules (`mintv2`, `lnv2` and `walletv2`): these packages refuse a federation on the v1 modules with `UnsupportedFederation`.
 :::
 
 ### 01 · Reject a bad code without a network call <Badge type="info" text="JavaScript" /> {#step-01}
@@ -50,7 +50,7 @@ export function readInvite(pasted: string): InviteCodeLike | null {
 A code that does not parse throws an error with the code `ErrorCode.InvalidInput`. The error is not an `instanceof` any class, so read its code with `Exception.hasInner` and `Exception.getInner`. [`invite.federationId()`](./api-values-invitecode-federationid.md) gives the federation's id, and `invite.display()` gives the code back as a string.
 
 ::: tip Check
-`readInvite('hello')` returns `null`. `readInvite` with the Fedi Testnet code returns an invite, and its `federationId()` is a 64 character hex string.
+`readInvite('hello')` returns `null`. `readInvite` with the code of your test federation returns an invite, and its `federationId()` is a 64 character hex string.
 :::
 
 ### 02 · Show the user what they are about to join <Badge type="info" text="JavaScript" /> {#step-02}
@@ -81,14 +81,14 @@ export async function previewForAScreen(sdk: SdkLike, invite: InviteCodeLike) {
 }
 ```
 
-`preview.guardians` is the number of guardians. `preview.modules` lists the module names the federation runs, such as `mint`, `ln` and `wallet`.
+`preview.guardians` is the number of guardians. `preview.modules` lists the module names the federation runs, such as `mintv2`, `lnv2` and `walletv2`.
 
 ::: warning
 **Show the network.** `preview.network` says which chain this federation's money is on. `Network.Bitcoin` is real money. A test build should refuse it, and a real build should say so plainly before the user joins.
 :::
 
 ::: tip Check
-With the Fedi Testnet code, you will see a name, a guardian count above zero, and `realMoney` set to `false`.
+With the code of your test federation, you will see a name, a guardian count above zero, and `realMoney` set to `false`.
 :::
 
 ### 03 · Join, then reconnect on every launch <Badge type="info" text="JavaScript" /> {#step-03}

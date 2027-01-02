@@ -93,8 +93,6 @@ class JoinFederationViewModel(private val session: WalletSession) : ViewModel() 
         _state.update { it.copy(invite = text, preview = null, error = null) }
     }
 
-    fun useTestFederation() = onInviteChange(MUTINYNET_INVITE)
-
     fun preview() {
         val invite = _state.value.invite
         if (_state.value.busy || invite.isBlank()) return
@@ -127,12 +125,6 @@ class JoinFederationViewModel(private val session: WalletSession) : ViewModel() 
                     _state.update { it.copy(joining = false, error = message) }
                 }
         }
-    }
-
-    private companion object {
-        /** A public test federation on Mutinynet (signet); fund it free at faucet.mutinynet.com. */
-        const val MUTINYNET_INVITE =
-            "fed11qgqrgvnhwden5te0v9k8q6rp9ekh2arfdeukuet595cr2ttpd3jhq6rzve6zuer9wchxvetyd938gcewvdhk6tcqqysptkuvknc7erjgf4em3zfh90kffqf9srujn6q53d6r056e4apze5cw27h75"
     }
 }
 
@@ -194,9 +186,6 @@ fun JoinFederationScreen(onBack: () -> Unit, onJoined: (FederationId, recovering
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
         )
         WalletButton("Scan invite QR", { scanning = true }, style = ButtonStyle.Secondary, enabled = !state.busy, icon = R.drawable.ic_scan)
-        TextButton(onClick = vm::useTestFederation, enabled = !state.busy) {
-            Text("Use the Mutinynet test federation", color = MaterialTheme.colorScheme.primary)
-        }
         ErrorMessage(state.error)
         if (preview != null) PreviewCard(preview)
     }
