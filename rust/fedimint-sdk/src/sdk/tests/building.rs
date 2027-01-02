@@ -2216,12 +2216,6 @@ async fn forget_after_failed_reopen_with_unreadable_final_state_keeps_unsettled_
     let send_id = fedimint_core::core::OperationId([95u8; 32]);
     let broken = r#"{"Paused":{}}"#.to_owned();
     plant_closed_federation(&sdk, id).await;
-    plant_client_config(
-        &sdk,
-        id,
-        BTreeMap::from([(0, mint_v2_module_config(0, AmountUnit::BITCOIN))]),
-    )
-    .await;
     crate::db::write_recovery(&sdk.inner().db, &id, &crate::db::RecoveryRecord { attempt })
         .await
         .expect("recovery record written");
