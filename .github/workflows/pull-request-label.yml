@@ -1,8 +1,10 @@
 name: Pull Request on label
 
-# Adding the `ci-ios` or `ci-web` label to a pull request starts what the label asks for
-# straight away rather than at the next push. From then on pull-request.yml sees the label on
-# every push by itself; this workflow only covers the moment it is added.
+# Adding the `ci-ios` or `ci-web` label to a pull request evaluates the checks it asks for
+# immediately rather than at the next push. `ci-web` always runs Verify in full; `ci-ios` still
+# builds iOS only when the pull request touches the React Native lane. From then on
+# pull-request.yml sees the label on every push by itself; this workflow only covers the moment
+# it is added.
 #
 # A workflow of its own rather than a `labeled` trigger on pull-request.yml. There, every label
 # started another "Pull Request" run on the same commit, one that skipped Verify. When such a
