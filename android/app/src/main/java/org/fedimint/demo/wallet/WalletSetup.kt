@@ -15,22 +15,10 @@ import kotlinx.coroutines.sync.withLock
  * was left mid-way, say) opens it and leaves its origin alone: Create can never
  * relabel an imported seed as fresh.
  *
- * A step that fails over what was an empty directory undoes itself
- * ([discardFresh]): the SDK creates its store before it writes the seed, so a
- * failed open can leave files without a seed. Left there, the next step would
- * take them for a seed and keep this step's label (a later Restore marked
- * CREATED), and the next launch would open them as an existing wallet and
- * generate a seed nobody has seen. Discarding loses nothing: before this step
- * there was no seed, and any seed it wrote came from a phrase the user holds
- * (restore) or was never shown to anyone (create). If that cleanup fails too,
- * the debt is kept, and the next step settles it before anything else: it
- * fails rather than run over leftover files it would take for a seed.
- *
- * A step that the process dies in is caught the same way: the origin record
- * is written together with a "setup pending" mark, cleared only once the open
- * succeeds, and [settleAtLaunch] (run at every launch, before anything opens
- * the SDK) discards a directory left with that mark. Otherwise the launch would
- * open a seedless store and the SDK would generate a seed the user never saw.
+ * A failed fresh setup discards its unfinished store. If cleanup fails, the next
+ * step retries before opening anything. The origin and pending mark are written
+ * together before initialization. After process death [settleAtLaunch] discards
+ * that unfinished setup before a passive reopen can publish it.
  *
  * Clearing the mark can fail, and Android's preferences drop it from memory
  * before the disk write that failed, so [isPending] may read false while the
@@ -50,7 +38,8 @@ import kotlinx.coroutines.sync.withLock
  */
 class WalletSetup<M : Any>(
     private val scope: CoroutineScope,
-    private val hasSeed: () -> Boolean,
+    private val hasSeed: suspend () -> Boolean,
+    private val generate: () -> M,
     private val isOpen: () -> Boolean,
     /** Writes the origin and marks setup as pending, in one durable write. */
     private val recordOrigin: suspend (SeedOrigin) -> Unit,
@@ -77,6 +66,9 @@ class WalletSetup<M : Any>(
         finishOwed = false
     }
 
+    /** Passive launch never generates a seed or changes its origin. */
+    suspend fun reopen(): Boolean = steps.withLock { isOpen() || hasSeed() }
+
     /** Opens the wallet, creating a seed if there is none. */
     suspend fun create() = run(null)
 
@@ -85,17 +77,17 @@ class WalletSetup<M : Any>(
 
     private suspend fun run(mnemonic: M?) = scope.async {
         steps.withLock {
-            if (mnemonic != null && isOpen()) throw IllegalStateException("This device already holds a wallet.")
             // Leftovers of a failed fresh step (still marked pending, or a cleanup that
             // failed) are discarded first, or this step would take them for a seed.
             if (!isOpen() && (cleanupOwed || isPending())) discardLeftovers()
             val fresh = !isOpen() && !hasSeed()
+            if (!fresh && mnemonic != null) throw IllegalStateException("This device already holds a wallet.")
             if (fresh) {
                 recordOrigin(if (mnemonic == null) SeedOrigin.CREATED else SeedOrigin.RESTORED)
                 finishOwed = true
             }
             try {
-                open(mnemonic)
+                open(if (fresh && mnemonic == null) generate() else mnemonic)
             } catch (e: Throwable) {
                 if (fresh && !isOpen()) {
                     cleanupOwed = true

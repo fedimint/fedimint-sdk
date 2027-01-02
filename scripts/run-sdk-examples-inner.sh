@@ -74,12 +74,13 @@ die() {
   exit 1
 }
 
+# These scripted regtest runs explicitly choose Create; interactive runs ask the user.
 # Runs <name>'s cargo binary to completion in the foreground with the remaining arguments,
 # its combined output tee'd to <log> and to the terminal.
 run_example() {
   local name="$1" log="$2"
   shift 2
-  cargo run --locked ${FM_SDK_EXAMPLE_FEATURES:+--features "$FM_SDK_EXAMPLE_FEATURES"} \
+  FM_SDK_EXAMPLE_SETUP=create cargo run --locked ${FM_SDK_EXAMPLE_FEATURES:+--features "$FM_SDK_EXAMPLE_FEATURES"} \
     --example "$name" -- "$@" 2>&1 | tee "$log" || die "$name"
 }
 
@@ -93,7 +94,7 @@ run_example() {
 start_example() {
   local name="$1" log="$2"
   shift 2
-  cargo run --locked ${FM_SDK_EXAMPLE_FEATURES:+--features "$FM_SDK_EXAMPLE_FEATURES"} \
+  FM_SDK_EXAMPLE_SETUP=create cargo run --locked ${FM_SDK_EXAMPLE_FEATURES:+--features "$FM_SDK_EXAMPLE_FEATURES"} \
     --example "$name" -- "$@" >"$log" 2>&1 &
   pid=$!
 }

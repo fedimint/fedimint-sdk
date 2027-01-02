@@ -41,7 +41,7 @@ async fn main() -> fedimint_sdk::Result<()> {
         println!("{welcome}");
     }
 
-    let federation = common::open(&sdk, invite).await?;
+    let federation = sdk.open(invite).await?;
     let balance = federation.balance().await?;
     println!("balance: {balance}");
 

@@ -34,7 +34,7 @@ struct ContentView: View {
         // not in the UIKit appearance's tint colour.
         .tint(Palette.ink)
         .task {
-            if reopening { model.openWallet() }
+            if reopening { model.openWallet(createIfMissing: false) }
         }
         .onChange(of: model.isAttaching) { _, attaching in
             // A reopen that failed falls back to onboarding, where its reason

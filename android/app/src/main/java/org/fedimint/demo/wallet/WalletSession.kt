@@ -80,13 +80,6 @@ class WalletSession(
     val selectedFederationId: StateFlow<FederationId?> = _selectedId.asStateFlow()
 
     /**
-     * Whether this install already holds a wallet. The SDK persists its seed on
-     * first open, so a non-empty data directory means one exists; there is no
-     * SDK call to ask without opening it.
-     */
-    fun hasWallet(): Boolean = dataDir.list()?.isNotEmpty() == true
-
-    /**
      * Whether the user has proven they wrote the recovery phrase down. App
      * state, not SDK state: the SDK has no notion of a backup.
      */
@@ -94,26 +87,27 @@ class WalletSession(
         get() = prefs.getBoolean(KEY_BACKED_UP, false)
         private set(value) = prefs.edit().putBoolean(KEY_BACKED_UP, value).apply()
 
-    /**
-     * Opens the SDK over this app's data directory, once. With a [mnemonic]
-     * over an empty directory it restores that seed; with none it loads the
-     * stored seed, or creates and persists a fresh one if there is none.
-     * Calling it again when it is already open does nothing.
-     *
-     * Opening over an empty directory persists a seed, so a new wallet goes
-     * through [create] or [restore], which record its origin first.
-     */
-    suspend fun open(mnemonic: Mnemonic? = null) {
+    /** A store can exist without a wallet. Only publish a seeded session. */
+    private suspend fun open(mnemonic: Mnemonic?): Boolean = withContext(Dispatchers.IO) {
         openLock.withLock {
-            if (_sdk.value != null) return@withLock
-            val sdk = withContext(Dispatchers.IO) {
-                dataDir.mkdirs()
-                createFedimintSdk(dataDir.path, mnemonic)
+            if (_sdk.value != null) return@withLock true
+            dataDir.mkdirs()
+            val sdk = createFedimintSdk(dataDir.path, mnemonic)
+            if (!sdk.hasMnemonic()) {
+                try {
+                    sdk.shutdown()
+                } finally {
+                    sdk.close()
+                }
+                return@withLock false
             }
             _sdk.value = sdk
             watchStatuses(sdk)
+            true
         }
     }
+
+    suspend fun reopen(): Boolean = setup.reopen()
 
     /** The recovery phrase of the open wallet, as plain words for display. */
     suspend fun recoveryWords(): List<String> = withContext(Dispatchers.IO) {
@@ -133,10 +127,11 @@ class WalletSession(
 
     private val setup = WalletSetup<Mnemonic>(
         scope = scope,
-        hasSeed = ::hasWallet,
+        hasSeed = { dataDir.exists() && open(null) },
+        generate = { Mnemonic.generate() },
         isOpen = { _sdk.value != null },
         recordOrigin = ::recordSeedOrigin,
-        open = ::open,
+        open = { check(open(it)) { "Wallet setup did not persist a seed." } },
         finish = ::finishSetup,
         isPending = { prefs.getBoolean(KEY_SETUP_PENDING, false) },
         discardFresh = ::discardFreshSetup,

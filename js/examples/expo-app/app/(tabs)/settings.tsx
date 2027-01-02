@@ -1,15 +1,8 @@
 import React, { useState } from 'react'
-import { View, Text, TextInput, ScrollView, Alert } from 'react-native'
+import { View, Text, TextInput, ScrollView } from 'react-native'
 import * as Clipboard from 'expo-clipboard'
-import { InviteCode, Mnemonic, type LnQuoteLike } from '@fedimint/react-native'
-import {
-  current,
-  errorMessage,
-  federation,
-  msatToSat,
-  open,
-  reset,
-} from '../../src/sdk'
+import { InviteCode, type LnQuoteLike } from '@fedimint/react-native'
+import { current, errorMessage, federation, msatToSat } from '../../src/sdk'
 import {
   SectionCard,
   SectionTitle,
@@ -23,8 +16,6 @@ import s from '../../src/styles'
 const MnemonicManager = () => {
   const [words, setWords] = useState('')
   const [visible, setVisible] = useState(false)
-  const [restoreInput, setRestoreInput] = useState('')
-  const [showRestore, setShowRestore] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{
     text: string
@@ -48,40 +39,6 @@ const MnemonicManager = () => {
     }
   }
 
-  const restoreWallet = async () => {
-    const restoreWords = restoreInput.trim().split(/\s+/).filter(Boolean)
-    if (restoreWords.length === 0) return
-    setBusy(true)
-    setMessage(undefined)
-    try {
-      // Parse the seed before resetting, so a bad entry is caught while the current wallet
-      // is still there instead of after it has already been deleted.
-      Mnemonic.fromWords(restoreWords)
-      await reset()
-      await open(restoreWords)
-      setRestoreInput('')
-      setShowRestore(false)
-      setMessage({ text: 'Wallet restored!', type: 'success' })
-    } catch (error) {
-      setMessage({ text: errorMessage(error), type: 'error' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleRestore = () => {
-    const restoreWords = restoreInput.trim().split(/\s+/).filter(Boolean)
-    if (restoreWords.length === 0) return
-    Alert.alert(
-      'Restore wallet?',
-      'This deletes the wallet data on this device and replaces it with the seed you entered.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Restore', style: 'destructive', onPress: restoreWallet },
-      ],
-    )
-  }
-
   const copyToClipboard = async () => {
     await Clipboard.setStringAsync(words)
     setMessage({ text: 'Copied to clipboard!', type: 'success' })
@@ -90,40 +47,17 @@ const MnemonicManager = () => {
   return (
     <SectionCard>
       <SectionTitle>Mnemonic Manager</SectionTitle>
+      <Text style={s.label}>
+        Importing an existing phrase during onboarding only saves the seed. It
+        does not recover federation balances, including after a restart. Recover
+        your federations separately before using imported funds.
+      </Text>
 
-      <Row>
-        <Btn
-          title={busy ? 'Working...' : 'Export'}
-          onPress={handleExport}
-          disabled={busy}
-        />
-        <Btn
-          title="Restore"
-          onPress={() => setShowRestore(!showRestore)}
-          disabled={busy}
-          active={showRestore}
-        />
-      </Row>
-
-      {showRestore && (
-        <View style={s.formGroup}>
-          <TextInput
-            style={s.textArea}
-            placeholder="Enter 12 or 24 words separated by spaces"
-            placeholderTextColor="#888"
-            value={restoreInput}
-            onChangeText={setRestoreInput}
-            multiline
-            numberOfLines={2}
-          />
-          <Btn
-            title={busy ? 'Restoring...' : 'Restore Wallet'}
-            onPress={handleRestore}
-            disabled={busy || !restoreInput.trim()}
-            primary
-          />
-        </View>
-      )}
+      <Btn
+        title={busy ? 'Working...' : 'Export'}
+        onPress={handleExport}
+        disabled={busy}
+      />
 
       {!!words && (
         <View style={s.mnemonicDisplay}>

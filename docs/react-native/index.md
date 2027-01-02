@@ -13,12 +13,22 @@ npm install --save-exact @fedimint/react-native@0.1.0 @fedimint/react-native-bin
 cd ios && pod install
 ```
 
+Released `0.1.0` package pair:
+
 ```tsx no-check [App.tsx]
 const session = await openSdk({ dataDir })
 const fed = await session.sdk.join(InviteCode.parse(code))
 const msat = useBalance(fed)
 return <Text>{`${msat / 1000n} sats`}</Text>
 ```
+
+For the **unreleased source-build API**, open one shared session and follow the
+[explicit setup guide](./migration.md). You can preview a federation before choosing a wallet.
+On every launch, [resume the saved setup stage](./migration.md#resume-setup-after-restart)
+before enabling Join. For Create, save the backup-pending stage before setting the seed
+and verify the backup. For Restore, validate the invites and save recovery progress before
+importing the words. Resume each recovery through completion, even if the seed is already
+present. If setup history is missing, resolve the wallet's origin before offering Join.
 
 ## What is Fedimint {#what-is-fedimint}
 
