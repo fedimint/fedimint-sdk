@@ -1312,14 +1312,31 @@ export enum ErrorCode {
    *
    * It does **not** cover a store whose contents are wrong. Storage that
    * holds state but no usable seed is [`StorageOrphaned`], which is
-   * permanent and needs a human;
-   * [`SeedMismatch`](ErrorCode::SeedMismatch) and
+   * permanent and needs a human; stored bytes that cannot be decoded by this
+   * build are [`StorageCorrupt`](ErrorCode::StorageCorrupt), which is also
+   * permanent; [`SeedMismatch`](ErrorCode::SeedMismatch) and
    * [`StorageInUse`](ErrorCode::StorageInUse) are the other two conditions
    * that are about the store rather than the backend.
    *
    * [`StorageOrphaned`]: ErrorCode::StorageOrphaned
    */
   Storage,
+  /**
+   * Stored local data exists and was read in full, but could not be decoded
+   * by this build (either corrupted bytes or an encoding written by a newer
+   * or incompatible schema).
+   *
+   * **Permanent, not transient**, unlike [`Storage`](ErrorCode::Storage):
+   * retrying will fail the same way on every attempt.
+   *
+   * **What a caller can do.** Do not retry and do not repair or delete the
+   * storage automatically. Deleting the location destroys any funds whose
+   * only backup is the seed stored in it. Report the error and recommend
+   * updating the SDK or app first, since a newer build may read a format
+   * this one cannot; if recovery is needed, restore from the seed phrase
+   * into a fresh location rather than overwriting this one.
+   */
+  StorageCorrupt,
   /**
    * An internal error that does not fit any other category. Its presence
    * generally indicates a bug; `message` carries what diagnostic detail
@@ -1378,6 +1395,8 @@ const FfiConverterTypeErrorCode = (() => {
         case 22:
           return ErrorCode.Storage
         case 23:
+          return ErrorCode.StorageCorrupt
+        case 24:
           return ErrorCode.Internal
         default:
           throw new UniffiInternalError.UnexpectedEnumCase()
@@ -1429,8 +1448,10 @@ const FfiConverterTypeErrorCode = (() => {
           return c.writeI32(21)
         case ErrorCode.Storage:
           return c.writeI32(22)
-        case ErrorCode.Internal:
+        case ErrorCode.StorageCorrupt:
           return c.writeI32(23)
+        case ErrorCode.Internal:
+          return c.writeI32(24)
       }
     }
     allocationSize(value: TypeName): number {
@@ -16407,7 +16428,9 @@ export interface SdkLike {
    * [`FederationUnreachable`](crate::ErrorCode::FederationUnreachable)
    * and [`Timeout`](crate::ErrorCode::Timeout) when the guardians cannot
    * be reached in time, [`Storage`](crate::ErrorCode::Storage) if the
-   * federation's local state cannot be read, and
+   * storage backend fails,
+   * [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) if the
+   * federation's stored state cannot be decoded, and
    * [`FederationClosed`](crate::ErrorCode::FederationClosed) if the
    * whole instance has been shut down.
    */
@@ -17524,7 +17547,9 @@ export class Sdk extends UniffiAbstractObject implements SdkLike {
    * [`FederationUnreachable`](crate::ErrorCode::FederationUnreachable)
    * and [`Timeout`](crate::ErrorCode::Timeout) when the guardians cannot
    * be reached in time, [`Storage`](crate::ErrorCode::Storage) if the
-   * federation's local state cannot be read, and
+   * storage backend fails,
+   * [`StorageCorrupt`](crate::ErrorCode::StorageCorrupt) if the
+   * federation's stored state cannot be decoded, and
    * [`FederationClosed`](crate::ErrorCode::FederationClosed) if the
    * whole instance has been shut down.
    */
@@ -19144,7 +19169,7 @@ function uniffiEnsureInitialized() {
   }
   if (
     nativeModule().ubrn_uniffi_fedimint_sdk_checksum_method_sdk_reopen_federation() !==
-    6521
+    421
   ) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_fedimint_sdk_checksum_method_sdk_reopen_federation',

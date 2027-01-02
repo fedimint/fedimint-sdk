@@ -21,7 +21,7 @@ Starts a stored `federation` again, without an invite `code`.
 
 **Returns.** `FederationLike`. The live handle. Old handles stay closed.
 
-**Throws.** [`InvalidInput`](./errors.md#code-invalidinput), [`UnsupportedFederation`](./errors.md#code-unsupportedfederation), [`FederationUnreachable`](./errors.md#code-federationunreachable), [`Timeout`](./errors.md#code-timeout), [`Storage`](./errors.md#code-storage), [`FederationClosed`](./errors.md#code-federationclosed). InvalidInput means no such federation exists, or it is in the Forgetting state.
+**Throws.** [`InvalidInput`](./errors.md#code-invalidinput), [`UnsupportedFederation`](./errors.md#code-unsupportedfederation), [`FederationUnreachable`](./errors.md#code-federationunreachable), [`Timeout`](./errors.md#code-timeout), [`Storage`](./errors.md#code-storage), [`StorageCorrupt`](./errors.md#code-storagecorrupt), [`FederationClosed`](./errors.md#code-federationclosed). InvalidInput means no such federation exists, or it is in the Forgetting state.
 
 **Example**
 {#example}

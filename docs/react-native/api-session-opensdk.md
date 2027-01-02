@@ -22,7 +22,7 @@ Opens the SDK on a data directory and gives you a session.
 
 **Returns.** `SdkSession`. An open session. It holds `sdk`, `InviteCode.parse`, `Notes.parse`, `Mnemonic.fromWords`, `Mnemonic.generate` and `close()`.
 
-**Throws.** [`InvalidInput`](./errors.md#code-invalidinput), [`StorageInUse`](./errors.md#code-storageinuse), [`SeedMismatch`](./errors.md#code-seedmismatch), [`Entropy`](./errors.md#code-entropy), [`Storage`](./errors.md#code-storage), [`StorageOrphaned`](./errors.md#code-storageorphaned). InvalidInput means bad seed words. This call does not return UnsupportedFederation or FederationUnreachable.
+**Throws.** [`InvalidInput`](./errors.md#code-invalidinput), [`StorageInUse`](./errors.md#code-storageinuse), [`SeedMismatch`](./errors.md#code-seedmismatch), [`Entropy`](./errors.md#code-entropy), [`Storage`](./errors.md#code-storage), [`StorageCorrupt`](./errors.md#code-storagecorrupt), [`StorageOrphaned`](./errors.md#code-storageorphaned). InvalidInput means bad seed words. This call does not return UnsupportedFederation or FederationUnreachable.
 
 **Example**
 {#example}

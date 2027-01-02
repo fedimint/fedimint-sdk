@@ -14,8 +14,8 @@
 //!
 //! Every read and write here goes through the *raw* transaction ops. The typed ones
 //! (`get_value`, `insert_entry`, `commit_tx`) call `.expect(..)` on a backend failure and on a
-//! decode failure, and this crate reports storage trouble as `ErrorCode::Storage` rather than
-//! taking the host application down with it.
+//! decode failure, and this crate reports backend faults as `ErrorCode::Storage` and decode
+//! failures as `ErrorCode::StorageCorrupt` rather than taking the host application down with it.
 
 use std::collections::BTreeMap;
 
@@ -368,7 +368,7 @@ where
         .map(Some)
         .map_err(|err| {
             Error::new(
-                ErrorCode::Storage,
+                ErrorCode::StorageCorrupt,
                 format!("unreadable record: {}", err.fmt_compact()),
             )
         })
@@ -523,14 +523,30 @@ pub(crate) async fn remove_federation(db: &Database, id: &FederationId) -> Resul
 }
 
 /// Reads the config metadata for `id`.
+///
+/// Treats an undecodable cached record as empty so `reopen_federation` can refresh it from the
+/// live client configuration instead of quarantining the federation as permanently corrupt.
 pub(crate) async fn read_config_meta(
     db: &Database,
     id: &FederationId,
 ) -> Result<BTreeMap<String, String>> {
     let sdk_db = db.with_prefix(sdk_prefix().to_vec());
     let mut dbtx = sdk_db.begin_transaction_nc().await;
-    let record = read(&mut dbtx, &ConfigMetaKey(*id)).await?;
-    Ok(record.map(|r| r.0).unwrap_or_default())
+    match read(&mut dbtx, &ConfigMetaKey(*id)).await {
+        Ok(record) => Ok(record.map(|r| r.0).unwrap_or_default()),
+        // Only a cache of the client's configuration, which opening the client can refresh
+        // (revalidation skips the write if the metadata is empty and the record is unchanged).
+        Err(err) if err.code == ErrorCode::StorageCorrupt => {
+            tracing::warn!(
+                target: "fedimint_sdk",
+                federation = %id,
+                error = %err,
+                "ignoring unreadable config metadata",
+            );
+            Ok(BTreeMap::new())
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Writes the config metadata for `id`.
@@ -565,14 +581,14 @@ pub(crate) async fn list_federations(
             let key = <FederationKey as DatabaseKey>::from_bytes(&key_bytes, &decoders).map_err(
                 |err| {
                     Error::new(
-                        ErrorCode::Storage,
+                        ErrorCode::StorageCorrupt,
                         format!("unreadable key: {}", err.fmt_compact()),
                     )
                 },
             )?;
             let record = FederationRecord::from_bytes(&value_bytes, &decoders).map_err(|err| {
                 Error::new(
-                    ErrorCode::Storage,
+                    ErrorCode::StorageCorrupt,
                     format!("unreadable federation record: {}", err.fmt_compact()),
                 )
             })?;
@@ -775,7 +791,8 @@ pub(crate) fn millis_of(time: std::time::SystemTime) -> u64 {
 ///
 /// [`ErrorCode::Storage`](crate::ErrorCode::Storage) is documented as a backend fault, which is
 /// what every failure reaching here is: a store whose *contents* are wrong is reported as
-/// `StorageOrphaned`, `SeedMismatch` or `StorageInUse` by the code that reads them.
+/// `StorageOrphaned`, `StorageCorrupt`, `SeedMismatch` or `StorageInUse` by the code that reads
+/// them.
 pub(crate) fn storage_error(cause: impl core::fmt::Display) -> crate::Error {
     crate::Error::new(
         crate::ErrorCode::Storage,
